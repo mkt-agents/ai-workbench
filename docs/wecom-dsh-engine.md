@@ -1,6 +1,6 @@
 # 企微机器人：AI 引擎切换（天玑 / DeepSeek Harness）
 
-> 2026-10-27 引入通道级引擎开关；2026-10-28 起入口为「IM机器人 → 企业微信」：
+> 2026-10-27 引入通道级引擎开关。当前入口为侧栏「智能互联 → IM 机器人 → 企微」。
 > 同一个企微机器人，回话的工作可以交给内置天玑，也可以交给本机安装的
 > DeepSeek Harness（`dsh --profile acp`）。
 
@@ -158,7 +158,7 @@ IM 机器人支持同一进程内挂多个企微 bot：每个 bot 独立长连�
 | `wecom_diagnostic_request` | 单请求查看 | 单次有界页，最多200事件；有游标可通过query续页 |
 | `wecom_diagnostic_export` | 返回单请求脱敏JSON字符串 | 独立有界单页，不自动导出所有保留页，也不拼接UI已加载页；含`coverage.partial/hasMore/readErrors`及health |
 
-使用路径：**设置 → IM机器人 → 企业微信 → 运行诊断**。
+从侧栏进入 **智能互联 → IM 机器人 → 企微 → 运行诊断**。
 
 1. 粘贴原始requestId或诊断摘要ID，按需填写phase/status与起止时间；UI本地时间转ISO时间下发。
 2. 点击查询后按需加载更多。普通页50条，UI最多10页/500条；单请求入口首屏最多200条，所有入口仍受500条总上限。达到上限或游标失效都有独立提示。
@@ -191,7 +191,7 @@ IM 机器人支持同一进程内挂多个企微 bot：每个 bot 独立长连�
 
 ## 怎么切
 
-设置 → IM机器人 → 企业微信 → 回答设置 → **AI 引擎**：
+从侧栏进入智能互联 → IM 机器人 → 企微 → 回答设置，在 **AI 引擎** 中切换。
 
 | 选项 | 实际执行者 | 依赖 |
 | --- | --- | --- |
@@ -320,7 +320,7 @@ DSH 的每个 profile 是**独立组合**：`~/.dsh/profiles/<name>/package.json
    用哪个；同一工作区里历史遗留的错误前缀条目会**就地替换**。登记也从「仅新建时一次」
    改成**每轮对话幂等补登记**（`AlreadyRegistered` 不写日志），被宿主覆盖后下一轮自动补回。
 2. **宿主插件把新会话挂回工作区**（`dsh_workspace_sync.mjs` + `dsh_workspace_sync.rs`）：
-   设置 → IM机器人 → 企业微信 → 「会话实时同步」开关。打开后把插件写到
+   在侧栏「智能互联 → IM 机器人 → 企微」中找到「会话实时同步」开关。打开后把插件写到
    `%APPDATA%\com.ai-workbench.app\dsh-workspace-sync\workspace-sync.mjs`，再往
    `~/.dsh/profiles/desktop/cordis.patch.yml` 追加一段**带标记**的 `insert` 行
    （`# >>> ai-workbench workspace-sync >>>` … `# <<< … <<<`）。
@@ -511,7 +511,7 @@ DSH 请求授权时发 `session/request_permission`（选项固定为 `allow-onc
   **没有**天玑「AI 先审」；设置页 `dshPermHintShort` / `dshPermNote` 已写明。
 - **欢迎语**：`enter_chat` 与短问候共用 `wecomSelfIntro`（见上节）。
 - **超时提示**：DSH 外层 **1800 秒**超时文案为中性「本轮达到 {秒} 秒期限…」（数值跟 `DSH_TURN_TIMEOUT_SECS`），不再写死「排障回合」。
-- **设置入口文案**：配对 / 业务 API 提示统一为「设置 → IM 机器人 → 企业微信」（不再写「联网扩展」）。
+- **设置入口**。在侧栏「智能互联 → IM 机器人 → 企微」中管理配对和业务 API。
 
 ### P1 已落地（2026-11-01）
 

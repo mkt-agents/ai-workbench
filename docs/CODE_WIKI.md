@@ -142,7 +142,8 @@ ai-workbench/
 │   │   ├── UpdateBanner.tsx      # 新版本提示条（点「查看更新」开升级弹窗）
 │   │   ├── UpdateModal.tsx       # 升级弹窗：更新日志预览 + 应用内下载/安装（进度可取消）
 │   │   ├── DropdownMenu.tsx / MultiSelectDropdown.tsx  # 通用下拉
-│   │   ├── Settings.tsx          # 设置页（主题 / 语言 / 导出导入）
+│   │   ├── Settings.tsx          # 设置页（常规 / 菜单 / 天玑 / 用量 / 关于）
+│   │   ├── TianjiAssistantPage.tsx # 天玑设置面板（交互权限 / 助手能力 / 预算兼容 / 联网扩展）
 │   │   ├── ErrorBoundary.tsx     # React 错误边界
 │   │   ├── ConfirmModal.tsx      # 确认对话框 + Provider（Context）
 │   │   ├── AccountManagerModal.tsx     # Git 账号弹窗
@@ -562,7 +563,7 @@ invoke 错误的统一处理（提取 `ErrorCode` + 显示用户友好消息）�
 
 **关键状态**:
 ```typescript
-activeTab: Tab                // 当前激活页面
+activeRoute: MainRoute        // 当前路由，含设置子路由
 gitMounted: boolean           // Git 面板是否挂载
 dshMounted: boolean           // DSH iframe 是否挂载
 collapsed: boolean            // 侧边栏折叠
@@ -571,7 +572,8 @@ openGroups: Set<string>       // 分组展开状态
 
 **特殊设计**:
 - **关闭不退出**: `handleClose()` → `window.hide()` + emit tray-minimized
-- **导航**: 通过 Tauri emit 注册 `navigate-tab` 事件，托盘菜单可跳转
+- 主窗口通过 `navigate-tab` 和 `hashchange` 同步导航。天玑标题栏的齿轮调用 `open_main_tab` 并传入 `settings/tianji`，主窗口切到「设置 → 天玑设置」后，天玑收起对话窗。旧 `#tianji-assistant` 地址会被替换为 `#settings/tianji`。
+- `Settings` 首次打开天玑分类时挂载 `TianjiAssistantPage`。设置内部切换分类或页签时，通过 `hidden` 保留表单草稿。离开整个设置页后组件卸载。`TianjiApiSettingsCard` 只在天玑 API 页签可见时轮询状态。
 
 ### 7.2 核心业务组件
 
@@ -1124,7 +1126,7 @@ let _ = conn.execute_batch("ALTER TABLE web_plugins ADD COLUMN \"group\" TEXT NO
 | `tray_toggle_ai_hub` | — | — |
 | `hide_ai_hub` | — | — |
 | `open_main_deepseek` | — | — |
-| `open_main_tab` | tab: String | — |
+| `open_main_tab` | tab: String（天玑设置传 `settings/tianji`） | — |
 | `set_ai_hub_bubble_visible` | visible, x?, y? | — |
 | `set_ai_hub_bubble_position` | x, y | — |
 | `set_ai_hub_bubble_box` | width, height, hit?: `[x,y,w,h]` | —（桌宠窗尺寸：设置档位 + 就地菜单临时撑高，底边中心锚定；`hit` 是窗内可交互矩形（逻辑 px，`w = 0` = 整窗），`tray/gaze.rs` 按它切点击穿透，`tray/bubble.rs`） |
@@ -1506,7 +1508,7 @@ t('myKey')
 | `cloudflared-url` | `{ id, url }` | 隧道拿到公网 URL |
 | `tray-minimized` | — | 用户关闭窗口到托盘 |
 | `ai-hub-pet-toggle` | — | 托盘「显示/隐藏桌宠」：主窗读 settings 后真正写盘并调 `set_ai_hub_bubble_visible` |
-| `navigate-tab` | `Tab` | 托盘菜单跳转 |
+| `navigate-tab` | 主窗口路由字符串 | 打开对应页面，支持 `settings/tianji` 和旧入口 `tianji-assistant` |
 
 > 这些事件都由 `app.emit` **广播给所有窗口**，所以桌宠窗（`ai-hub-bubble`）不用自己的通道：它直接 `listen` `agent-*` / `generate-text-*` 演情绪（`src/lib/petBrain.ts` 是唯一映射表）。
 >

@@ -150,7 +150,7 @@ AI 能力不再列为不做。天玑已是多模型流式对话，并带当前�
   - 对策：启动后在**主线程预建**天玑窗（`prebuild_ai_hub_window` → `run_on_main_thread`，延迟 1.2s 不拖慢冷启动），toggle 只做显示/隐藏；窗口未就绪时只调度预建、不阻塞
 - [x] 显示/隐藏不再信任 tao 的可见性缓存：改用 `IsWindowVisible` 读真实状态 + `SetWindowPos` 兜底（本机 `ShowWindow` 会被忽略，导致 tao 缓存与真实窗口失配，后续调用全部变 no-op）
 - [x] 新增 `hide_ai_hub` 命令：天玑窗 `Esc` / 关闭按钮改走该命令（原 `getCurrentWindow().hide()` 同样会被缓存问题吞掉）
-- [x] 将天玑配置放入「设置 → 天玑设置」，在天玑窗口标题栏提供齿轮入口
+- [x] 将天玑配置集中到「设置 → 天玑设置」（`#settings/tianji`）。对话窗口标题栏的齿轮直达该页，原侧栏入口移除，旧 `#tianji-assistant` 链接自动跳转。
 - [x] 托盘点击 / 二次启动唤回主窗口同样加兜底；窗口 API 失败不再静默吞掉
 - [x] 打包：`src-tauri/src/bin/` 内部工具改为 `dev-tools` 特性门控，不再进入安装包
 - [x] 版本号同步至 `0.1.1`，发布 GitHub Release `v0.1.1`（NSIS + MSI）
@@ -354,7 +354,7 @@ AI 能力不再列为不做。天玑已是多模型流式对话，并带当前�
 - [x] **情绪状态机**：`lib/petSkins.ts` 定七个 `PetMood`，`lib/petBrain.ts` 把 `agent-step / agent-plan / agent-approval / generate-text-done / -error` 映射成情绪 + 话术（等审批「在等你点允许」、跑完「搞定，用了 N 秒」、被拒「好，不做了」、回合数用完「步数用完了」）；3 分钟没动静打瞌睡，任何信号唤醒。桌宠窗不加后端通道——`app.emit` 本来就是广播
 - [x] **尺寸改成运行时值**：`BUBBLE_SIZE` 硬钉（builder `min==max` + 四处 `set_size` + 位置数学）换成 `set_ai_hub_bubble_box`，档位 96 / 112 / 128 / 160；`bottom_center_anchor` 保证撑高只往头顶长（单测 `growing_for_the_menu_keeps_the_feet_on_the_ground` 钉住「脚不动」）。菜单开时窗高 +116，关时收回
 - [x] **就地菜单**：右键从「直接隐藏天玑窗」改为唤出四行菜单（打开天玑 / 换个形象 / 安静一会儿 / 隐藏桌宠）；菜单开着时第一下点击只负责收起，不顺手开窗
-- [x] **设置搬进主窗**：形象 / 大小 / 安静模式进「天玑助手」卡片，改完广播 `ai-hub-pet-changed`（桌宠是另一个 webview，自己的 store 不会自动刷新）；旧 localStorage 旁路 `qa-bubble-pet` 降级为缺省回退（旧存档 gundam → robot）
+- [x] **桌宠设置搬进主窗**。形象、大小和安静模式现在位于「设置 → 常规设置 → 桌面宠物」。修改后通过 `ai-hub-pet-changed` 通知独立的桌宠 WebView。旧 localStorage 键 `qa-bubble-pet` 用于缺省回退。
 - [x] **顺手修的**：shiny / robot 身后残留圆盘光晕穿帮（旧规则只认 pikachu 与已下线的 gundam）、零引用死文件 `pikachu-shiny.png`、气泡语半透明底改实底 `--float-bar-bg`
 - [x] **素材改成自备包，不随包分发第三方美术**：想内置开源桌宠前先查了许可——`PC2005-cloud/dsh-pet`（DSH 桌宠，3.8k★）代码 MIT，但 README「许可」把素材单列为「禁止商用」、角色本身 CC BY-NC-SA；`WindowPet` 的内置角色是原神/宝可梦盗图；`VPet` / `BongoCat` / `Taromati2` / Sprout Lands 都是非商用或需另行授权。与本仓库 MIT 冲突，于是内置只留 `orb`，形象改由用户在设置页「桌宠形象 → 导入形象」入库：`pet_pack_commands.rs` 五条命令读写 `%APPDATA%\com.ai-workbench.app\pets\custom\<情绪>[-序号].png|webm`，`lib/petPack.ts` 在本机画布里抠背景（四角主色 + 边缘混色反解，不留背景色毛边）、裁紧包围盒、把所有帧归一到同一边长正方形并脚贴底，主窗导入后经 `ai-hub-pet-changed` 的 `packRev` 通知桌宠窗重读；自备包空着时回落到内置熊猫。曾经内置的 GIF 与自绘矢量形象（麻薯 / 超级玛丽）一并下线
 - [x] **内置原创形象 + 节拍表（2026-10-24 补）**: 先做 `panda`，再用同一条管线加 `artisan`（电玩小匠）：素材许可自己写的才谈得上进安装包，于是自己生成一套——`src/assets/pets/panda/` 放唯一姿势 PNG（128 格作画，产物 144，四周留白）+ `timeline.json`（`fps` 与每情绪 `[姿势文件, 连续格数]`）。「同一张图连续占几格」就是停顿，节奏全靠这张表：idle 一轮 6.0s、眨眼约 3s 一次；working 打键一阵一停；happy 带下蹲与落地压扁；sleepy 点头往下栽；error 发抖；drag / tap 挥爪。定频轮播下如果每姿势只占一格，所有动作同速且眨眼 0.75 秒一次，就是「呆」的数学原因；作画网格低于最大显示尺寸（160 档图片 ≈131 CSS px）则会被放大糊成方块，两条都修掉了。皮肤顺序 `panda → orb → custom`，默认 `panda`（自绘矢量机甲 `artisan` 已于 2026-10-25 下线）；`builtInSkin()` 让新增内置形象只需要「一份素材目录 + 一份表」。有人要求照搬《王者荣耀》鲁班七号「电玩小子」皮肤，那是复刻受保护的角色设计、与 MIT 随包分发冲突，已改成只做题材的原创形象
@@ -390,7 +390,7 @@ AI 能力不再列为不做。天玑已是多模型流式对话，并带当前�
 
 ### 企微渠道（2026-10-25）
 
-* [x] 智能机器人 WebSocket 长连接：私聊（pairing）+ 群聊（allowlist / @mention），设置页「IM机器人 → 企业微信」配置 Bot ID / Secret，复用天玑 agent_run
+* [x] 智能机器人通过 WebSocket 长连接支持私聊配对和群聊 @，复用天玑 `agent_run`。从侧栏「智能互联 → IM 机器人」进入企微通道，可配置 Bot ID 和 Secret。
 * [ ] Webhook / 自建应用 Agent 双模、媒体消息、企微业务 CLI
 * [x] **DSH 有限日志采集（2026-10-28，代码落地）**：Rust 解析 RFC3339/中文起止时间与关键词，入口日志 → 最多 3 条 trace → 关联服务日志；区分同 trace 精确关联与短窗候选，不等于 DSH 自主调用 SkyWalking MCP。v2先验证日志源（基础地址/完整`/graphql`，最多2次探测），失败或未执行直接确定性回复；单故障时刻±15分钟，近似查空补±60分钟，业务ID分别查。源就绪时允许最多2轮DSH代码JSON补查，本地校验真实`code_ref`、原ID保留及证据引用（含`[R1L1]`）；首次与补查共享120秒累计采集耗时/24次HTTP，单次采集最多300条日志/6个服务或实例目标，错误与预算耗尽返回 `partial`；OAP 支持固定 UTC 偏移或跟本机，追问条件/游标仅在内存保留 30 分钟、不存日志正文（既有会话旁证另计）。DSH 回合看门狗现为 **1800 秒（30 分钟，2026-11-12 由 600 放宽）**；界面显示实际PID/build与最近排障请求、采集证据/展示日志、采集WARN、截断/待查页及未解释决策；缺字段显示未提供，累计补查可含重复，区分旧安装版和开发实例。实现边界见 [DSH 引擎说明](<docs/wecom-dsh-engine.md>)。
 * [x] **WARN/决策取证修正（代码落地，2026-10-28）**：按实际page_size处理30条满页，定点补查最多3页；WARN/decision与长cause优先有界摘录，元数据锚定同实例/线程±2秒上下文，无新增匹配时可至±30秒且不超原window。结论分result/direct_cause/trigger_verified，过滤0只是失败出口、normal trace不排除业务异常；累计截断/待查页限制覆盖，24HTTP/120秒不加大。前端`tsc --noEmit`与双语10次SSR分支断言通过；未全build或真实OAP/桌面端到端验收。
