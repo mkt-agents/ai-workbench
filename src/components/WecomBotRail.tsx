@@ -123,7 +123,7 @@ export default function WecomBotRail({
         <ul className="wecom-rail-list" ref={listRef}>
           {bots.map((bot) => {
             const runtime = bot.botId ? runtimeByBotId[bot.botId] : undefined;
-            const selected = activeId === bot.id;
+            const selected = !channelSelected && activeId === bot.id;
             const pending = bot.botId ? (pendingByBotId[bot.botId] ?? 0) : 0;
             const state = bot.enabled ? runtime?.state : undefined;
             const stateText = !bot.enabled

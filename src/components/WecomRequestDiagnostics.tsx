@@ -1,6 +1,6 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { SlidersHorizontal } from "lucide-react";
+import { ChevronDown, Search, SlidersHorizontal } from "lucide-react";
 import { useGlobalStore } from "../core/store";
 import {
   exportWecomDiagnosticRequest, fetchWecomDiagnosticRequest, fetchWecomDiagnostics,
@@ -16,6 +16,9 @@ const HEALTH_FIELDS = ["writeFailures"] as const;
 
 const QUICK_PRESETS = ["m5", "m15", "m30", "h1", "h6", "h24", "d3", "today", "yesterday"] as const;
 type QuickPreset = (typeof QUICK_PRESETS)[number];
+const PRIMARY_PRESETS: readonly QuickPreset[] = ["m15", "h1", "h24", "today"];
+const OTHER_PRESETS = QUICK_PRESETS.filter((key) => !PRIMARY_PRESETS.includes(key));
+const ADVANCED_FIELDS = ["phase", "status", "from", "to"] as const;
 const QUICK_MINUTES: Record<Exclude<QuickPreset, "today" | "yesterday">, number> = {
   m5: 5, m15: 15, m30: 30, h1: 60, h6: 360, h24: 1440, d3: 4320,
 };
@@ -54,6 +57,8 @@ export default memo(function WecomRequestDiagnostics({ selection }: Props) {
   const { t } = useTranslation("settings");
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const [preset, setPreset] = useState<QuickPreset | "">("");
+  const [advanced, setAdvanced] = useState(false);
+  const advancedId = useId();
   const [result, setResult] = useState<Result | null>(null);
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
@@ -112,9 +117,12 @@ export default memo(function WecomRequestDiagnostics({ selection }: Props) {
     }
   }, []);
 
-  // This effect only follows an explicit click in the existing session log.
+  // Snapshot and session log links open the same request detail.
   useEffect(() => {
-    if (selection) void load({ requestId: selection.requestId }, null, true);
+    if (!selection) return;
+    setDraft({ ...EMPTY_DRAFT, requestId: selection.requestId });
+    setPreset("");
+    void load({ requestId: selection.requestId }, null, true);
   }, [selection, load]);
 
   const query = (source: typeof EMPTY_DRAFT = draft) => {
@@ -132,7 +140,7 @@ export default memo(function WecomRequestDiagnostics({ selection }: Props) {
     void load(filter);
   };
 
-  /** 点一下快捷时间就落到起止输入框并立即查询：字段同步更新，用户仍能看清实际区间。 */
+  /** 快捷时间替换区间，沿用其他筛选条件。 */
   const applyQuick = (key: QuickPreset) => {
     const next = { ...draft, ...quickRange(key) };
     setDraft(next);
@@ -195,11 +203,25 @@ export default memo(function WecomRequestDiagnostics({ selection }: Props) {
   const lastSuccessAt = typeof health?.lastSuccessAt === "string" && Number.isFinite(Date.parse(health.lastSuccessAt))
     ? new Date(health.lastSuccessAt).toISOString() : null;
   const label = (key: string) => t(`wecom.diag.requests.${key}`);
+  const filterCount = ADVANCED_FIELDS.filter((key) => draft[key].trim()).length;
+  const hasDraft = !!draft.requestId.trim() || filterCount > 0;
+  const appliedFilters = (["requestId", ...ADVANCED_FIELDS] as const).flatMap((key) => {
+    const value = result?.filter[key];
+    if (!value || (selected && key === "requestId")) return [];
+    const text = key === "from" || key === "to" ? new Date(value).toLocaleString() : value;
+    return [{ key, text }];
+  });
+  const renderPreset = (key: QuickPreset) => (
+    <button key={key} type="button" disabled={busy}
+      className={`wecom-diag-quick-chip${preset === key ? " is-active" : ""}`}
+      aria-pressed={preset === key}
+      onClick={() => applyQuick(key)}>{label(`quick.${key}`)}</button>
+  );
   const eventDuration = (event: WecomDiagnosticEvent) => typeof event.durationMs === "number" && Number.isFinite(event.durationMs) && event.durationMs >= 0
     ? `${event.durationMs} ms` : t("wecom.diag.notReported");
 
   return (
-    <section className="wecom-diag-block" aria-label={label("title")} aria-busy={busy}>
+    <section className="wecom-diag-block wecom-diag-workspace" aria-label={label("title")} aria-busy={busy}>
       <div className="wecom-diag-head">
         <div className="wecom-diag-head-main">
           <span className="wecom-diag-icon" aria-hidden>
@@ -219,50 +241,61 @@ export default memo(function WecomRequestDiagnostics({ selection }: Props) {
         <p className="setting-hint">{label("timeHint")}</p>
         <p className="setting-hint">{label("privacyHint")}</p>
       </details>
-      <div className="wecom-diag-form">
-        {/* 五个条件常驻、不折叠：精确定位要用的输入框一直在这，点一下就能填，
-            起止时间同时是快捷档的落点，查询前后都能看清实际区间 */}
-        <div className="wecom-rows is-diag-filter">
-          {/* 五个条件共用一套网格：第一行三个精确匹配，第二行起止时间，
-              标签列宽固定，跨行跨列的输入框左边界都落在同一条竖线上 */}
-          {(["requestId", "phase", "status"] as const).map((key) => (
-            <label className="wecom-row" key={key}>
-              <span className="wecom-row-label">{label(key)}</span>
-              <span className="wecom-row-control">
-                <input className="input-field" type="text"
-                  value={draft[key]} onChange={(event) => setDraft((prev) => ({ ...prev, [key]: event.target.value }))} />
-              </span>
-            </label>
-          ))}
-          {(["from", "to"] as const).map((key) => (
-            <label className="wecom-row" key={key}>
-              <span className="wecom-row-label">{label(key)}</span>
-              <span className="wecom-row-control">
-                <input className="input-field" type="datetime-local"
-                  value={draft[key]}
-                  // 手改了区间就不再是某个快捷档，选中态跟着取消
-                  onChange={(event) => { setPreset(""); setDraft((prev) => ({ ...prev, [key]: event.target.value })); }} />
-              </span>
-            </label>
-          ))}
+      <form className="wecom-diag-form"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
+        }}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy) query();
+        }}>
+        <div className="wecom-diag-search-row">
+          <label className="wecom-diag-search">
+            <Search size={14} aria-hidden />
+            <input className="input-field" type="text" aria-label={label("requestId")}
+              placeholder={label("requestPlaceholder")} value={draft.requestId}
+              onChange={(event) => setDraft((prev) => ({ ...prev, requestId: event.target.value }))} />
+          </label>
+          <div className="wecom-diag-buttons">
+            <button type="submit" className="btn btn-primary btn-small" disabled={busy}>{label("query")}</button>
+            <button type="button" className="btn btn-secondary btn-small" disabled={!hasDraft && !result && !selected && !busy} onClick={resetAll}>{label("clear")}</button>
+          </div>
         </div>
-        {/* 操作条压在条件下面：点快捷时间 = 设区间 + 立即查询，右侧清空 / 查询事件 */}
-        <div className="wecom-inline wecom-diag-actions">
+        <div className="wecom-diag-actions">
           <div className="wecom-diag-quick" role="group" aria-label={label("quickLabel")}>
             <span className="wecom-diag-quick-label">{label("quickLabel")}</span>
-            {QUICK_PRESETS.map((key) => (
-              <button key={key} type="button" disabled={busy}
-                className={`wecom-diag-quick-chip${preset === key ? " is-active" : ""}`}
-                aria-pressed={preset === key}
-                onClick={() => applyQuick(key)}>{label(`quick.${key}`)}</button>
-            ))}
+            {PRIMARY_PRESETS.map(renderPreset)}
           </div>
-          <div className="wecom-diag-buttons">
-            <button type="button" className="btn btn-secondary btn-small" disabled={!result && !selected && !draft.requestId && !draft.phase && !draft.status && !draft.from && !draft.to} onClick={resetAll}>{label("clear")}</button>
-            <button type="button" className="btn btn-primary btn-small" disabled={busy} onClick={() => query()}>{label("query")}</button>
+          <button type="button" className="wecom-diag-filter-toggle" aria-expanded={advanced}
+            aria-controls={advancedId} onClick={() => setAdvanced((value) => !value)}>
+            <SlidersHorizontal size={13} aria-hidden />
+            {label("advanced")}
+            {filterCount > 0 && <span className="wecom-chip">{filterCount}</span>}
+            <ChevronDown size={12} aria-hidden />
+          </button>
+        </div>
+        <div className="wecom-diag-advanced" id={advancedId} hidden={!advanced}>
+          <div className="wecom-diag-fields">
+            {ADVANCED_FIELDS.map((key) => {
+              const timeField = key === "from" || key === "to";
+              return (
+                <label className="wecom-diag-field" key={key}>
+                  <span>{label(key)}</span>
+                  <input className="input-field" type={timeField ? "datetime-local" : "text"} value={draft[key]}
+                    onChange={(event) => {
+                      if (timeField) setPreset("");
+                      setDraft((prev) => ({ ...prev, [key]: event.target.value }));
+                    }} />
+                </label>
+              );
+            })}
+          </div>
+          <div className="wecom-diag-quick" role="group" aria-label={label("moreRanges")}>
+            <span className="wecom-diag-quick-label">{label("moreRanges")}</span>
+            {OTHER_PRESETS.map(renderPreset)}
           </div>
         </div>
-      </div>
+      </form>
       {busy ? <p className="setting-hint" role="status">{label("loading")}</p> : null}
       {error ? <p className="setting-hint" role="alert">{label(`${error}Error`)}</p> : null}
       {notice ? <p className="setting-hint" role="status">{label(notice)}</p> : null}
@@ -282,6 +315,11 @@ export default memo(function WecomRequestDiagnostics({ selection }: Props) {
               <button type="button" className="btn btn-secondary btn-small" disabled={!selected || !result || busy || actionBusy} onClick={() => void runAction("export")}>{label("export")}</button>
             </div>
           </div>
+          {appliedFilters.length > 0 && <div className="wecom-diag-strip">
+            {appliedFilters.map(({ key, text }) => (
+              <span key={key} className="wecom-diag-pill">{label(key)}<code>{text}</code></span>
+            ))}
+          </div>}
           {result ? <>
             {result.partial ? <p className="wecom-diag-warn" role="status">{label("partial")}</p> : null}
             {result.readErrors.length ? <details className="wecom-hint"><summary>{t("wecom.diag.requests.readErrors", { count: result.readErrors.length })}</summary>
@@ -296,7 +334,7 @@ export default memo(function WecomRequestDiagnostics({ selection }: Props) {
                   <span>{label("columns.status")}</span>
                   <span>{label("columns.code")}</span>
                 </div>
-                <ul className="wecom-diag-sessions is-events" aria-label={label("events")}>
+                <ul className="wecom-diag-sessions is-events" aria-label={label("events")} tabIndex={0}>
                   {result.events.map((event, index) => (
                     <li key={`${event.timestamp}-${event.requestId}-${index}`}>
                       <details className="wecom-session">

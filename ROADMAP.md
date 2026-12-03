@@ -402,11 +402,13 @@ AI 能力不再列为不做。天玑已是多模型流式对话，并带当前�
 
 ### 企微 / DSH 请求级诊断增量（2026-10-29）
 
+- [x] 企微「通道汇总」提供概览、事件诊断和日志。事件诊断和日志面板随窗口高度伸缩，长列表可在面板内滚动。最近运行快照有数据时显示在概览中。「日志」默认显示会话日志，可从快照或会话日志打开关联请求。
+
 本节单独记录本轮新增实现和待验收项；上方旧阶段数字保留为历史，不替代本轮最终结果。详细边界见 [诊断说明](<docs/wecom-dsh-engine.md#请求级诊断增强2026-10-29>)、[审查与建议](<docs/wecom-diagnostics-review.md>)。
 
 * [x] **生命周期修复落地**：静默消息 reply 登记 RAII 释放；通道配置代际变更使旧队列/旧回合失效；DSH 启动锁；WS 旧代 sender/state 发布保护。
 * [x] **模型配置与脱敏落地**：DSH MCP 独立顶层配置，无天玑 model 快照可传；显式模型/effort 失败中止本轮模型任务，配置 deadline 20 秒；Unicode 路径脱敏、启动/ACP stderr 先脱敏后截断。ACK 模型值仅表示配置回执，不证明实际 provider 使用。
-* [x] **诊断存储与接口落地**：[typed JSONL](<src-tauri/src/wecom_diagnostics.rs>) 单文件5 MiB、总5份（当前1+归档4）、7天 lazy 保留；requestId 先 `wecom-preflight` → `wecom` 再 SHA-256，可用旧原ID查询。三项 query/request/export IPC，每页扫描1 MiB、最多200事件，明确 `readErrors/health/partial`；追加/覆盖/过期等快照变化返回 `DIAGNOSTICS_CURSOR_STALE`，纯rename且身份未变可继续。
+* [x] **诊断存储与接口**。结构化 JSONL 单文件 5 MiB，最多 5 份。读取仅返回最近 7 天的事件，按最后写入时间清理已闲置 7 天的文件。Windows 轮转路径沿用旧创建时间时，近期事件仍可读取。通过 `wecom-preflight` → `wecom` → SHA-256 归一请求 ID，支持原 ID 查询。查询、单请求和导出接口每页最多扫描 1 MiB、返回 200 条事件，并报告 `readErrors/health/partial`。文件追加、覆盖或过期等变动会使游标失效，单纯改名且文件身份与内容快照一致时可继续读取。[诊断存储实现](<src-tauri/src/wecom_diagnostics.rs>)
 * [x] **双语UI与历史关联落地**：按请求/phase/status/time筛选、单请求、复制已加载摘要、JSON字符串经既有 `save_text_file` 原生对话框保存；普通页50、10页/500封顶，导出是独立有界单页而非所有已加载页。会话读取 `wecom_session_recent_page` 每文件256 KiB、合计8 MiB、目录枚举最多512项（最多512个文件）；只查询、不删除旧历史，新写入记录带requestId、旧无ID不猜。日志error与空态区分。
 * [x] **请求级事件已接入**：ingress/policy/admission queued/phase_ended/model selection ACK/investigation/query账本/report validated与validation failed/model completion/final delivery prepared、enqueued、retry及retry_exhausted/platform delivery_ack。
 * [ ] **统一business terminal语义与覆盖验收**：`phase_ended`只表示阶段结束，不等于success；request ended仅生命周期结束，细分结果查看phase。ACK不表示用户已读，累计stream更新若缺唯一对应证据，不标成最终送达。

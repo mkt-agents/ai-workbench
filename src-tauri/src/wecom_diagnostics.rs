@@ -353,9 +353,7 @@ impl Store {
         for i in 0..FILE_COUNT {
             let path = self.path(i)?;
             if let Some(meta) = plain_metadata(&path)? {
-                // Creation time, not mtime: continuous append must not extend
-                // the lifetime of the oldest event in the active file.
-                if expired(&meta, SystemTime::now())? {
+                if file_inactive(&meta, SystemTime::now())? {
                     fs::remove_file(path).map_err(|_| "DIAGNOSTICS_RETENTION".to_string())?;
                 }
             }
@@ -409,7 +407,7 @@ impl Store {
         for index in 0..FILE_COUNT {
             let path = self.path(index)?;
             match plain_metadata(&path).and_then(|meta| match meta {
-                Some(meta) if !expired(&meta, SystemTime::now())? => {
+                Some(meta) if !file_inactive(&meta, SystemTime::now())? => {
                     let file =
                         File::open(&path).map_err(|_| "DIAGNOSTICS_OPEN_READ".to_string())?;
                     Ok(Some(stamp(&file)?))
@@ -733,12 +731,13 @@ fn plain_metadata(path: &Path) -> Result<Option<Metadata>, String> {
     }
 }
 
-fn expired(meta: &Metadata, clock: SystemTime) -> Result<bool, String> {
-    // No mtime fallback: that would silently extend retention on every append.
-    let created = meta
-        .created()
-        .map_err(|_| "DIAGNOSTICS_CREATION_TIME".to_string())?;
-    Ok(clock.duration_since(created).unwrap_or_default() >= RETENTION)
+fn file_inactive(meta: &Metadata, clock: SystemTime) -> Result<bool, String> {
+    // NTFS can carry creation time over when we recreate a rotation slot.
+    // File cleanup follows the last write. Reads enforce retention per event.
+    let modified = meta
+        .modified()
+        .map_err(|_| "DIAGNOSTICS_MODIFIED_TIME".to_string())?;
+    Ok(clock.duration_since(modified).unwrap_or_default() >= RETENTION)
 }
 
 fn read_error(errors: &mut Vec<ReadError>, code: &str) {
@@ -1287,14 +1286,48 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
-    fn retention_uses_creation_time_not_append_mtime() {
+    fn inherited_creation_time_does_not_hide_or_delete_recent_events() {
+        use std::fs::FileTimes;
+        use std::os::windows::fs::FileTimesExt;
+
+        let temp = Temp::new();
+        let store = temp.store();
+        store.record(event("first", 1));
+        let path = store.path(0).unwrap();
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        let clock = SystemTime::now();
+        file.set_times(
+            FileTimes::new()
+                .set_created(clock - RETENTION - Duration::from_secs(60))
+                .set_modified(clock),
+        )
+        .unwrap();
+        drop(file);
+
+        let before_append = page(&store);
+        assert_eq!(before_append.events.len(), 1);
+        assert_eq!(before_append.events[0].metadata["count"], 1);
+
+        store.record(event("second", 2));
+        let after_append = page(&store);
+        let counts: Vec<_> = after_append
+            .events
+            .iter()
+            .map(|e| &e.metadata["count"])
+            .collect();
+        assert_eq!(counts, vec![&json!(2), &json!(1)]);
+    }
+
+    #[test]
+    fn retention_filters_old_events_in_recently_written_files() {
         let temp = Temp::new();
         let store = temp.store();
         store.record(event("a", 1));
         let meta = fs::metadata(store.path(0).unwrap()).unwrap();
-        assert!(!expired(&meta, SystemTime::now()).unwrap());
-        assert!(expired(
+        assert!(!file_inactive(&meta, SystemTime::now()).unwrap());
+        assert!(file_inactive(
             &meta,
             SystemTime::now() + RETENTION + Duration::from_secs(1)
         )

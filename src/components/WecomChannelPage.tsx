@@ -1,10 +1,11 @@
-import { Activity, ArrowUpRight, RotateCw, Server } from "lucide-react";
-import { useState } from "react";
+import { Activity, ChevronRight, RotateCw, Server, Terminal } from "lucide-react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { WecomBotProfile } from "../core/types";
 import type { WecomBotRuntimeStatus, WecomStatus } from "../lib/wecomChannel";
 import { wecomBotLabel } from "../lib/wecomBots";
-import WecomDiagnosticsPage from "./WecomDiagnosticsPage";
+import WecomDiagnosticsPage, { type WecomDiagnosticView } from "./WecomDiagnosticsPage";
+import WecomChannelSnapshot from "./WecomChannelSnapshot";
 import {
   fmtWecomDuration,
   maskWecomBotId,
@@ -18,16 +19,23 @@ export type WecomChannelPageProps = {
   runtimeByBotId: Record<string, WecomBotRuntimeStatus | undefined>;
   status: WecomStatus | null;
   busy: boolean;
+  restarting: boolean;
   onRestart: () => void;
   /** 点对照表里的一行 → 切到这台机器人的配置页 */
   onOpenBot: (id: string) => void;
 };
 
+const CHANNEL_TABS = [
+  { id: "overview", label: "wecom.channelOverview", icon: Server },
+  { id: "requests", label: "wecom.channelRequests", icon: Activity },
+  { id: "logs", label: "wecom.channelLogs", icon: Terminal },
+] as const;
+
 /**
  * 通道汇总（全部机器人）。
  *
  * 和单台配置彻底分开：这里只出现「所有机器人合起来才成立」的数字——
- * 在线数、并发合计、共享任务合计；最近快照与日志都在运行诊断 tab 里。
+ * 在线数、并发合计、共享任务合计；概览有数据时显示最近快照。
  * 单台信息一律回左栏点机器人看，避免再把汇总当成本机配置。
  */
 export default function WecomChannelPage({
@@ -35,12 +43,18 @@ export default function WecomChannelPage({
   runtimeByBotId,
   status,
   busy,
+  restarting,
   onRestart,
   onOpenBot,
 }: WecomChannelPageProps) {
   const { t } = useTranslation("settings");
-  /** 汇总页的两块内容：概览（KPI + 对照表）与运行诊断（全通道，含最近快照） */
-  const [tab, setTab] = useState<"overview" | "diag">("overview");
+  const [tab, setTab] = useState<"overview" | WecomDiagnosticView>("overview");
+  const [requestSelection, setRequestSelection] = useState<{ requestId: string; revision: number } | null>(null);
+  const openRequest = (requestId: string) => {
+    setRequestSelection((previous) => ({ requestId, revision: (previous?.revision ?? 0) + 1 }));
+    setTab("requests");
+  };
+  const tabsId = useId();
   const notReported = t("wecom.diag.notReported");
   const online = status?.botsOnline ?? 0;
   const total = status?.botsTotal ?? bots.filter((bot) => bot.enabled).length;
@@ -80,49 +94,58 @@ export default function WecomChannelPage({
         <span className="wecom-block-icon" aria-hidden>
           <Server size={14} />
         </span>
-        <span className="wecom-channel-title">{t("wecom.channelPage")}</span>
+        <h2 className="wecom-channel-title">{t("wecom.channelPage")}</h2>
         <span className="wecom-global-tag">{t("wecom.scopeAll")}</span>
         <div className="wecom-channel-actions">
           <button
             type="button"
             className="btn btn-secondary btn-small"
-            disabled={busy || bots.length === 0}
+            disabled={busy || !bots.some((bot) => bot.enabled)}
             onClick={onRestart}
           >
-            <RotateCw size={13} />
-            {t("wecom.diag.restartAll")}
+            <RotateCw size={13} className={restarting ? "spin" : undefined} aria-hidden />
+            {t(restarting ? "wecom.diag.restartingAll" : "wecom.diag.restartAll")}
           </button>
         </div>
-        {/* 第二行：页内 tab 与一句话提示同排，头部只占两行不拖高度 */}
         <div className="wecom-channel-tabs-row">
-          <div className="wecom-log-tabs wecom-channel-tabs" role="tablist" aria-label={t("wecom.channelPage")}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "overview"}
-              className={`wecom-log-tab${tab === "overview" ? " is-active" : ""}`}
-              onClick={() => setTab("overview")}
-            >
-              <Server size={13} aria-hidden />
-              {t("wecom.channelOverview")}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "diag"}
-              className={`wecom-log-tab${tab === "diag" ? " is-active" : ""}`}
-              onClick={() => setTab("diag")}
-            >
-              <Activity size={13} aria-hidden />
-              {t("wecom.groupDiag")}
-            </button>
+          <div className="wecom-channel-tabs" role="tablist" aria-label={t("wecom.channelPage")}>
+            {CHANNEL_TABS.map(({ id, label, icon: Icon }, index) => (
+              <button
+                key={id}
+                id={`${tabsId}-${id}-tab`}
+                type="button"
+                role="tab"
+                aria-controls={`${tabsId}-${id}-panel`}
+                aria-selected={tab === id}
+                tabIndex={tab === id ? 0 : -1}
+                className={`wecom-log-tab${tab === id ? " is-active" : ""}`}
+                onClick={() => setTab(id)}
+                onKeyDown={(event) => {
+                  const count = CHANNEL_TABS.length;
+                  let next: number;
+                  switch (event.key) {
+                    case "ArrowRight": next = (index + 1) % count; break;
+                    case "ArrowLeft": next = (index + count - 1) % count; break;
+                    case "Home": next = 0; break;
+                    case "End": next = count - 1; break;
+                    default: return;
+                  }
+                  event.preventDefault();
+                  const nextId = CHANNEL_TABS[next].id;
+                  setTab(nextId);
+                  event.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
+                }}
+              >
+                <Icon size={14} aria-hidden />
+                {t(label)}
+              </button>
+            ))}
           </div>
-          <p className="setting-hint wecom-channel-sub">{t("wecom.channelPageHint")}</p>
         </div>
       </header>
 
-      {/* 两个 tab 都常驻挂载、切换只藏不卸：查询结果 / 日志 / 折叠状态不因切 tab 丢失 */}
-      <div className="wecom-channel-pane" hidden={tab !== "overview"}>
+      <div className="wecom-channel-pane" id={`${tabsId}-overview-panel`} role="tabpanel"
+        aria-labelledby={`${tabsId}-overview-tab`} tabIndex={0} hidden={tab !== "overview"}>
           <div className="wecom-kpi-grid">
         {kpis.map((kpi) => (
           <div key={kpi.id} className={`wecom-kpi${kpi.accent ? " is-accent" : ""}`}>
@@ -140,12 +163,11 @@ export default function WecomChannelPage({
             </span>
             <span>{t("wecom.botTableTitle")}</span>
           </div>
-          {/* 页面头部已带「全部机器人」tag，卡内不再重复 */}
         </div>
         {bots.length === 0 ? (
           <p className="setting-hint">{t("wecom.botTableEmpty")}</p>
         ) : (
-          <div className="wecom-channel-table-wrap">
+          <div className="wecom-channel-table-wrap" tabIndex={0} role="region" aria-label={t("wecom.botTableTitle")}>
             <table className="wecom-channel-table">
               <thead>
                 <tr>
@@ -155,7 +177,6 @@ export default function WecomChannelPage({
                   <th>{t("wecom.colUptime")}</th>
                   <th>{t("wecom.colLoad")}</th>
                   <th>{t("wecom.colShared")}</th>
-                  <th aria-label={t("wecom.colOpen")} />
                 </tr>
               </thead>
               <tbody>
@@ -181,6 +202,7 @@ export default function WecomChannelPage({
                         >
                           <span>{wecomBotLabel(bot, t("wecom.botUntitled"))}</span>
                           <span className="mono">{maskWecomBotId(bot.botId)}</span>
+                          <ChevronRight size={13} aria-hidden />
                         </button>
                       </td>
                       <td>
@@ -206,17 +228,6 @@ export default function WecomChannelPage({
                       <td className="tabular-nums">
                         {bot.enabled ? reportedCount(runtime?.sharedTasks, notReported) : notReported}
                       </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="wecom-rail-tool"
-                          title={t("wecom.colOpen")}
-                          aria-label={t("wecom.colOpen")}
-                          onClick={() => onOpenBot(bot.id)}
-                        >
-                          <ArrowUpRight size={13} />
-                        </button>
-                      </td>
                     </tr>
                   );
                 })}
@@ -225,10 +236,15 @@ export default function WecomChannelPage({
           </div>
         )}
       </section>
+        <WecomChannelSnapshot status={status} onOpenRequest={openRequest} />
       </div>
-      <div className="wecom-channel-pane" hidden={tab !== "diag"}>
-        <WecomDiagnosticsPage status={status} />
-      </div>
+      <WecomDiagnosticsPage
+        status={status}
+        view={tab === "overview" ? null : tab}
+        tabsId={tabsId}
+        requestSelection={requestSelection}
+        onOpenRequest={openRequest}
+      />
     </div>
   );
 }

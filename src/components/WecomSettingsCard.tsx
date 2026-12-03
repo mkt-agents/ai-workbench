@@ -216,6 +216,7 @@ export default function WecomSettingsCard() {
   const [revealedSecret, setRevealedSecret] = useState("");
   const [showSecret, setShowSecret] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const [msg, setMsg] = useState("");
   // DSH 引擎的模型目录（ACP configOptions），按引擎就绪懒加载
   const [catalog, setCatalog] = useState<DshModelCatalog | null>(null);
@@ -762,6 +763,27 @@ export default function WecomSettingsCard() {
     void push(patch);
   };
 
+  const restartAllBots = async () => {
+    const ok = await confirm({
+      title: t("wecom.diag.restartAll"),
+      message: t("wecom.diag.restartAllConfirm"),
+      icon: "warning",
+      confirmText: t("wecom.diag.restartAll"),
+    });
+    if (!ok) return;
+    setBusy(true);
+    setRestarting(true);
+    try {
+      setStatus(await restartWecomChannel());
+      setMsg(t("wecom.restarted"));
+    } catch (error) {
+      setMsg(String(error));
+    } finally {
+      setRestarting(false);
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="wecom-settings">
       {/* 主从：左栏选机器人，右栏只放这一台的连接身份与配置 */}
@@ -795,17 +817,9 @@ export default function WecomSettingsCard() {
               bots={bots}
               runtimeByBotId={runtimeByBotId}
               status={status}
-              busy={busy}
-              onRestart={() => {
-                setBusy(true);
-                void restartWecomChannel()
-                  .then((st) => {
-                    setStatus(st);
-                    setMsg(t("wecom.restarted"));
-                  })
-                  .catch((e) => setMsg(String(e)))
-                  .finally(() => setBusy(false));
-              }}
+              busy={busy || qrBusy}
+              restarting={restarting}
+              onRestart={() => void restartAllBots()}
               onOpenBot={(id) => {
                 setPane("bot");
                 setSettings(buildSelectWecomBotPatch(settings, id));

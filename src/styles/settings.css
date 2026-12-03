@@ -636,6 +636,10 @@
 .settings-page.is-im-bot {
   grid-template-rows: minmax(min-content, 1fr);
 }
+/* 通道汇总由页签承接滚动，内容固有高度不能撑开主卡片。 */
+.settings-page.is-im-bot:has(.wecom-channel-page) {
+  grid-template-rows: minmax(0, 1fr);
+}
 .settings-page.is-im-bot > .card {
   display: flex;
   flex-direction: column;
@@ -663,6 +667,7 @@
 .settings-page.is-im-bot .wecom-master-detail {
   display: grid;
   grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 12px;
   flex: 1 1 auto;
   min-height: 0;
@@ -2256,23 +2261,25 @@
   grid-row: 1 / -1;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-3);
   min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
+  min-width: 0;
+  overflow: hidden;
 }
 .settings-page .wecom-channel-head {
   display: flex;
   flex-wrap: wrap;
+  flex: none;
   align-items: center;
   gap: 8px;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border-subtle);
 }
 .settings-page .wecom-channel-title {
-  font-size: 13px;
+  margin: 0;
+  font-size: 15px;
   font-weight: 600;
-  color: var(--text-1);
+  color: var(--text-0);
 }
 .settings-page .wecom-channel-actions {
   display: flex;
@@ -2280,7 +2287,6 @@
   gap: 8px;
   margin-left: auto;
 }
-/* 第二行：tab 在左、一句话提示贴在右边，头部从三行压成两行 */
 .settings-page .wecom-channel-tabs-row {
   flex: 1 1 100%;
   display: flex;
@@ -2289,17 +2295,41 @@
   gap: 4px 12px;
   margin-top: 2px;
 }
-.settings-page .wecom-channel-sub {
-  flex: 0 1 auto;
-  min-width: 0;
-  margin: 0;
-}
-/* tab 面板：KPI 行与对照卡是同级 block，没有这块会直接贴在一起；
-   留白交给 gap，切换 tab 时两块面板间距一致 */
 .settings-page .wecom-channel-pane {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-3);
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 2px;
+}
+.settings-page .wecom-channel-pane > * {
+  flex: none;
+}
+.settings-page .wecom-channel-pane:has(> .wecom-diag-workspace) {
+  padding-block-end: 0;
+}
+/* 面板填满右栏。列表空间不足时保留可滚动的最小高度，外层页签可以继续滚动。 */
+.settings-page .wecom-channel-pane > .wecom-diag-workspace,
+.settings-page .wecom-diag-workspace > .wecom-diag-result {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+.settings-page .wecom-diag-workspace > *,
+.settings-page .wecom-diag-workspace > .wecom-diag-result > * {
+  flex: none;
+}
+.settings-page .wecom-diag-workspace > .wecom-diag-log,
+.settings-page .wecom-diag-workspace > .wecom-diag-result > .wecom-diag-sessions {
+  flex: 1 1 0;
+  /* 用高度地板参与固有尺寸计算，实际高度由 flex 分配。 */
+  block-size: 0;
+  min-block-size: 6rem;
+  max-block-size: none;
 }
 /* display:flex 会压过 UA 的 [hidden]，这里显式关掉 */
 .settings-page .wecom-channel-pane[hidden] {
@@ -2308,7 +2338,7 @@
 /* KPI 块：数字优先，标签在下；在线数用主色点出来 */
 .settings-page .wecom-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
   gap: 10px;
 }
 .settings-page .wecom-kpi {
@@ -2345,6 +2375,33 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   background: var(--overlay-1);
+}
+.settings-page .wecom-channel-snapshot > .setting-hint {
+  margin-top: var(--space-1);
+}
+.settings-page .wecom-channel-snapshot-entry {
+  display: grid;
+  gap: var(--space-2);
+  padding-block-start: var(--space-2);
+  margin-block-start: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.settings-page .wecom-channel-snapshot-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+}
+.settings-page .wecom-channel-snapshot-head h4 {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 12px;
+  font-weight: 600;
+}
+.settings-page .wecom-channel-snapshot-entry > :is(.wecom-hint, .wecom-diag-strip) {
+  margin: 0;
 }
 .settings-page .wecom-channel-table-wrap {
   overflow-x: auto;
@@ -2419,9 +2476,9 @@
   font-weight: 400;
   opacity: 0.8;
 }
-/* 页内间距统一交给 flex gap，卡片自带的底边距会叠出双倍留白 */
-.settings-page .wecom-channel-page > .wecom-diag-block {
-  margin-bottom: 0;
+.settings-page .wecom-channel-bot-link svg {
+  flex-shrink: 0;
+  color: var(--text-3);
 }
 
 /* —— 右栏空态：没有机器人时的唯一入口（独占右栏三行） —— */
@@ -3262,46 +3319,22 @@
   color: var(--text-3);
   white-space: nowrap;
 }
-/* 运行诊断分两层：上面前三块是「查」，下面两块日志是「看」。
-   两块日志共用「原始日志」分组标题，块标题再弱一档，层次才分得开 */
-/* 分组标题当小眉标用：比下面的块标题更淡、更小，层级才不倒挂 */
-.settings-page .wecom-diag-subhead {
-  margin-top: 2px;
-  padding: 0 2px 6px;
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
-  color: var(--text-3);
-}
-/* 两块日志合成一张长卡：tab 切换，日志框高度不变（超出在框内滚） */
-.settings-page .wecom-diag-logs {
-  display: flex;
-  flex-direction: column;
-  margin-bottom: 0;
-}
-.settings-page .wecom-diag-logs .wecom-diag-log {
-  flex: 0 0 auto;
-  height: 400px;
-  min-height: 0;
-  max-height: 400px;
-}
-.settings-page .wecom-diag-logs .wecom-diag-result {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  height: 400px;
-  min-height: 0;
-  max-height: 400px;
-}
-/* 旁证列表自己滚：胶囊与告警占掉的高度之后，剩下的都给列表 */
-.settings-page .wecom-diag-logs .wecom-diag-result > .wecom-diag-sessions {
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: none;
-  overflow-y: auto;
-}
-/* 汇总页的页内 tab 复用同一套分段控件，间距交给 tabs-row 的 gap */
 .settings-page .wecom-channel-tabs {
-  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.settings-page .wecom-channel-tabs .wecom-log-tab {
+  min-height: 32px;
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-md);
+  color: var(--text-2);
+}
+.settings-page .wecom-channel-tabs .wecom-log-tab.is-active {
+  color: var(--accent);
+  background: var(--accent-dim);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 /* 日志 tab：分段控件样式，块内的次级切换，不与页面大页签混淆 */
 .settings-page .wecom-log-tabs {
@@ -3405,13 +3438,6 @@
    贴着标题所以比 8px 再紧一点 */
 .settings-page .wecom-hint.wecom-diag-notes {
   margin: 6px 0 0;
-}
-/* 排障缓存命中这类「另一个请求的统计」当块尾脚注，和上面的快照胶囊分开 */
-.settings-page .wecom-diag-meta {
-  margin-top: 8px;
-  padding-top: 5px;
-  border-top: 1px solid color-mix(in srgb, var(--border-subtle) 50%, transparent);
-  font-variant-numeric: tabular-nums;
 }
 /* 诊断块的报错行单独上色：灰字里一眼看不出「这次失败了」 */
 .settings-page .wecom-diag-block > .setting-hint[role="alert"],
@@ -3532,22 +3558,81 @@
   font-size: 10.5px;
   color: var(--text-3);
 }
-/* 筛选表单和按钮合成一块：五个条件在上、操作条在下，一条细线把两者分开 */
 .settings-page .wecom-diag-form {
+  display: grid;
+  gap: var(--space-3);
   margin-top: 8px;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent);
-  border-radius: var(--radius-md);
-  background: var(--overlay-2);
 }
-/* 操作条是这张卡的收尾：左侧快捷时间（点了即查），右侧清空 + 查询事件，
-   细线把它和上面一直可见的条件区分开 */
+.settings-page .wecom-diag-search-row,
 .settings-page .wecom-diag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  margin-top: 8px;
-  padding-top: 7px;
-  border-top: 1px solid color-mix(in srgb, var(--border-subtle) 55%, transparent);
+  gap: var(--space-2);
+}
+.settings-page .wecom-diag-search {
+  position: relative;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.settings-page .wecom-diag-search svg {
+  position: absolute;
+  inset-inline-start: var(--space-3);
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--text-3);
+}
+.settings-page .wecom-diag-search .input-field {
+  min-height: 34px;
+  padding-inline-start: var(--space-8);
+}
+.settings-page .wecom-diag-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 28px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  color: var(--text-2);
+  background: transparent;
+  font: inherit;
+  font-size: 11px;
+}
+.settings-page .wecom-diag-filter-toggle:is(:hover, [aria-expanded="true"]) {
+  border-color: var(--border-subtle);
+  background: var(--overlay-2);
+  color: var(--text-0);
+}
+.settings-page .wecom-diag-filter-toggle[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+.settings-page .wecom-diag-advanced:not([hidden]) {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--overlay-1);
+}
+.settings-page .wecom-diag-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: var(--space-2);
+}
+.settings-page .wecom-diag-field {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+.settings-page .wecom-diag-field .input-field {
+  min-width: 0;
+  min-height: 28px;
+  font-variant-numeric: tabular-nums;
 }
 .settings-page .wecom-diag-buttons {
   display: flex;
@@ -3556,9 +3641,8 @@
   gap: 6px;
   margin-left: auto;
 }
-/* 按钮和 28px 的输入框配平，别一个高一个矮 */
-.settings-page .wecom-diag-actions .btn {
-  min-height: 26px;
+.settings-page .wecom-diag-buttons .btn {
+  min-height: 32px;
   padding-inline: 10px;
 }
 /* 快捷时间：标签 + 一排胶囊，窄窗允许折行，不把右侧按钮挤出去 */
@@ -3578,7 +3662,7 @@
 }
 /* 胶囊一律从主题 token 混色：浅色 / 深色 / 磨砂几套主题下都不需要单独覆盖 */
 .settings-page .wecom-diag-quick-chip {
-  height: 22px;
+  min-height: 26px;
   padding: 0 9px;
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border-subtle));
   border-radius: var(--radius-full);
@@ -3693,69 +3777,6 @@
   .settings-page .wecom-diag-events-head > span:nth-child(4),
   .settings-page .wecom-event-code {
     display: none;
-  }
-}
-/* 请求事件诊断的筛选条：标签和控件同一行，标签不再单独占一行，
-   比全站「标签在上」的表单矮四成，一屏能看到结果 */
-.settings-page .wecom-rows.is-diag-filter {
-  padding-top: 0;
-  /* 固定三列，五个条件各占一格：请求 ID / 阶段 / 状态 一行，起始 / 结束 第二行，
-     五格的输入框因此等宽，右侧第三格留空。不用 auto-fill，否则大窗会冒出第四列 */
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  column-gap: 14px;
-}
-@media (max-width: 1000px) {
-  .settings-page .wecom-rows.is-diag-filter {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 720px) {
-  .settings-page .wecom-rows.is-diag-filter {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-.settings-page .wecom-rows.is-diag-filter > .wecom-row {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 0;
-  border-top-color: transparent;
-}
-/* 标签固定一列宽并右对齐：长短标签都紧贴自己的输入框，
-   不会因为「阶段」比「请求 ID」短就留出一段空隙，输入框左边界仍在同一条竖线上 */
-.settings-page .wecom-rows.is-diag-filter .wecom-row-label {
-  flex: 0 0 62px;
-  width: 62px;
-  text-align: right;
-  font-size: 11.5px;
-  color: var(--text-2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.settings-page .wecom-rows.is-diag-filter > .wecom-row > .wecom-row-control {
-  flex: 1 1 auto;
-  width: auto;
-}
-/* 输入框抬高到 28px：和 11.5px 标签配起来不显得像一条线 */
-.settings-page .wecom-rows.is-diag-filter .wecom-row-control > .input-field {
-  min-height: 28px;
-  padding-block: 4px;
-}
-/* 日期时间用等宽数字，起止两格的字符宽度才一致 */
-.settings-page .wecom-rows.is-diag-filter .wecom-row-control > input[type="datetime-local"] {
-  font-variant-numeric: tabular-nums;
-}
-@media (max-width: 720px) {
-  .settings-page .wecom-rows.is-diag-filter > .wecom-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 3px;
-  }
-  .settings-page .wecom-rows.is-diag-filter .wecom-row-label {
-    flex: 0 0 auto;
-    width: auto;
-    text-align: left;
   }
 }
 /* 日志不折行：长 JSON / 命令行整行保留，横向滚动，读起来不像一堵墙 */
@@ -4749,20 +4770,7 @@
   overflow-wrap: anywhere;
 }
 
-/* —— IM 机器人 · 全通道汇总：虚线卡 + 「全部机器人」标签，与单机实线卡区分 —— */
-/* 块内竖向节奏：标题 / 事实行 / 说明折叠之间统一留一口气（原先零间距贴死，行高也是默认紧排） */
-.settings-page .wecom-global-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  border-style: dashed;
-}
-.settings-page .wecom-global-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
+/* 全通道作用域标记。 */
 .settings-page .wecom-global-tag {
   display: inline-flex;
   align-items: center;
@@ -4773,30 +4781,6 @@
   color: var(--text-3);
   font-size: 10.5px;
   white-space: nowrap;
-}
-/* 汇总块里这些是块级流内容，不再靠概览条的整行 flex 布局 */
-.settings-page .wecom-global-summary .wecom-facts,
-.settings-page .wecom-global-summary .wecom-hero-hint,
-.settings-page .wecom-global-summary .wecom-hero-error {
-  flex: 0 0 auto;
-}
-/* 事实行之间松一档，标签与内容行高放宽到 1.6，11px 小字不再挤成一条缝 */
-.settings-page .wecom-global-summary .wecom-facts {
-  gap: 8px;
-}
-.settings-page .wecom-global-summary .wecom-fact {
-  gap: 6px 12px;
-  line-height: 1.6;
-}
-.settings-page .wecom-global-summary .wecom-fact-items {
-  line-height: 1.6;
-}
-/* 说明折叠行与上方内容的间距交给块的 gap，不再叠加自身的 6px */
-.settings-page .wecom-global-summary .wecom-hint.wecom-diag-notes {
-  margin: 0;
-}
-.settings-page .wecom-global-summary .wecom-hero-hint {
-  margin-top: 0;
 }
 /* 左栏条目的状态点：这里是独立小圆点，不套在状态胶囊里，配色按状态直接给 */
 .settings-page .wecom-rail-item .wecom-status-dot.is-connected {
