@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, XCircle, Loader2, Settings2, Database, Info, ListTree } from "lucide-react";
+import { Check, XCircle, Loader2, Settings2, Database, Info, ListTree, Sparkles } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { useGlobalStore } from "../core/store";
@@ -35,6 +35,7 @@ import {
 } from "../lib/aiUsage";
 import { useConfirm } from "./ConfirmModal";
 import MenuManager from "./MenuManager";
+import TianjiAssistantPage from "./TianjiAssistantPage";
 import { emit } from "@tauri-apps/api/event";
 
 const THEME_OPTIONS: AppTheme[] = ["ice", "silver", "glass", "light", "dark", "system"];
@@ -49,7 +50,7 @@ const CHART_COLORS = [
   "var(--chart-6)",
 ];
 
-type SettingsTab = "general" | "menu" | "data" | "about";
+export type SettingsTab = "general" | "menu" | "tianji" | "data" | "about";
 
 /**
  * 近 14 天 token 用量的迷你柱状图。刻度取「最高的一天」和「每日预算」里大的那个，
@@ -209,25 +210,24 @@ function UsageTrend({
 
 /**
  * 左栏分类。卡片自己带 `hidden={tab !== id}`，切换时只有 `display` 变——
- * 挂载状态保住了，输入框里的半截草稿不会被切走就丢。
- *
- * 「天玑助手」（交互/能力/预算）和「联网扩展」（抓取/MCP/API）已经搬到侧栏的
- * 「天玑助手」分组里，这里只剩通用 / 菜单 / 用量 / 关于。
+ * 天玑配置首次打开时挂载，切换分类后保留表单草稿。
  */
 const SETTINGS_TABS: { id: SettingsTab; icon: typeof Settings2; labelKey: string }[] = [
-  // 外观（通用 + 菜单）→ 数据 → 关于；「天玑助手」「联网扩展」已搬到侧栏的「天玑助手」分组
   { id: "general", icon: Settings2, labelKey: "tabs.general" },
   { id: "menu", icon: ListTree, labelKey: "tabs.menu" },
+  { id: "tianji", icon: Sparkles, labelKey: "tabs.hub" },
   { id: "data", icon: Database, labelKey: "tabs.data" },
   { id: "about", icon: Info, labelKey: "tabs.about" },
 ];
 
 type Props = {
+  tab: SettingsTab;
+  onTabChange: (tab: SettingsTab) => void;
   /** 手动检查发现新版：挂右下角「发现新版本」浮框（与启动自动检查同一条）。 */
   onNoticeUpdate?: (target: { version: string; htmlUrl: string }) => void;
 };
 
-function Settings({ onNoticeUpdate }: Props = {}) {
+function Settings({ tab, onTabChange, onNoticeUpdate }: Props) {
   const { t, i18n } = useTranslation("settings");
   const confirm = useConfirm();
 
@@ -337,7 +337,12 @@ function Settings({ onNoticeUpdate }: Props = {}) {
   const [updateTarget, setUpdateTarget] = useState<{ version: string; htmlUrl: string } | null>(null);
   const [skipped, setSkipped] = useState<string | null>(() => getSkippedVersion());
   const [dataBusy, setDataBusy] = useState(false);
-  const [tab, setTab] = useState<SettingsTab>("general");
+  const [tianjiVisited, setTianjiVisited] = useState(tab === "tianji");
+  const settingsPageRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (tab === "tianji") setTianjiVisited(true);
+    settingsPageRef.current?.scrollTo({ top: 0 });
+  }, [tab]);
 
   const showMsg = useCallback((type: "success" | "error", text: string) => {
     setMessage({ type, text });
@@ -453,7 +458,7 @@ function Settings({ onNoticeUpdate }: Props = {}) {
     `general.theme${theme.charAt(0).toUpperCase() + theme.slice(1)}`;
 
   return (
-    <div className="settings-page">
+    <div className="settings-page" ref={settingsPageRef}>
       <nav className="settings-nav" aria-label={t("tabs.aria")}>
         {SETTINGS_TABS.map(({ id, icon: Icon, labelKey }) => (
           <button
@@ -461,7 +466,7 @@ function Settings({ onNoticeUpdate }: Props = {}) {
             type="button"
             className={`settings-nav-item ${tab === id ? "active" : ""}`}
             aria-current={tab === id ? "page" : undefined}
-            onClick={() => setTab(id)}
+            onClick={() => onTabChange(id)}
           >
             <Icon size={14} />
             <span>{t(labelKey)}</span>
@@ -722,6 +727,12 @@ function Settings({ onNoticeUpdate }: Props = {}) {
         <div className="settings-pane" hidden={tab !== "menu"}>
           <MenuManager />
         </div>
+
+        {(tab === "tianji" || tianjiVisited) && (
+          <div className="settings-pane" hidden={tab !== "tianji"}>
+            <TianjiAssistantPage active={tab === "tianji"} />
+          </div>
+        )}
 
         <div className="card" hidden={tab !== "data"}>
           <div className="card-title">{t("usage.title")}</div>

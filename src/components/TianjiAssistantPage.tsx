@@ -72,14 +72,8 @@ function withoutRemembered(s: AppSettings, entry: RememberedAllow): Partial<AppS
   return { agentAlwaysAllowByBranch: byBranch };
 }
 
-/**
- * 智能互联 → 天玑助手。
- *
- * 从设置页整块搬出来的两块内容，页内用一级 Tab 切：
- * - 交互与权限：窗口行为 / 每轮怎么答 / 写入与审批 / 能力开关 / 上下文预算
- * - 联网扩展：网页抓取 / 联网搜索 / MCP 服务 / 天玑 OpenAI 兼容端点
- */
-export default function TianjiAssistantPage() {
+/** 设置 → 天玑设置，交互、能力、预算和联网配置共用一个面板。 */
+export default function TianjiAssistantPage({ active }: { active: boolean }) {
   const { t } = useTranslation("settings");
   /** 角色档位的名字与说明在天玑的命名空间里（内置档位共用同一套文案）。 */
   const { t: tHub } = useTranslation("aihub");
@@ -87,9 +81,7 @@ export default function TianjiAssistantPage() {
   const setSettings = useGlobalStore((s) => s.setSettings);
   const invokeHarnessConfig = useGlobalStore((s) => s.invokeHarnessConfig);
 
-  /** 页内一级 Tab：交互与权限 / 联网扩展 */
-  const [section, setSection] = useState<"perm" | "net">("perm");
-  const [hubGroup, setHubGroup] = useState<"interaction" | "capability" | "budget">("interaction");
+  const [hubGroup, setHubGroup] = useState<"interaction" | "capability" | "budget" | "net">("interaction");
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const profiles = useMemo(() => mergeProfiles(settings.aiHubProfiles), [settings.aiHubProfiles]);
@@ -144,39 +136,16 @@ export default function TianjiAssistantPage() {
   };
 
   return (
-    <div className="settings-page is-solo">
+    <>
       <div className="card">
-        {/* 一级 Tab 直接占卡片标题位：页面大标题已经写着「天玑助手」，不再重复一遍 */}
         <div className="card-title is-tabs">
-          <div className="hub-tabs is-channel" role="tablist" aria-label={t("aiHub.title")}>
-            {(
-              [
-                ["perm", "tabs.groupPerm"],
-                ["net", "tabs.groupNetExt"],
-              ] as const
-            ).map(([id, labelKey]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={section === id}
-                className={`hub-tab${section === id ? " is-active" : ""}`}
-                onClick={() => setSection(id)}
-              >
-                {t(labelKey)}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="card-body">
-          {/* 两块都常驻，切 Tab 只切显隐：MCP 草稿、白名单草稿不会因为切走就丢 */}
-          <div hidden={section !== "perm"}>
-          <div className="hub-tabs" role="tablist" aria-label={t("aiHub.title")}>
+          <div className="hub-tabs is-channel tianji-settings-tabs" role="tablist" aria-label={t("tabs.hub")}>
             {(
               [
                 ["interaction", "tabs.groupInteraction"],
                 ["capability", "tabs.groupCapability"],
                 ["budget", "tabs.groupBudget"],
+                ["net", "tabs.groupNetExt"],
               ] as const
             ).map(([id, labelKey]) => (
               <button
@@ -191,7 +160,8 @@ export default function TianjiAssistantPage() {
               </button>
             ))}
           </div>
-
+        </div>
+        <div className="card-body">
           <section className="hub-group" hidden={hubGroup !== "interaction"}>
             {/* 按「影响面」分三段：窗口 → 每轮怎么答 → 写入与审批（安全类压轴） */}
             <div className="hub-group-title">{t("aiHub.groupWindow")}</div>
@@ -526,10 +496,8 @@ export default function TianjiAssistantPage() {
               <p className="setting-hint">{t("aiHub.freshContextHint")}</p>
             </div>
           </section>
-          </div>
-
-          <div hidden={section !== "net"}>
-            <NetExtensionPanel />
+          <div hidden={hubGroup !== "net"}>
+            <NetExtensionPanel active={active && hubGroup === "net"} />
           </div>
         </div>
       </div>
@@ -550,6 +518,6 @@ export default function TianjiAssistantPage() {
           onClose={() => setProfileOpen(false)}
         />
       )}
-    </div>
+    </>
   );
 }

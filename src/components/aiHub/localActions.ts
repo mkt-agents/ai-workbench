@@ -1,4 +1,5 @@
 import type { QuickAppLauncher } from "../../core/types";
+import { TIANJI_SETTINGS_ROUTE } from "../../lib/navStructure";
 
 export type LocalAction =
   | { kind: "tab"; tab: string; label: string; gitSub?: "repos" | "commit" | "report"; toolId?: string }
@@ -25,7 +26,7 @@ const PAGES: Alias[] = [
   { tab: "cursor-accounts", label: "Cursor", names: ["cursor 账号", "cursor"] },
   { tab: "account-quota", label: "账号配额", names: ["账号配额", "账号额度", "配额", "额度", "签到"] },
   { tab: "runtime", label: "环境变量", names: ["环境变量", "runtime"] },
-  { tab: "tianji-assistant", label: "天玑助手", names: ["天玑助手", "天玑设置", "交互与权限", "联网扩展", "网页抓取", "mcp 服务"] },
+  { tab: TIANJI_SETTINGS_ROUTE, label: "天玑设置", names: ["天玑助手", "天玑设置", "交互与权限", "联网扩展", "网页抓取", "mcp 服务"] },
   { tab: "im-bots", label: "IM 机器人", names: ["im 机器人", "im机器人", "企微机器人", "企业微信", "im"] },
   { tab: "plugins", label: "常用站点", names: ["常用站点", "网页工具", "站点"] },
   { tab: "cloudflared", label: "公网隧道", names: ["公网隧道", "内网穿透", "cloudflared", "穿透", "隧道"] },

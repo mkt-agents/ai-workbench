@@ -790,6 +790,9 @@
 .settings-page .card-title.is-tabs .hub-tabs {
   margin-bottom: 0;
 }
+.settings-page .hub-tabs.tianji-settings-tabs {
+  flex-wrap: wrap;
+}
 /* 逆向工程页签：间距放宽、页头压一条分隔线，把页签区和运行条分开 */
 .settings-page .card-title.is-tabs.docgen-tabs {
   padding: 10px 18px 12px;

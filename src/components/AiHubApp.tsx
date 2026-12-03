@@ -1,4 +1,4 @@
-import { pageAiHubSession } from "../core/store/invocations";
+import { openMainTab, pageAiHubSession } from "../core/store/invocations";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
@@ -7,6 +7,7 @@ import { useGlobalStore, MAX_AI_HUB_SESSIONS } from "../core/store";
 import type { AIModelConfig, AiHubSession, AiHubTurn } from "../core/types";
 import { bootApp } from "../core/boot";
 import { writeStoredString } from "../core/localState";
+import { TIANJI_SETTINGS_ROUTE } from "../lib/navStructure";
 import { applyDocumentTheme } from "../lib/theme";
 import { PET_TRACK_EVENT } from "../lib/petSkins";
 import { findVisionModel, resolveFallbackModel, resolveSceneModel } from "../lib/aiSceneModels";
@@ -855,6 +856,15 @@ function AiHubApp() {
   useEffect(() => setOpenDismissed(false), [input]);
   const visibleOpenList = openDismissed ? null : openList;
 
+  const openTianjiSettings = async () => {
+    try {
+      await openMainTab(TIANJI_SETTINGS_ROUTE);
+      await hide();
+    } catch {
+      showHint(t("openSettingsFailed"));
+    }
+  };
+
   const runOpen = (item: OpenSuggestion) => {
     if (stream.busy) {
       flashBusyHint();
@@ -868,7 +878,7 @@ function AiHubApp() {
         if (action.kind === "tab") {
           if (action.gitSub) writeStoredString(GIT_SUBTAB_KEY, action.gitSub);
           if (action.toolId) writeStoredString(DEVTOOLS_TOOL_KEY, action.toolId);
-          await invoke("open_main_tab", { tab: action.tab });
+          await openMainTab(action.tab);
         } else {
           await invokeLaunchApp(action.path, action.args || undefined);
         }
@@ -1179,6 +1189,7 @@ function AiHubApp() {
         historyOpen={historyOpen}
         onToggleHistory={() => setHistoryOpen((v) => !v)}
         onNewChat={startNewChat}
+        onOpenSettings={() => void openTianjiSettings()}
         pinned={pinned}
         onTogglePinned={togglePinned}
         maximized={windowBounds.maximized}

@@ -2,6 +2,8 @@
   "title": "AI Hub",
   "loading": "Loading…",
   "close": "Close",
+  "openSettings": "Open AI Hub settings",
+  "openSettingsFailed": "Could not open AI Hub settings. Open Settings from the main window.",
   "pin": "Keep on top",
   "unpin": "Stop keeping on top",
   "maximizeWindow": "Maximize (or double-click the title bar)",

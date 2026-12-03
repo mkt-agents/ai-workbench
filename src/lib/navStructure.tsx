@@ -19,7 +19,6 @@ import {
   Layers,
   Network,
   Puzzle,
-  Sparkles,
   Rocket,
   ListTodo,
   Terminal,
@@ -38,8 +37,6 @@ export type Tab =
   | "cloudflared"
   /** 智能互联 → IM 机器人（企业微信 / 后续微信等通道） */
   | "im-bots"
-  /** 智能互联 → 天玑助手（页内 Tab：交互与权限 / 联网扩展） */
-  | "tianji-assistant"
   /** @deprecated 已并入模型广场「提示词」Tab；hash / navigate-tab 仍可认，App 会重定向。 */
   | "snippets"
   | "drafts"
@@ -63,6 +60,8 @@ export interface NavGroup {
 }
 
 export type NavNode = NavLeaf | NavGroup;
+
+export const TIANJI_SETTINGS_ROUTE = "settings/tianji";
 
 export const NAV_NODES: NavNode[] = [
   {
@@ -113,7 +112,6 @@ export const NAV_NODES: NavNode[] = [
     labelKey: "smartConnect",
     defaultOpen: true,
     children: [
-      { id: "tianji-assistant", labelKey: "tianjiAssistant", icon: <Sparkles size={16} /> },
       { id: "im-bots", labelKey: "imBots", icon: <Bot size={16} /> },
     ],
   },

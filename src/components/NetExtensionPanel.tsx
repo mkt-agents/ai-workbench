@@ -22,13 +22,8 @@ function parseDomainList(raw: string): string[] {
   return out;
 }
 
-/**
- * 联网扩展面板（挂在「天玑助手」页的第二个 Tab 里）。
- *
- * 从设置页整块搬出来的：网页抓取 / 联网搜索 / MCP 服务 / 天玑 OpenAI 兼容端点。
- * 本身不套卡片，外层由 `TianjiAssistantPage` 提供。
- */
-export default function NetExtensionPanel() {
+/** 天玑设置的联网扩展面板，包含网页、MCP 和 API 配置。 */
+export default function NetExtensionPanel({ active }: { active: boolean }) {
   const { t } = useTranslation("settings");
   const settings = useGlobalStore((s) => s.settings);
   const setSettings = useGlobalStore((s) => s.setSettings);
@@ -263,7 +258,7 @@ export default function NetExtensionPanel() {
           </section>
 
           <section className="hub-group" hidden={netGroup !== "tianjiApi"}>
-            <TianjiApiSettingsCard />
+            <TianjiApiSettingsCard active={active && netGroup === "tianjiApi"} />
           </section>
 
       {message && (

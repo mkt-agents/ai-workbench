@@ -2,6 +2,8 @@
   "title": "天玑",
   "loading": "加载中…",
   "close": "关闭",
+  "openSettings": "打开天玑设置",
+  "openSettingsFailed": "无法打开天玑设置，请从主窗口的设置页进入。",
   "pin": "置顶窗口",
   "unpin": "取消置顶",
   "maximizeWindow": "放大窗口（双击标题栏也可）",

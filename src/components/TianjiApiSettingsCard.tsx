@@ -26,7 +26,7 @@ function statusClass(state: string | undefined): string {
   return "";
 }
 
-export default function TianjiApiSettingsCard() {
+export default function TianjiApiSettingsCard({ active }: { active: boolean }) {
   const { t } = useTranslation("settings");
   const settings = useGlobalStore((s) => s.settings);
   const setSettings = useGlobalStore((s) => s.setSettings);
@@ -52,10 +52,11 @@ export default function TianjiApiSettingsCard() {
   }, []);
 
   useEffect(() => {
+    if (!active) return;
     void refresh();
     const id = window.setInterval(() => void refresh(), 5000);
     return () => window.clearInterval(id);
-  }, [refresh]);
+  }, [active, refresh]);
 
   const push = async (next: Partial<AppSettings> = {}, plainKey?: string) => {
     setBusy(true);

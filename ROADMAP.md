@@ -150,6 +150,7 @@ AI 能力不再列为不做。天玑已是多模型流式对话，并带当前�
   - 对策：启动后在**主线程预建**天玑窗（`prebuild_ai_hub_window` → `run_on_main_thread`，延迟 1.2s 不拖慢冷启动），toggle 只做显示/隐藏；窗口未就绪时只调度预建、不阻塞
 - [x] 显示/隐藏不再信任 tao 的可见性缓存：改用 `IsWindowVisible` 读真实状态 + `SetWindowPos` 兜底（本机 `ShowWindow` 会被忽略，导致 tao 缓存与真实窗口失配，后续调用全部变 no-op）
 - [x] 新增 `hide_ai_hub` 命令：天玑窗 `Esc` / 关闭按钮改走该命令（原 `getCurrentWindow().hide()` 同样会被缓存问题吞掉）
+- [x] 将天玑配置放入「设置 → 天玑设置」，在天玑窗口标题栏提供齿轮入口
 - [x] 托盘点击 / 二次启动唤回主窗口同样加兜底；窗口 API 失败不再静默吞掉
 - [x] 打包：`src-tauri/src/bin/` 内部工具改为 `dev-tools` 特性门控，不再进入安装包
 - [x] 版本号同步至 `0.1.1`，发布 GitHub Release `v0.1.1`（NSIS + MSI）

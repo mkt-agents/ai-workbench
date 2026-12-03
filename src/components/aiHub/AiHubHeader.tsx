@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import type { MouseEvent } from "react";
 import {
-  History, Loader2, Maximize2, MessageSquarePlus, Minimize2, Pin, PinOff, Sparkles, Square, Terminal, X,
+  History, Loader2, Maximize2, MessageSquarePlus, Minimize2, Pin, PinOff, Settings, Sparkles, Square, Terminal, X,
 } from "lucide-react";
 import type { AgentApproval, AgentDecision } from "./useAskStream";
 
@@ -17,6 +17,7 @@ type Props = {
   historyOpen: boolean;
   onToggleHistory: () => void;
   onNewChat: () => void;
+  onOpenSettings: () => void;
   pinned: boolean;
   onTogglePinned: () => void;
   maximized: boolean;
@@ -29,7 +30,7 @@ export default function AiHubHeader(props: Props) {
   const { t } = useTranslation("aihub");
   const {
     mode, onMode, busy, agentApproval, onDecideAgent, onStop, historyOpen, onToggleHistory, onNewChat,
-    pinned, onTogglePinned, maximized, onToggleMaximized, onClose,
+    onOpenSettings, pinned, onTogglePinned, maximized, onToggleMaximized, onClose,
   } = props;
   // Double-click on blank title bar (drag regions only, never a button) toggles size.
   const onHeaderDoubleClick = (e: MouseEvent<HTMLElement>) => {
@@ -127,6 +128,16 @@ export default function AiHubHeader(props: Props) {
             </button>
           </div>
         )}
+        <button
+          type="button"
+          className="btn-icon"
+          onClick={onOpenSettings}
+          data-tauri-drag-region={false}
+          title={t("openSettings")}
+          aria-label={t("openSettings")}
+        >
+          <Settings size={14} />
+        </button>
         <button
           type="button"
           className={`btn-icon qa-pin-btn${pinned ? " is-active" : ""}`}

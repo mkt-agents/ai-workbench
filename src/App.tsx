@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useState, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import GitManager, { GIT_SUBTAB_KEY } from "./components/GitManager";
-import SettingsPage from "./components/Settings";
+import SettingsPage, { type SettingsTab } from "./components/Settings";
 import UpdateBanner from "./components/UpdateBanner";
 import UpdateModal from "./components/UpdateModal";
 import { ConfirmDialogProvider } from "./components/ConfirmModal";
@@ -27,7 +27,6 @@ import DraftsManager from "./components/DraftsManager";
 import DevTools from "./components/DevTools";
 import DesktopAppsPage from "./components/DesktopAppsPage";
 import ImBotPage from "./components/ImBotPage";
-import TianjiAssistantPage from "./components/TianjiAssistantPage";
 import ReverseDocPage from "./components/ReverseDocPage";
 import AppLauncherTool from "./components/devtools/AppLauncherTool";
 import AppLogoMark from "./components/AppLogoMark";
@@ -43,7 +42,7 @@ import { registerAiHubShortcut } from "./lib/aiHubShortcut";
 import { syncPluginHotkeys } from "./lib/pluginHotkeys";
 import { applyDocumentTheme, normalizeAppTheme } from "./lib/theme";
 import { useTauriEvent } from "./hooks/useTauriEvent";
-import { NAV_NODES, type Tab } from "./lib/navStructure";
+import { NAV_NODES, TIANJI_SETTINGS_ROUTE, type Tab } from "./lib/navStructure";
 import {
   applyNavCustomization,
   normalizeNavCustomization,
@@ -70,6 +69,29 @@ function waitForSettingsHydration(timeoutMs = 2000): Promise<void> {
 
 const NARROW_COLLAPSE_PX = 720;
 const WIDE_EXPAND_PX = 900;
+
+const SETTINGS_ROUTES = {
+  general: "settings",
+  menu: "settings/menu",
+  tianji: TIANJI_SETTINGS_ROUTE,
+  data: "settings/data",
+  about: "settings/about",
+} as const satisfies Record<SettingsTab, string>;
+
+type MainRoute = Tab | (typeof SETTINGS_ROUTES)[SettingsTab];
+const MAIN_ROUTES: readonly MainRoute[] = [
+  ...NAV_NODES.flatMap((node) => ("children" in node ? node.children.map((leaf) => leaf.id) : [node.id])),
+  ...Object.values(SETTINGS_ROUTES),
+];
+
+function resolveMainRoute(target: string): MainRoute | undefined {
+  if (target === "tianji-assistant") return TIANJI_SETTINGS_ROUTE;
+  if (target === "snippets" || target === "ai-prompt") {
+    openModelsPromptsTab();
+    return "ai-models";
+  }
+  return MAIN_ROUTES.find((route) => route === target);
+}
 
 function App() {
   const { t } = useTranslation("navigation");
@@ -107,26 +129,33 @@ function App() {
     );
   }, [workTasks, todayKey]);
 
-  const goTab = (tab: Tab) => {
-    // 旧侧栏「提示词」已并进模型广场第三 Tab
-    if (tab === "snippets") {
-      openModelsPromptsTab();
-      setActiveTab("ai-models");
-      if (typeof window !== "undefined") window.location.hash = "#ai-models";
-      return;
-    }
-    setActiveTab(tab);
-    if (typeof window !== "undefined") window.location.hash = `#${tab}`;
+  const [activeRoute, setActiveRoute] = useState<MainRoute>(
+    () => resolveMainRoute(window.location.hash.slice(1)) ?? "ai-chat",
+  );
+  const settingsTab = (Object.keys(SETTINGS_ROUTES) as SettingsTab[]).find(
+    (tab) => SETTINGS_ROUTES[tab] === activeRoute,
+  );
+  const activeTab = settingsTab ? "settings" : activeRoute;
+
+  const goTab = (target: string) => {
+    const route = resolveMainRoute(target);
+    if (!route) return;
+    setActiveRoute(route);
+    if (window.location.hash !== `#${route}`) window.location.hash = route;
   };
 
-  const [activeTab, setActiveTab] = useState<Tab>(() => {
-    const h = typeof window !== "undefined" ? window.location.hash.replace("#", "") : "";
-    if (h === "snippets") {
-      openModelsPromptsTab();
-      return "ai-models";
-    }
-    return (["git", "hosts", "settings", "plugins", "cursor-accounts", "account-quota", "ai-chat", "ai-models", "runtime", "cloudflared", "drafts", "devtools", "app-launcher", "desktop-apps", "im-bots", "tianji-assistant", "reverse-docs"] as Tab[]).includes(h as Tab) ? (h as Tab) : "ai-chat";
-  });
+  useEffect(() => {
+    const syncRoute = () => {
+      const target = window.location.hash.slice(1);
+      const route = target ? resolveMainRoute(target) : "ai-chat";
+      if (!route) return;
+      setActiveRoute(route);
+      if (target && target !== route) window.history.replaceState(null, "", `#${route}`);
+    };
+    syncRoute();
+    window.addEventListener("hashchange", syncRoute);
+    return () => window.removeEventListener("hashchange", syncRoute);
+  }, []);
   const [gitMounted, setGitMounted] = useState(false);
   const [dshMounted, setDshMounted] = useState(true);
   /** 升级弹窗的目标版本；横幅与设置页都往这里写，弹窗只挂一份。 */
@@ -270,10 +299,7 @@ function App() {
     };
   }, []);
 
-  useTauriEvent<string>("navigate-tab", (event) => {
-    const tab = event.payload as Tab;
-    if (tab) goTab(tab);
-  }, []);
+  useTauriEvent<string>("navigate-tab", (event) => goTab(event.payload));
 
   const { t: tWorkTodo } = useTranslation("workTodo");
   useTauriEvent<{ openCount: number; todayCount: number; backlogCount: number }>(
@@ -549,7 +575,9 @@ function App() {
 
         <div className="sidebar-nav-footer">
           <button
-            onClick={() => setActiveTab("settings")}
+            onClick={() => {
+              if (activeTab !== "settings") goTab("settings");
+            }}
             className={`sidebar-nav-item ${activeTab === "settings" ? "active" : ""}`}
             title={t("settings")}
             type="button"
@@ -656,11 +684,14 @@ function App() {
                   <DesktopAppsPage />
                 </div>
               )}
-              {activeTab === "tianji-assistant" && <TianjiAssistantPage />}
               {activeTab === "im-bots" && <ImBotPage />}
               {activeTab === "reverse-docs" && <ReverseDocPage />}
-              {activeTab === "settings" && (
-                <SettingsPage onNoticeUpdate={setUpdateNotice} />
+              {settingsTab && (
+                <SettingsPage
+                  tab={settingsTab}
+                  onTabChange={(tab) => goTab(SETTINGS_ROUTES[tab])}
+                  onNoticeUpdate={setUpdateNotice}
+                />
               )}
               {trayToast && (
                 <div className="toast toast-success" role="status">

@@ -769,6 +769,7 @@ export const invocations: Invocations = {
 export default invocations;
 
 export const listAiHubSessions = () => tauriInvoke<AiHubSession[]>("agent_session_list");
+export const openMainTab = (tab: string) => tauriInvoke<void>("open_main_tab", { tab });
 export const searchAiHubSessions = (query: string) =>
   tauriInvoke<string[]>("agent_session_search", { query });
 export const pageAiHubSession = (id: string, before?: number) =>

@@ -410,6 +410,8 @@ pub fn open_main_tab(app: AppHandle, tab: String) -> Result<(), String> {
         "app-launcher",
         "desktop-apps",
         "settings",
+        "settings/tianji",
+        "tianji-assistant",
     ];
     if !ALLOWED.contains(&tab.as_str()) {
         return Err(format!("unknown tab: {tab}"));
