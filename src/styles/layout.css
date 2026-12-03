@@ -245,10 +245,10 @@
 }
 
 .sidebar-logo-text {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text-2);
+  letter-spacing: 0.045em;
+  color: var(--text-1);
   white-space: nowrap;
   overflow: hidden;
   transition: opacity 0.14s ease;
@@ -260,7 +260,7 @@
 
 .sidebar-nav {
   flex: 1;
-  padding: 6px;
+  padding: var(--space-2) 6px;
   overflow-y: auto;
   min-height: 0;
 }
@@ -329,7 +329,7 @@
   color: var(--text-1);
   font-size: 12.5px;
   font-weight: 500;
-  transition: color var(--transition-fast), background var(--transition-fast);
+  transition: var(--transition-colors-fast);
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
@@ -340,6 +340,7 @@
   position: relative;
   display: inline-flex;
   flex-shrink: 0;
+  color: var(--text-2);
   transition: transform 0.26s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.15s ease;
 }
 
@@ -433,14 +434,13 @@
   color: var(--text-0);
 }
 
-.sidebar-nav-item:hover::before { transform: translateY(-50%) scaleY(1); }
-
 .sidebar-nav-item.active {
   background: var(--accent-dim);
   color: var(--accent);
   font-weight: 600;
 }
 
+.sidebar-nav-item:is(:hover, .active) .nav-icon { color: inherit; }
 .sidebar-nav-item.active::before { transform: translateY(-50%) scaleY(1); }
 
 .sidebar-group {
@@ -499,16 +499,6 @@
   color: var(--text-2);
 }
 
-.sidebar-group-header.has-active::before {
-  content: '';
-  width: 2px;
-  height: 10px;
-  border-radius: 1px;
-  background: var(--accent);
-  flex-shrink: 0;
-  opacity: 0.7;
-}
-
 .sidebar-group-item { padding-left: 12px; }
 .sidebar-group-item .nav-icon { opacity: 0.7; transform: scale(0.9); }
 .sidebar-group-item { font-size: 12px; }
@@ -533,9 +523,8 @@
 }
 
 .main-header {
-  padding: 14px 24px 0;
+  padding: var(--space-3) var(--space-6) 0;
   background: var(--bg-0);
-  height: 40px;
   flex-shrink: 0;
   display: flex;
   align-items: flex-end;
@@ -546,11 +535,14 @@
 }
 
 .main-header h1 {
-  font-size: 13px;
+  font-size: 18px;
   font-weight: 600;
+  line-height: 1.4;
   color: var(--text-0);
-  letter-spacing: -0.1px;
-  margin: 0;
+  letter-spacing: -0.025em;
+  width: 100%;
+  max-width: var(--page-max-width);
+  margin-inline: auto;
 }
 
 .main-body {

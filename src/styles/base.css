@@ -29,6 +29,10 @@ body:is(.resizing, .sidebar-collapsing) :is(
   .prompt-template-menu,
   .al-toolbar,
   .mm-toolbar,
+  .plugin-command-bar,
+  .aq-toolbar-buttons::before,
+  .aq-rail-panel,
+  .aq-rail-mini-list,
   .cursor-init-banner,
   .qa-focus-pop,
   .tr-multiselect-menu,
@@ -49,14 +53,6 @@ body:is(.resizing, .sidebar-collapsing) :is(
   .dapps-slot,
   .dapps-start-orbit-track
 ) {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
-
-/* `.card` is listed separately because a page can carry hundreds of them and the
-   invalidation walk grows with the number matched. It only has a blur in the glass
-   theme, so only glass pays for the match — see the backdrop-filter rules below. */
-html[data-theme="glass"] body:is(.resizing, .sidebar-collapsing) .card {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }

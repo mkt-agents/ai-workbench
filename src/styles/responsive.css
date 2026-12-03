@@ -8,6 +8,10 @@
     padding: 12px 14px;
   }
 
+  .main-header {
+    padding-inline: 14px;
+  }
+
   .page-scrollable {
     padding: 12px 14px;
   }

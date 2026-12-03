@@ -896,7 +896,7 @@
   background: linear-gradient(
     115deg,
     transparent 35%,
-    color-mix(in srgb, var(--on-accent, #fff) 18%, transparent) 48%,
+    color-mix(in srgb, var(--on-accent) 18%, transparent) 48%,
     transparent 62%
   );
   animation: dapps-start-sheen 2.8s ease-in-out infinite;

@@ -253,6 +253,12 @@
   border-radius: var(--radius-md);
   background: var(--overlay-1);
 }
+
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .usage-model {
+  background: var(--surface-sheen) var(--overlay-1);
+  border-color: var(--glass-rim);
+}
+
 .usage-model-dot {
   flex: none;
   width: 8px;

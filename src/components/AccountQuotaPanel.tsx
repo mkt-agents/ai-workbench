@@ -2179,7 +2179,6 @@ function AccountQuotaPanel() {
         <div className="aq-shell">
           <div className="page-scrollable aq-main">
             <div className="aq-toolbar">
-              <p className="aq-subtitle">{t("subtitle")}</p>
               <div className="aq-toolbar-row">
                 <div className="aq-toolbar-meta">
                   {pendingInToolbar && login && (
@@ -2286,6 +2285,7 @@ function AccountQuotaPanel() {
                   )}
                 </div>
               </div>
+              <p className="aq-subtitle">{t("subtitle")}</p>
             </div>
 
             <div className="aq-board">

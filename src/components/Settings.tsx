@@ -94,7 +94,7 @@ function UsageTrend({
   series: { id: string; name: string; color: string }[];
 }) {
   const { t } = useTranslation("settings");
-  const [mode, setMode] = useState<"bars" | "line">("bars");
+  const [mode, setMode] = useState<"bars" | "line">("line");
   const valueOf = (d: AiUsageHistoryPoint, id: string) => d.byModel?.[id] ?? 0;
   const max = Math.max(budget, ...days.map((d) => d.tokens), 1);
   const today = days[days.length - 1]?.date ?? "";
@@ -114,20 +114,20 @@ function UsageTrend({
           <button
             type="button"
             role="tab"
-            aria-selected={mode === "bars"}
-            className={`usage-trend-switch-btn${mode === "bars" ? " is-active" : ""}`}
-            onClick={() => setMode("bars")}
-          >
-            {t("usage.trendBars")}
-          </button>
-          <button
-            type="button"
-            role="tab"
             aria-selected={mode === "line"}
             className={`usage-trend-switch-btn${mode === "line" ? " is-active" : ""}`}
             onClick={() => setMode("line")}
           >
             {t("usage.trendLine")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "bars"}
+            className={`usage-trend-switch-btn${mode === "bars" ? " is-active" : ""}`}
+            onClick={() => setMode("bars")}
+          >
+            {t("usage.trendBars")}
           </button>
         </span>
       </div>

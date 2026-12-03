@@ -1,5 +1,5 @@
-/* 账号额度看板页面专属样式。全部走 token，transition 只含颜色类属性，
-   没有 backdrop-filter，因此不需要动 styles.css 的 body.resizing 清单。
+/* 账号额度看板页面专属样式。玻璃模式只在工具组和服务商栏使用 backdrop-filter，
+   这两处已登记在 base.css 的缩放暂停清单。
 
    注意：本文件由组件导入，排在 styles.css 之前，覆盖共享基类必须用
    复合选择器提高优先级，单类名会静默失效。 */
@@ -22,6 +22,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  padding-block-start: var(--space-1);
+  padding-inline-start: 0;
   overflow: visible;
 }
 
@@ -72,7 +74,7 @@
   margin-top: var(--space-3);
 }
 
-/* 说明独占一行；摘要左、操作右（弹层 right:0 才不会被裁切）。 */
+/* 摘要左、操作右，说明放到下一行。保留按钮弹层的溢出空间。 */
 .aq-toolbar {
   position: relative;
   z-index: 40;
@@ -120,6 +122,44 @@
   margin-left: auto;
   min-width: 0;
   overflow: visible;
+}
+
+/* 一组操作共用一层玻璃，按钮只在交互时浮起。 */
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-toolbar-buttons {
+  position: relative;
+  isolation: isolate;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--glass-rim);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--glass-control-edge), var(--shadow-md);
+}
+
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-toolbar-buttons::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--glass-control-sheen) var(--glass-control-fill);
+  -webkit-backdrop-filter: var(--glass-frost);
+  backdrop-filter: var(--glass-frost);
+}
+
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-toolbar-buttons .btn-secondary {
+  padding-inline: var(--space-3);
+  min-height: 28px;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+  .aq-toolbar-buttons .btn-secondary:is(:hover, :focus-visible, [aria-expanded="true"]):not(:disabled) {
+  background: var(--glass-control-sheen) var(--overlay-2);
+  border-color: var(--glass-rim);
+  box-shadow: var(--glass-control-edge);
 }
 
 .aq-pop-jobs {
@@ -241,8 +281,8 @@
 .aq-summary {
   display: inline-flex;
   align-items: center;
-  font-size: 11px;
-  color: var(--text-2);
+  font-size: 12px;
+  color: var(--text-1);
   white-space: nowrap;
 }
 
@@ -282,7 +322,7 @@
    页脚 margin-top: auto 沉底——用量区若沉底，明细行数不同会让进度条高低错开。 */
 .aq-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
   gap: var(--space-3);
 }
 
@@ -291,6 +331,7 @@
   flex-direction: column;
   gap: var(--space-2);
   min-height: 148px;
+  margin-bottom: 0;
   padding: var(--space-3);
   border: 1px solid var(--border-subtle);
   transition: var(--transition-colors);
@@ -307,6 +348,25 @@
   border-color: var(--border);
 }
 
+/* 密集卡片使用较实的透色底，内沿留一层轻反光。 */
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+  .quota-page .card.aq-card {
+  background: var(--surface-sheen) var(--glass-panel);
+  border-color: var(--glass-rim);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--surface-highlight), var(--shadow-xs);
+}
+
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+  .quota-page .card.aq-card:is(:hover, :focus-within) {
+  border-color: var(--glass-rim-active);
+}
+
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+  .quota-page .card.aq-card.is-drop-target {
+  border-color: var(--accent);
+}
+
 /* ── 顶栏 ── */
 
 .aq-card-head {
@@ -314,8 +374,7 @@
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  padding-bottom: var(--space-2);
-  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: var(--space-1);
 }
 
 .aq-card-icon {
@@ -339,7 +398,7 @@
 .aq-card-product {
   font-weight: 600;
   font-size: 12.5px;
-  color: var(--text-1);
+  color: var(--text-0);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -680,7 +739,7 @@
 .aq-meter {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .aq-meter-head {
@@ -743,6 +802,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.aq-card-body > .aq-meter:first-child .aq-meter-value {
+  font-size: 19px;
+}
+
 .aq-meter-prefix {
   margin-right: 3px;
   font-size: 11px;
@@ -784,7 +847,7 @@
   color: var(--red);
 }
 
-/* 剩余条：细圆角轨道 + 渐变填充，越靠末端越亮，末端一点柔光。
+/* 剩余条：细圆角轨道 + 由深到浅的渐变填充，普通主题的末端还有一点柔光。
    填充层恒为 100% 宽，用 translateX 推出可见部分——只动 transform，
    不碰 width，符合 resize 性能约定；渐变因此总是把最亮处留在末端。
    颜色由 --meter 决定：健康跟主题 accent，余量低转黄 / 红。 */
@@ -819,6 +882,15 @@
   transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-track-fill {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--meter) 42%, transparent),
+    color-mix(in srgb, var(--meter) 66%, transparent) 68%,
+    color-mix(in srgb, var(--meter) 94%, transparent)
+  );
+}
+
 .aq-track-fill::after {
   content: "";
   position: absolute;
@@ -831,7 +903,8 @@
   box-shadow: 0 0 8px 1px color-mix(in srgb, var(--meter) 70%, transparent);
 }
 
-.aq-track-fill.is-empty::after {
+.aq-track-fill.is-empty::after,
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-track-fill::after {
   display: none;
 }
 
@@ -889,7 +962,7 @@
   gap: var(--space-2) var(--space-3);
   margin: 0;
   padding-top: var(--space-2);
-  border-top: 1px dashed var(--border-subtle);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .aq-detail {
@@ -1127,6 +1200,19 @@
   border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--bg-1) 72%, transparent);
   box-shadow: var(--surface-highlight);
+}
+
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+  :is(.aq-rail-panel, .aq-rail-mini-list) {
+  background: var(--glass-control-sheen) var(--glass-control-fill);
+  border: 1px solid var(--glass-rim);
+  box-shadow: var(--glass-control-edge), var(--shadow-xs);
+  -webkit-backdrop-filter: var(--glass-frost);
+  backdrop-filter: var(--glass-frost);
+}
+
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-rail-panel {
+  border-radius: var(--radius-xl);
 }
 
 .aq-rail-caption {
@@ -1512,6 +1598,11 @@
   padding: var(--space-2) 0 0;
   border-top: 1px solid var(--border-subtle);
   list-style: none;
+}
+
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-rail-mini-list {
+  padding: var(--space-1) 2px;
+  border-radius: var(--radius-full);
 }
 
 .aq-rail-mini {

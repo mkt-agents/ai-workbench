@@ -20,6 +20,15 @@
   box-sizing: border-box;
 }
 
+.plugin-command-bar {
+  flex-shrink: 0;
+  padding: var(--space-3);
+  background: var(--surface-sheen) var(--bg-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--surface-highlight), var(--shadow-xs);
+}
+
 /* Address bar shares the tab row; it wraps under the tabs on narrow windows. */
 .plugin-toolbar-url {
   flex: 1 1 360px;
@@ -36,13 +45,26 @@
   flex-shrink: 0;
 }
 
+.plugin-toolbar-actions .btn {
+  min-height: 30px;
+}
+
+.plugin-toolbar-actions .plugin-open-btn:enabled {
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.plugin-toolbar-actions .plugin-open-btn:hover:enabled {
+  border-color: var(--accent-border);
+}
+
 .plugin-url-input-wrapper {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 0 10px;
   height: 30px;
-  background: var(--bg-2);
+  background: var(--input-bg);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   transition: var(--transition-colors-fast);
@@ -77,9 +99,7 @@
   color: var(--text-0);
 }
 
-.plugin-address-input {
-  background: color-mix(in srgb, var(--accent) 4%, var(--bg-2));
-}
+.plugin-address-input .plugin-url-input { font-family: var(--font-mono); font-size: 11.5px; }
 
 .plugin-url-grow {
   flex: 1;
@@ -87,8 +107,8 @@
 }
 
 .plugin-url-input-wrapper:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-dim);
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px var(--accent-dim);
 }
 
 .plugin-url-icon {
@@ -107,7 +127,7 @@
 }
 
 .plugin-url-input::placeholder {
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 /* Main */
@@ -115,10 +135,10 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding-top: var(--space-3);
+  padding-top: var(--space-4);
   overflow: hidden;
   min-height: 0;
-  gap: 8px;
+  gap: var(--space-3);
 }
 
 .plugin-header {
@@ -126,8 +146,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 60%, transparent);
   flex-shrink: 0;
   flex-wrap: wrap;
 }
@@ -142,21 +160,18 @@
 
 .plugin-header-title h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--text-0);
   letter-spacing: -0.02em;
 }
 
 .plugin-count {
-  font-size: 11px;
-  color: var(--accent);
-  font-weight: 600;
-  padding: 2px 9px;
-  background: var(--accent-dim);
-  border-radius: var(--radius-lg);
-  letter-spacing: 0.02em;
-  font-variant-numeric: tabular-nums;
+  font: 500 10px/1.5 var(--font-mono);
+  color: var(--text-2);
+  padding: 1px var(--space-2);
+  background: var(--overlay-2);
+  border-radius: var(--radius-full);
 }
 
 .plugin-filter-row {
@@ -165,7 +180,8 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 2px 0 6px;
+  padding-block: var(--space-2);
+  border-block: 1px solid var(--border-subtle);
   min-width: 0;
 }
 
@@ -176,38 +192,15 @@
   min-width: 0;
 }
 
-.plugin-sort-toggle {
-  display: flex;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  flex-shrink: 0;
-  background: var(--bg-1);
-}
-
-.plugin-sort-btn {
+.plugin-sort-toggle,
+.plugin-view-toggle {
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 6px 12px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-2);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  transition: var(--transition-colors-fast);
-  white-space: nowrap;
-}
-
-.plugin-sort-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
-}
-
-.plugin-sort-btn.active {
-  background: var(--accent-dim);
-  color: var(--accent);
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--input-bg);
 }
 
 .plugin-sort-btn {
@@ -215,8 +208,9 @@
   align-items: center;
   gap: 4px;
   padding: 0 10px;
-  height: 28px;
+  height: 24px;
   border: none;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-2);
   font-size: 11px;
@@ -302,26 +296,26 @@
 }
 
 .plugin-network-tip {
-  margin: 0;
-  padding: 6px 14px 8px;
-  font-size: 11.5px;
+  margin: var(--space-2) 0 0;
+  font-size: 11px;
   line-height: 1.45;
-  color: var(--text-3);
-  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-2);
 }
 
 .plugin-item {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 11px 14px;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-lg);
   cursor: pointer;
   transition: var(--transition-colors);
   border: 1px solid var(--border-subtle);
-  background: var(--bg-1);
+  background: var(--surface-sheen) var(--bg-1);
+  box-shadow: var(--shadow-xs);
   position: relative;
   overflow: hidden;
+  container-type: inline-size;
 }
 
 .plugin-item::before {
@@ -330,43 +324,35 @@
   left: 0;
   top: 50%;
   transform: translateY(-50%) scaleY(0);
-  width: 3px;
-  height: 60%;
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 60%, var(--green)));
+  width: 2px;
+  height: 48%;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
   transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .plugin-item:hover,
 .plugin-item:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
-  box-shadow: var(--shadow-md);
-  transform: translateY(-1px);
-  background: var(--bg-hover);
+  border-color: var(--border);
+  background-color: var(--bg-hover);
 }
 
 .plugin-item:focus-visible,
 .plugin-card:focus-visible {
-  outline: 2px solid var(--accent-border);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
-.plugin-item:hover::before,
-.plugin-item:focus-within::before {
-  transform: translateY(-50%) scaleY(1);
-}
-
 .plugin-item-icon {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: var(--radius-md);
-  background: linear-gradient(135deg, var(--bg-2), var(--bg-3));
+  background: var(--overlay-2);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   overflow: hidden;
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
   border: 1px solid var(--border-subtle);
 }
 
@@ -434,7 +420,7 @@
   gap: 6px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-1);
+  color: var(--text-0);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -443,36 +429,43 @@
 }
 
 .plugin-item-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   flex-shrink: 0;
   font-size: 10px;
   font-weight: 600;
   color: var(--accent);
   background: var(--accent-dim);
   padding: 1px 6px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-full);
   letter-spacing: 0.02em;
 }
 
-.plugin-item-active {
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg-1));
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
+.plugin-item-badge::before {
+  content: "";
+  width: 4px;
+  height: 4px;
+  background: currentColor;
+  border-radius: var(--radius-full);
+}
+
+.plugin-item.plugin-item-active,
+.plugin-card.plugin-card-active {
+  background-color: color-mix(in srgb, var(--accent) 8%, var(--bg-1));
+  border-color: var(--accent-border);
 }
 
 .plugin-item-active::before {
   transform: translateY(-50%) scaleY(1);
 }
 
-.plugin-item-active .plugin-item-name {
-  color: var(--text-0);
-}
-
 .plugin-item-url {
-  font-size: 11.5px;
-  color: var(--text-3);
+  font: 400 11px/1.35 var(--font-mono);
+  color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  line-height: 1.35;
   margin-top: 2px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
@@ -508,6 +501,15 @@
   mask-image: linear-gradient(to right, black calc(100% - 128px), transparent calc(100% - 104px));
 }
 
+/* Narrow tiles keep their title line when the quick actions appear. */
+@container (max-width: 390px) {
+  .plugin-item-actions { top: auto; bottom: 3px; transform: translateX(4px); }
+  .plugin-item:is(:hover, :focus-within) .plugin-item-actions { transform: none; }
+  .plugin-item:is(:hover, :focus-within) .plugin-item-content { mask-image: none; }
+  .plugin-item:is(:hover, :focus-within) .plugin-item-meta { margin-right: 100px; }
+  .plugin-item-actions .plugin-item-btn { height: 20px; width: 23px; }
+}
+
 .plugin-item-btn {
   display: flex;
   align-items: center;
@@ -517,7 +519,7 @@
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-3);
+  color: var(--text-2);
   cursor: pointer;
   transition: var(--transition-colors-fast);
 }
@@ -600,26 +602,19 @@
 .plugin-header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-
-/* View toggle */
-.plugin-view-toggle {
-  display: flex;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  background: var(--bg-1);
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .plugin-view-btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 28px;
+  width: 26px;
+  height: 24px;
   background: transparent;
   border: none;
+  border-radius: var(--radius-sm);
   color: var(--text-2);
   cursor: pointer;
   transition: var(--transition-colors-fast);
@@ -646,12 +641,12 @@
 }
 
 .plugin-group-filter-btn {
-  padding: 5px 12px;
+  padding: 4px var(--space-2);
   font-size: 11px;
   font-weight: 500;
-  background: var(--bg-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-full);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
   color: var(--text-2);
   cursor: pointer;
   transition: var(--transition-colors-fast);
@@ -660,36 +655,32 @@
 
 .plugin-group-filter-btn:hover {
   background: var(--bg-hover);
-  border-color: var(--border);
   color: var(--text-1);
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-xs);
 }
 
 .plugin-group-filter-btn.active {
   background: var(--accent-dim);
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-color: color-mix(in srgb, var(--accent) 20%, transparent);
   color: var(--accent);
   font-weight: 600;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 /* Group header */
 .plugin-group {
-  margin-bottom: 4px;
+  margin-bottom: var(--space-2);
   grid-column: 1 / -1;
 }
 
 .plugin-group-header {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   width: 100%;
-  padding: 8px 12px;
+  padding: var(--space-1);
   background: transparent;
   border: none;
   border-radius: var(--radius-md);
-  color: var(--text-2);
+  color: var(--text-1);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -697,19 +688,22 @@
   letter-spacing: 0.01em;
 }
 
+.plugin-group-header::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  margin-left: var(--space-1);
+  background: var(--border-subtle);
+}
+
 .plugin-group-header:hover {
   background: var(--bg-hover);
-  color: var(--text-1);
+  color: var(--text-0);
 }
 
-.plugin-group-header svg:first-child {
-  color: var(--accent);
-  opacity: 0.7;
-  transition: opacity 0.15s ease;
-}
-
-.plugin-group-header:hover svg:first-child {
-  opacity: 1;
+.plugin-group-header svg {
+  color: var(--text-3);
+  flex-shrink: 0;
 }
 
 /* Group rename */
@@ -757,13 +751,11 @@
 }
 
 .plugin-group-count {
-  font-size: 10px;
-  color: var(--text-3);
-  font-weight: 500;
-  padding: 1px 7px;
-  background: var(--bg-2);
-  border-radius: var(--radius-md);
-  font-variant-numeric: tabular-nums;
+  font: 500 10px/1.5 var(--font-mono);
+  color: var(--text-2);
+  padding: 1px var(--space-2);
+  background: var(--overlay-2);
+  border-radius: var(--radius-full);
 }
 
 .plugin-group-items {
@@ -868,7 +860,7 @@
   gap: 2px;
   font-size: 10px;
   color: var(--text-3);
-  font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono);
 }
 
 .plugin-item-title {
@@ -938,13 +930,12 @@
 /* Card view */
 .plugin-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
-  gap: 12px;
-  padding: 4px 0 12px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 182px), 1fr));
+  gap: var(--space-3);
+  padding-block: var(--space-1);
 }
 
-/* When a group filter is active, the grid sits directly inside the
-   two-column .plugin-list — span full width so cards aren't squeezed */
+/* A filtered card grid sits directly inside .plugin-list and spans its full width. */
 .plugin-list > .plugin-card-grid {
   grid-column: 1 / -1;
 }
@@ -952,8 +943,9 @@
 .plugin-card {
   display: flex;
   flex-direction: column;
-  padding: 14px;
-  background: var(--bg-1);
+  padding: var(--space-3);
+  background: var(--surface-sheen) var(--bg-1);
+  box-shadow: var(--shadow-xs);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   cursor: pointer;
@@ -972,42 +964,9 @@
   overflow: hidden;
 }
 
-.plugin-card::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(135deg,
-    color-mix(in srgb, var(--accent) 0%, transparent),
-    color-mix(in srgb, var(--accent) 0%, transparent));
-  opacity: 0;
-  transition: opacity 0.2s;
-  pointer-events: none;
-}
-
-.plugin-card:hover {
-  border-color: var(--accent-border);
-  box-shadow: var(--shadow-md);
-  transform: translateY(-2px);
-}
-
-.plugin-card:hover::after {
-  opacity: 1;
-  background: linear-gradient(135deg,
-    color-mix(in srgb, var(--accent) 4%, transparent),
-    transparent 60%);
-}
-
-.plugin-card-active {
-  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
-  background: color-mix(in srgb, var(--accent) 6%, var(--bg-1));
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent), var(--shadow-sm);
-}
-
-.plugin-card-active::after {
-  opacity: 1;
-  background: linear-gradient(135deg,
-    color-mix(in srgb, var(--accent) 6%, transparent),
-    transparent 60%);
+.plugin-card:is(:hover, :focus-within) {
+  border-color: var(--border);
+  background-color: var(--bg-hover);
 }
 
 .plugin-card-header {
@@ -1025,10 +984,11 @@
   justify-content: center;
   width: 38px;
   height: 38px;
-  background: linear-gradient(135deg, var(--bg-2), var(--bg-3));
+  background: var(--overlay-2);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   color: var(--text-3);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
+  flex-shrink: 0;
 }
 
 .plugin-card-icon img {
@@ -1041,14 +1001,16 @@
   display: flex;
   gap: 2px;
   opacity: 0;
+  pointer-events: none;
   transform: translateY(2px);
   transition: var(--transition-colors);
   position: relative;
   z-index: 1;
 }
 
-.plugin-card:hover .plugin-card-actions {
+.plugin-card:is(:hover, :focus-within) .plugin-card-actions {
   opacity: 1;
+  pointer-events: auto;
   transform: translateY(0);
 }
 
@@ -1070,8 +1032,8 @@
 }
 
 .plugin-card-url {
-  font-size: 11px;
-  color: var(--text-3);
+  font: 400 11px/1.4 var(--font-mono);
+  color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

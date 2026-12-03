@@ -1781,6 +1781,7 @@ function PluginBrowser() {
           <button
             className="plugin-group-header"
             onClick={() => toggleGroup(group)}
+            aria-expanded={isExpanded}
             type="button"
           >
             {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
@@ -1802,87 +1803,91 @@ function PluginBrowser() {
 
   return (
     <div className="plugin-browser">
-      <div className="plugin-tabs">
-        <div className="plugin-tab-group" role="tablist">
-        <button
-          type="button"
-          className={`plugin-tab ${activeTab === "plugins" ? "active" : ""}`}
-          onClick={() => setActiveTab("plugins")}
-        >
-          <Globe size={14} />
-          <span>{t("tabPlugins")}</span>
-        </button>
-        <button
-          type="button"
-          className={`plugin-tab ${activeTab === "userscripts" ? "active" : ""}`}
-          onClick={() => setActiveTab("userscripts")}
-        >
-          <Code size={14} />
-          <span>{t("tabUserscripts")}</span>
-          <span className="plugin-tab-count">{userScripts.length}</span>
-        </button>
+      <div className="plugin-command-bar">
+        <div className="plugin-tabs">
+          <div className="plugin-tab-group">
+            <button
+              type="button"
+              className={`plugin-tab ${activeTab === "plugins" ? "active" : ""}`}
+              aria-pressed={activeTab === "plugins"}
+              onClick={() => setActiveTab("plugins")}
+            >
+              <Globe size={14} />
+              <span>{t("tabPlugins")}</span>
+            </button>
+            <button
+              type="button"
+              className={`plugin-tab ${activeTab === "userscripts" ? "active" : ""}`}
+              aria-pressed={activeTab === "userscripts"}
+              onClick={() => setActiveTab("userscripts")}
+            >
+              <Code size={14} />
+              <span>{t("tabUserscripts")}</span>
+              <span className="plugin-tab-count">{userScripts.length}</span>
+            </button>
+          </div>
+          {activeTab === "plugins" && (
+            <div className="plugin-toolbar-url">
+              <div className="plugin-url-input-wrapper plugin-url-grow plugin-address-input">
+                <Link2 size={13} className="plugin-url-icon" />
+                <input
+                  className="plugin-url-input"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  onKeyDown={handleAddressKeyDown}
+                  placeholder={t("urlPlaceholder")}
+                  aria-label={t("openUrlLabel")}
+                />
+              </div>
+              <div className="plugin-toolbar-actions">
+                <button
+                  className="btn btn-secondary btn-small plugin-open-btn"
+                  onClick={() => address.trim() && openPlugin(address)}
+                  disabled={loading || !address.trim()}
+                  title={t("networkOpenTip")}
+                >
+                  <ExternalLink size={12} /> {t("open")}
+                </button>
+                {addressParsed && !addressAlreadySaved ? (
+                  <button
+                    className="btn btn-secondary btn-small"
+                    onClick={handleSaveAddress}
+                    disabled={loading}
+                    title={t("saveAsPlugin")}
+                  >
+                    <BookmarkPlus size={12} /> {t("saveAsPlugin")}
+                  </button>
+                ) : null}
+                {activeKeys.size > 0 ? (
+                  <button
+                    className="btn btn-secondary btn-small"
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: t("closeAllWindows"),
+                        message: t("closeAllConfirm", { count: activeKeys.size }),
+                        confirmText: t("closeAllWindows"),
+                        icon: "warning",
+                      });
+                      if (!ok) return;
+                      await closeBrowser();
+                      setActiveKeys(new Set());
+                    }}
+                    disabled={loading}
+                    title={t("closeAllWindows")}
+                  >
+                    <X size={12} /> {t("closeAllWindows")}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          )}
         </div>
         {activeTab === "plugins" && (
-          <div className="plugin-toolbar-url">
-            <div className="plugin-url-input-wrapper plugin-url-grow plugin-address-input">
-              <Link2 size={13} className="plugin-url-icon" />
-              <input
-                className="plugin-url-input"
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                onKeyDown={handleAddressKeyDown}
-                placeholder={t("urlPlaceholder")}
-                aria-label={t("openUrlLabel")}
-              />
-            </div>
-            <div className="plugin-toolbar-actions">
-              <button
-                className="btn btn-primary btn-small"
-                onClick={() => address.trim() && openPlugin(address)}
-                disabled={loading || !address.trim()}
-                title={t("networkOpenTip")}
-              >
-                <ExternalLink size={12} /> {t("open")}
-              </button>
-              {addressParsed && !addressAlreadySaved ? (
-                <button
-                  className="btn btn-secondary btn-small"
-                  onClick={handleSaveAddress}
-                  disabled={loading}
-                  title={t("saveAsPlugin")}
-                >
-                  <BookmarkPlus size={12} /> {t("saveAsPlugin")}
-                </button>
-              ) : null}
-              {activeKeys.size > 0 ? (
-                <button
-                  className="btn btn-secondary btn-small"
-                  onClick={async () => {
-                    const ok = await confirm({
-                      title: t("closeAllWindows"),
-                      message: t("closeAllConfirm", { count: activeKeys.size }),
-                      confirmText: t("closeAllWindows"),
-                      icon: "warning",
-                    });
-                    if (!ok) return;
-                    await closeBrowser();
-                    setActiveKeys(new Set());
-                  }}
-                  disabled={loading}
-                  title={t("closeAllWindows")}
-                >
-                  <X size={12} /> {t("closeAllWindows")}
-                </button>
-              ) : null}
-            </div>
-          </div>
+          <p className="plugin-network-tip" role="note">
+            {t("networkOpenTip")}
+          </p>
         )}
       </div>
-      {activeTab === "plugins" && (
-        <p className="plugin-network-tip" role="note">
-          {t("networkOpenTip")}
-        </p>
-      )}
 
       {activeTab === "plugins" && (
       <div className="plugin-shell">
@@ -1898,6 +1903,7 @@ function PluginBrowser() {
                 <button
                   className={`plugin-view-btn ${viewMode === "list" ? "active" : ""}`}
                   onClick={() => changeViewMode("list")}
+                  aria-pressed={viewMode === "list"}
                   title={t("listView")}
                   type="button"
                 >
@@ -1906,6 +1912,7 @@ function PluginBrowser() {
                 <button
                   className={`plugin-view-btn ${viewMode === "card" ? "active" : ""}`}
                   onClick={() => changeViewMode("card")}
+                  aria-pressed={viewMode === "card"}
                   title={t("cardView")}
                   type="button"
                 >
@@ -2072,7 +2079,6 @@ function PluginBrowser() {
                 </div>
                 <p className="plugin-empty-title">{t("noPlugins")}</p>
                 <p className="plugin-hint-text">{t("hint")}</p>
-                <p className="plugin-hint-text">{t("networkOpenTip")}</p>
                 <div className="plugin-empty-actions">
                   <button
                     className="btn btn-primary btn-small"

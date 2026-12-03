@@ -4,13 +4,16 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-3);
-  padding: 2px 0 0;
   flex-shrink: 0;
 }
 
 .plugin-tab-group {
   display: flex;
-  gap: 4px;
+  gap: 2px;
+  padding: 2px;
+  background: var(--input-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
   flex-shrink: 0;
 }
 
@@ -75,13 +78,14 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 14px;
+  min-height: 24px;
+  padding: 0 var(--space-2);
   font-size: 12px;
   font-weight: 500;
   color: var(--text-2);
-  background: var(--bg-1);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-full);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   transition: var(--transition-colors-fast);
 }
@@ -96,7 +100,6 @@
      define --bg-2 darker than --bg-1, so a raised gray pill is unreliable */
   color: var(--accent);
   background: var(--accent-dim);
-  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .plugin-tab-count {
@@ -145,7 +148,7 @@
   position: relative;
   overflow: hidden;
   min-width: 0;
-  background: var(--bg-1);
+  background: var(--surface-sheen) var(--bg-1);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   box-shadow: var(--surface-highlight), var(--shadow-xs);

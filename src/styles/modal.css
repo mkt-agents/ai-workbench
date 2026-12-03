@@ -89,10 +89,8 @@
 
 /* 磨砂主题：浮层实底 + 顶缘高光；遮罩已经糊过一层，弹框本身不再加 backdrop-filter。 */
 :is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .modal {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.015) 36%),
-    var(--float-bg);
-  border-color: var(--overlay-3);
+  background: var(--surface-sheen) var(--float-bg);
+  border-color: var(--glass-rim);
 }
 
 .modal-title {

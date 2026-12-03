@@ -45,7 +45,8 @@
 }
 /* 磨砂主题：实底 + 轻糊，避免底下卡片文字透上来。 */
 :is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dd-menu {
-  border-color: var(--overlay-3);
+  background: var(--surface-sheen) var(--float-bg);
+  border-color: var(--glass-rim);
   backdrop-filter: blur(16px) saturate(1.08);
   -webkit-backdrop-filter: blur(16px) saturate(1.08);
 }

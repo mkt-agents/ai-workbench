@@ -106,6 +106,7 @@
   --card-shadow: 0 1px 1px rgba(15, 23, 42, 0.03), 0 8px 24px rgba(15, 23, 42, 0.05);
   /* 表面顶边高光：卡片 / 次要按钮的 1px 内高光，玻璃质感主要靠它分层 */
   --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --surface-sheen: linear-gradient(160deg, var(--overlay-1), transparent 65%);
   /* 浮层投影：弹框 / 下拉菜单 / 浮动确认框共用的单一来源。
      历史上 .modal 等三处引用了 --float-shadow 却从未定义，等于所有浮层零投影。 */
   --float-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 12px 28px rgba(15, 23, 42, 0.12),
@@ -353,11 +354,17 @@
 /* ─── Ice Theme (冰蓝玻璃) ─── */
 [data-theme="ice"] {
   color-scheme: dark;
-  --accent: #8EC4E6;
-  --accent-strong: #68AED2;
-  --accent-dim: rgba(142, 196, 230, 0.16);
-  --accent-border: rgba(142, 196, 230, 0.36);
-  --on-accent: #0b1016;
+  /* 表面用低饱和冷灰蓝，冰蓝留给交互状态。 */
+  --glass-canvas: #151a20;
+  --glass-light: #e3edf6;
+  --glass-ambient: #879eb6;
+  --glass-ambient-secondary: #708b9d;
+  --glass-panel: rgba(31, 39, 49, 0.70);
+  --accent: #adc8db;
+  --accent-strong: #98b7cd;
+  --accent-dim: color-mix(in srgb, var(--accent) 11%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 32%, transparent);
+  --on-accent: #101820;
 
   --green: #6aaa84;
   --green-dim: rgba(106, 170, 132, 0.12);
@@ -371,32 +378,30 @@
   --yellow-border: rgba(201, 168, 108, 0.3);
 
   --bg-0: transparent;
-  --bg-1: rgba(255, 255, 255, 0.045);
-  --bg-2: rgba(142, 196, 230, 0.045);
-  --bg-3: rgba(255, 255, 255, 0.075);
-  --bg-hover: rgba(142, 196, 230, 0.09);
+  --bg-1: color-mix(in srgb, var(--glass-light) 6%, transparent);
+  --bg-2: color-mix(in srgb, var(--glass-light) 4%, transparent);
+  --bg-3: color-mix(in srgb, var(--glass-light) 9%, transparent);
+  --bg-hover: color-mix(in srgb, var(--accent) 8%, transparent);
 
-  --input-bg: rgba(8, 14, 20, 0.6);
+  --input-bg: rgba(14, 18, 23, 0.60);
 
-  --border: rgba(255, 255, 255, 0.12);
-  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border: color-mix(in srgb, var(--glass-light) 14%, transparent);
+  --border-subtle: color-mix(in srgb, var(--glass-light) 8%, transparent);
 
-  --text-0: #eef4f8;
-  --text-1: rgba(238, 244, 248, 0.92);
-  --text-2: rgba(238, 244, 248, 0.75);
-  --text-3: rgba(238, 244, 248, 0.58);
+  --text-0: #f0f4f8;
+  --text-1: #dce3eb;
+  --text-2: #b7c2cf;
+  --text-3: #9ca9b7;
 
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.16);
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.18);
   --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.22);
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.28);
-  --shadow-glow: 0 0 28px rgba(104, 174, 210, 0.12);
-  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-
-  --chrome-bg: rgba(10, 16, 24, 0.5);
-  --chrome-line: rgba(255, 255, 255, 0.06);
-  --float-bg: rgba(16, 22, 30, 0.95);
-  --float-bar-bg: #1f2833;
+  --shadow-glow: 0 0 28px color-mix(in srgb, var(--accent) 9%, transparent);
+  --chrome-bg: rgba(18, 23, 30, 0.54);
+  --chrome-line: color-mix(in srgb, var(--glass-light) 10%, transparent);
+  --float-bg: rgba(31, 39, 48, 0.96);
+  --float-bar-bg: #29323d;
 
   /* 叠加层四档：在当前底色上提亮（深色）或压暗（浅色），取代散落的透明白 / 墨蓝 */
   --overlay-1: rgba(255, 255, 255, 0.03);
@@ -408,26 +413,14 @@
   --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 8px 24px rgba(0, 0, 0, 0.18);
 }
 
-[data-theme="ice"] body {
-  background: #0c0e12;
-  background-attachment: fixed;
-}
-
-[data-theme="ice"] body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, transparent 24%),
-    radial-gradient(ellipse 78% 48% at 8% 0%, rgba(142, 196, 230, 0.3) 0%, transparent 58%),
-    radial-gradient(ellipse 46% 36% at 100% 100%, rgba(90, 160, 200, 0.1) 0%, transparent 52%);
-  pointer-events: none;
-  z-index: 0;
-}
-
 /* ─── Silver Theme (冷银玻璃) ─── */
 [data-theme="silver"] {
   color-scheme: dark;
+  --glass-canvas: #17191d;
+  --glass-light: #eef0f4;
+  --glass-ambient: #aeb4bf;
+  --glass-ambient-secondary: #929ba9;
+  --glass-panel: rgba(39, 42, 48, 0.71);
   --accent: #D0D6E0;
   --accent-strong: #A8B0BC;
   --accent-dim: rgba(208, 214, 224, 0.15);
@@ -451,7 +444,7 @@
   --bg-3: rgba(255, 255, 255, 0.075);
   --bg-hover: rgba(208, 214, 224, 0.08);
 
-  --input-bg: rgba(8, 12, 18, 0.6);
+  --input-bg: rgba(12, 14, 18, 0.6);
 
   --border: rgba(255, 255, 255, 0.12);
   --border-subtle: rgba(255, 255, 255, 0.07);
@@ -466,11 +459,9 @@
   --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.22);
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.28);
   --shadow-glow: 0 0 28px rgba(208, 214, 224, 0.1);
-  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-
-  --chrome-bg: rgba(14, 16, 22, 0.5);
-  --chrome-line: rgba(255, 255, 255, 0.06);
-  --float-bg: rgba(20, 22, 28, 0.95);
+  --chrome-bg: rgba(23, 25, 29, 0.54);
+  --chrome-line: rgba(232, 235, 242, 0.13);
+  --float-bg: rgba(32, 35, 41, 0.96);
   --float-bar-bg: #23262c;
 
   /* 叠加层四档：在当前底色上提亮（深色）或压暗（浅色），取代散落的透明白 / 墨蓝 */
@@ -483,33 +474,20 @@
   --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 8px 24px rgba(0, 0, 0, 0.18);
 }
 
-[data-theme="silver"] body {
-  background: #0e1014;
-  background-attachment: fixed;
-}
-
-[data-theme="silver"] body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, transparent 18%),
-    linear-gradient(112deg, transparent 6%, rgba(208, 214, 224, 0.07) 40%, transparent 70%),
-    radial-gradient(ellipse 80% 42% at 10% 0%, rgba(208, 214, 224, 0.26) 0%, transparent 58%),
-    radial-gradient(ellipse 48% 36% at 100% 100%, rgba(160, 168, 180, 0.08) 0%, transparent 52%);
-  pointer-events: none;
-  z-index: 0;
-}
-
 /* ─── Glass Theme (香槟金 Pearl Champagne) ─── */
 [data-theme="glass"] {
   color-scheme: dark;
-  /* Pearl champagne: warm enough to read as pearl, not yellow-gold or gray taupe */
-  --accent: #E8D9C8;
-  --accent-strong: #CDBBA8;
-  --accent-dim: rgba(232, 217, 200, 0.18);
-  --accent-border: rgba(232, 217, 200, 0.38);
-  --on-accent: #1c1612;
+  /* 大面积表面只留一点暖意，香槟色集中在交互状态。 */
+  --glass-canvas: #191918;
+  --glass-light: #f1eee9;
+  --glass-ambient: #a19f9a;
+  --glass-ambient-secondary: #7e7b75;
+  --glass-panel: rgba(40, 39, 37, 0.70);
+  --accent: #dcd0be;
+  --accent-strong: #c7b8a2;
+  --accent-dim: color-mix(in srgb, var(--accent) 11%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 32%, transparent);
+  --on-accent: #1b1917;
 
   --green: #6aaa84;
   --green-dim: rgba(106, 170, 132, 0.12);
@@ -527,30 +505,27 @@
   --bg-1: rgba(255, 255, 255, 0.035);
   --bg-2: rgba(255, 255, 255, 0.025);
   --bg-3: rgba(255, 255, 255, 0.065);
-  --bg-hover: rgba(232, 217, 200, 0.08);
+  --bg-hover: color-mix(in srgb, var(--accent) 8%, transparent);
 
-  --input-bg: rgba(8, 8, 7, 0.6);
+  --input-bg: rgba(18, 18, 17, 0.55);
 
   --border: rgba(255, 255, 255, 0.11);
   --border-subtle: rgba(255, 255, 255, 0.065);
 
-  --text-0: #f6f4f1;
-  --text-1: rgba(246, 244, 241, 0.92);
-  --text-2: rgba(246, 244, 241, 0.75);
-  --text-3: rgba(246, 244, 241, 0.58);
+  --text-0: #f7f6f3;
+  --text-1: #e4e1dc;
+  --text-2: #bdb9b3;
+  --text-3: #a39f99;
 
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.18);
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.2);
   --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.24);
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.3);
   --shadow-glow: none;
-  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-
-  --chrome-bg: rgba(18, 16, 14, 0.52);
-  --chrome-line: rgba(255, 255, 255, 0.05);
-  --float-bg: rgba(24, 28, 32, 0.95);
-  /* 暖炭：跟窗口 #0c0c0b + 珍珠光斑叠出的暖灰表面一族，不能用冷蓝灰 */
-  --float-bar-bg: #2b2a27;
+  --chrome-bg: rgba(24, 24, 23, 0.58);
+  --chrome-line: color-mix(in srgb, var(--glass-light) 10%, transparent);
+  --float-bg: rgba(44, 43, 41, 0.96);
+  --float-bar-bg: #34322f;
 
   /* 叠加层四档：在当前底色上提亮（深色）或压暗（浅色），取代散落的透明白 / 墨蓝 */
   --overlay-1: rgba(255, 255, 255, 0.03);
@@ -577,22 +552,24 @@
   }
 }
 
-[data-theme="glass"] body {
-  background: #0c0c0b;
-  background-attachment: fixed;
-}
-
-[data-theme="glass"] body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  /* 磨砂面要有东西可糊：左上珍珠主光 + 右上冷边 + 右下暖灰回光 */
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, transparent 26%),
-    radial-gradient(ellipse 76% 46% at 8% 0%, rgba(232, 217, 200, 0.28) 0%, transparent 58%),
-    radial-gradient(ellipse 36% 26% at 96% 0%, rgba(255, 255, 255, 0.07) 0%, transparent 52%),
-    radial-gradient(ellipse 52% 42% at 100% 100%, rgba(205, 187, 168, 0.12) 0%, transparent 54%);
-  pointer-events: none;
-  z-index: 0;
+/* 日常面板用轻反光，悬浮控件用更通透的底色和明显的内侧亮边。 */
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) {
+  --glass-atmosphere:
+    radial-gradient(ellipse 78% 61% at 28% -12%, color-mix(in srgb, var(--glass-ambient) 27%, transparent), transparent 92%),
+    radial-gradient(ellipse 65% 61% at 96% 110%, color-mix(in srgb, var(--glass-ambient-secondary) 21%, transparent), transparent 92%);
+  --surface-sheen: linear-gradient(155deg, color-mix(in srgb, var(--glass-light) 6%, transparent), transparent 48%);
+  --surface-highlight:
+    inset 0 1px 0 color-mix(in srgb, var(--glass-light) 11%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--glass-ambient-secondary) 9%, transparent);
+  --glass-rim: color-mix(in srgb, var(--glass-light) 11%, transparent);
+  --glass-rim-active: color-mix(in srgb, var(--accent) 40%, transparent);
+  --glass-control-fill: color-mix(in srgb, var(--glass-light) 7%, var(--chrome-bg));
+  --glass-control-sheen:
+    radial-gradient(ellipse 92% 19px at 26% 0%, color-mix(in srgb, var(--glass-light) 16%, transparent), transparent 100%),
+    radial-gradient(ellipse 80% 14px at 85% 100%, color-mix(in srgb, var(--glass-ambient-secondary) 12%, transparent), transparent 100%);
+  --glass-control-edge:
+    inset 0 1px 0 color-mix(in srgb, var(--glass-light) 31%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--glass-ambient-secondary) 19%, transparent);
+  --glass-frost: blur(16px) saturate(1.35);
 }
 
