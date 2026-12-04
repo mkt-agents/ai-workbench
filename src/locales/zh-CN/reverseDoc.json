@@ -21,22 +21,23 @@
     "sourceBranch": "来源分支", "docDir": "文档目录",
     "model": "模型", "engine": "引擎", "effort": "思考强度", "projectName":"工作区名称","workspacePath":"工作区目录", "targetRepo": "文档仓库",
     "systemPrompt": "文档生成提示词", "qualityCheck": "检查文档质量", "qualityPrompt": "质量检查提示词",
+    "docSkill": "文档技能", "gitTools": "允许 Git 工具", "mcpEnabled": "启用 MCP",
     "scheduleEnabled": "定时增量更新", "scheduleTime": "每日时间（本机）", "cron": "自定义 Cron 表达式"
   },
   "engine": { "tianji": "天玑", "dsh": "DeepSeek Harness" },
   "metric": {
-    "state": "项目状态", "latest": "最近运行", "next": "下次定时运行", "baselineReady": "已建立全量基线", "baselineNeeded": "全量建档完成后，即可增量更新。",
+    "state": "项目状态", "latest": "最近运行", "next": "下次定时运行", "baselineReady": "已建立全量基线", "baselineNeeded": "请先完成概览或完整基线，再做增量更新或按日期回填。",
     "noRuns": "尚未运行", "off": "未开启", "waiting": "等待安排", "scheduledWrite": "定时更新会直接写入文档目录。", "scheduleNeedsBaseline": "建立基线后开始定时增量更新。"
   },
   "status": {
     "ready": "就绪", "uninitialized": "待建基线", "running": "运行中", "draft": "旧草稿待处理", "completed": "已完成", "failed": "失败", "cancelled": "已取消", "discarded": "已结束"
   },
-  "kind": { "baseline": "全量基线", "incremental": "增量更新", "backfill": "日期回填" },
-  "run": { "title": "生成文档", "hint": "建立基线、从上次记录增量更新，或按日期回填源码变更。", "blocked": "处理完当前运行后，可以发起新任务。", "baselineHint": "扫描全部来源仓库，建立完整的项目文档。", "incrementalHint": "从上次采集点继续，同步新增的代码变更。", "backfillHint": "选择历史时间区间，补齐当前文档的遗漏。" },
+  "kind": { "baseline": "全量基线", "baselineAtlas": "概览基线", "baselineExhaustive": "完整基线", "incremental": "增量更新", "backfill": "日期回填" },
+  "run": { "title": "生成文档", "hint": "建立基线、从上次记录增量更新，或按日期回填源码变更。", "blocked": "处理完当前运行后，可以发起新任务。", "baselineHint": "交给引擎按业务域做项目级概览：多仓视为同一项目的微服务。", "baselineExhaustiveHint": "交给引擎尽量提高覆盖；由引擎自行规划探索，不再按文件分批。", "incrementalHint": "从上次采集点继续，由引擎自行探索变更并更新文档。", "backfillHint": "选择历史时间区间，由引擎自行补齐文档遗漏。" },
   "history": { "title": "运行历史", "empty": "生成文档后，运行记录和结果会显示在这里。" },
   "action": {
     "chooseFolder": "选择工作区文件夹", "useCurrentRepo": "使用当前 Git 仓库", "addWorkspace": "添加工作区", "removeWorkspace": "移除工作区", "settings": "项目设置",
-    "baseline": "生成全量基线", "incremental": "立即增量更新", "backfill": "按日期回填", "startBackfill": "开始回填",
+    "baseline": "生成概览基线", "baselineExhaustive": "完整基线（逐文件）", "incremental": "立即增量更新", "backfill": "按日期回填", "startBackfill": "开始回填",
     "cancel": "取消运行", "retry": "重试运行", "discard": "结束本次运行", "finish": "写入旧草稿", "review": "查看旧草稿", "details": "查看详情", "back": "返回工作台",
     "refresh": "刷新", "close": "关闭", "save": "保存设置", "addSource": "添加来源仓库", "removeSource": "移除 {{path}}", "clearWebhook": "移除地址", "keepWebhook": "保留地址"
   },
@@ -48,12 +49,18 @@
     "fileCount_other": "{{count}} 个文件", "loadingDiff": "正在读取文件差异…", "emptyDiff": "该文件没有行级变更。",
     "binaryDiff": "该文件为二进制文件，无法显示文本差异。", "added": "新增行", "removed": "删除行", "layout": "差异布局", "unified": "统一视图", "split": "左右对照",
     "before": "变更前", "after": "变更后", "diff": "文档差异（只读）", "noFiles": "本次运行没有文档变更。",
-    "dateRange": "{{start}} 至 {{end}}", "commit": "历史提交", "skipped_other": "已跳过 {{count}} 个文件", "batch": "批次 {{done}} / {{total}}",
+    "dateRange": "{{start}} 至 {{end}}", "commit": "历史提交",     "skipped_other": "已跳过 {{count}} 个文件", "batch": "批次 {{done}} / {{total}}",
+    "batchFiles_one": "本批文件（{{count}}）", "batchFiles_other": "本批文件（{{count}}）",
+    "atlasSkipped": "概览未深读 {{count}} 个文件（已自动跳过）",
+    "sourceCount": "{{count}} 个微服务",
+    "sourceHeads": "固定提交（{{count}} 个微服务）",
     "notify": "通知 · {{status}}", "evidence": "源码版本与质量检查"
   },
   "progress": {
     "files": "已分析 {{done}} / {{total}} 个文件",
-    "label": "文档生成批次进度", "batches": "已生成 {{done}} / {{total}} 批 · {{percent}}%", "counting": "正在统计批次…", "noBatches": "尚无已完成批次", "finished": "已完成", "stoppedAt": "停在{{phase}}阶段",
+    "eta": "预计剩余 {{eta}}", "etaMinutes": "{{count}} 分钟", "etaHours": "{{count}} 小时", "etaHoursMinutes": "{{hours}} 小时 {{minutes}} 分钟",
+    "label": "文档生成批次进度", "engineLabel": "引擎文档进度", "batches": "已生成 {{done}} / {{total}} 批 · {{percent}}%", "counting": "正在统计批次…", "noBatches": "尚无已完成批次", "finished": "已完成", "stoppedAt": "停在{{phase}}阶段",
+    "engineRunning": "引擎探索中", "engineDone": "引擎回合已完成", "engineIdle": "等待引擎",
     "phase": { "queued": "等待开始", "prepare": "准备工作区", "workspace": "准备工作区", "collect": "收集源码", "generate": "生成文档", "agent": "生成文档", "quality": "质量检查", "draft": "整理草稿", "review": "旧草稿待处理", "publish": "写入文档", "write": "写入文档", "notify": "发送通知", "complete": "执行完成" }
   },
   "phase": {
@@ -68,6 +75,8 @@
   "settings": {
     "sections": "项目设置分类",
     "section": { "repositories": "仓库与分支", "engine": "引擎与提示词", "schedule": "定时运行", "delivery": "运行通知" },
+    "group": { "connection": "引擎连接", "capabilities": "引擎能力", "prompts": "提示词与质检" },
+    "capabilitiesHint": "交给引擎自行探索：技能约定怎么写文档，Git / MCP 决定能用哪些工具。",
     "sources": "来源仓库", "sourcesHint": "留空可自动识别来源分支。", "docDirHint": "相对于文档仓库的目录。生成的文档会直接写入这里。",
     "duplicateSource": "该仓库已在来源列表中。", "required": "请填写工作区名称和文档目录，并保留至少一个来源仓库。",
     "autoModelNamed": "自动 · {{name}}", "modelUnavailable": "模型不可用 · {{id}}", "noModels": "请在模型广场添加 AI 模型后使用天玑。",
@@ -75,7 +84,10 @@
     "dshCatalogLoading": "正在读取模型…", "dshCatalogFailed": "无法读取 DeepSeek Harness 模型列表", "dshCatalogEmpty": "DeepSeek Harness 未返回可选模型。", "manualModel": "手动填写模型",
     "dshEffortHint": "填写 DeepSeek Harness 支持的思考强度，留空使用默认值。", "engineDefault": "自动 · 引擎默认",
     "promptTabs": "提示词设置", "qualityPromptHint": "保存后用于生成文档的质量检查。支持 {doc_dir}、{files}、{summary}、{coverage}，运行时会补充证据清单和质检结果格式。", "qualityPromptDisabled": "可先编辑并保存，开启「检查文档质量」后生效。",
-    "promptHint": "保存后用于生成工程文档。支持 {doc_dir}、{branch}、{files} 等变量，运行时会补充源码证据和结果格式。清空后使用内置版本。", "defaultPrompt": "清空后使用内置提示词", "qualityHint": "检查已生成的文档。质检未通过时，已写入的文件会保留。",
+    "promptHint": "补充说明（可选）。主流程由文档技能与引擎自行探索；支持 {doc_dir}、{branch}、{files} 等变量。清空后使用内置版本。", "defaultPrompt": "清空后使用内置提示词", "qualityHint": "检查已生成的文档。质检未通过时，已写入的文件会保留。",
+    "docSkillHint": "项目 .ai-workbench/skills 或内置 reverse-doc。",
+    "gitToolsHint": "只读 git：diff / 历史（天玑 git_read · DSH git MCP）。",
+    "mcpHint": "附带设置中已启用的 MCP 服务。",
     "promptBuiltIn": "内置版本", "promptCustom": "自定义版本", "promptRestore": "还原内置", "promptLoading": "正在读取内置提示词…",
     "promptLoadFailed": "读取内置提示词失败。", "promptRetry": "重试", "promptTooLong": "每段提示词最多 {{count}} 个字符，请缩短后保存。",
     "scheduleHint": "AI Workbench 打开时自动运行，并更新本地文档。", "cronHint": "可选的五段式 Cron 表达式，填写后优先于每日时间。", "scheduleRequired": "请选择每日时间或填写 Cron 表达式。",

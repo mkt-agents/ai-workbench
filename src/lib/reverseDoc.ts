@@ -38,6 +38,12 @@ export interface ReverseDocConfig {
   systemPrompt: string;
   qualityPrompt: string;
   qualityCheck: boolean;
+  /** Harness skill name (default reverse-doc). */
+  docSkill?: string;
+  /** Attach enabled MCP servers. */
+  mcpEnabled?: boolean;
+  /** Allow git tools during documentation runs. */
+  gitTools?: boolean;
   scheduleEnabled: boolean;
   scheduleTime: string;
   cron: string;
@@ -45,8 +51,10 @@ export interface ReverseDocConfig {
 }
 
 export type ReverseDocRunKind = "baseline" | "incremental" | "backfill";
+export type ReverseDocBaselineMode = "atlas" | "exhaustive";
 export type ReverseDocRunRequest =
-  | { kind: "baseline" | "incremental" }
+  | { kind: "baseline"; baselineMode?: ReverseDocBaselineMode }
+  | { kind: "incremental" }
   | { kind: "backfill"; startDate: string; endDate: string };
 export type ReverseDocRunStatus = "running" | "draft" | "completed" | "failed" | "cancelled" | "discarded";
 export type ReverseDocRunAction = "cancel" | "retry" | "finish" | "discard";
@@ -74,6 +82,10 @@ export interface ReverseDocRun {
   quality?: string;
   directWrite?: boolean;
   outputDirectory?: string | null;
+  /** atlas | exhaustive | empty */
+  baselineMode?: string;
+  /** Scene/engine-driven run (no host evidence packing). */
+  engineDriven?: boolean;
 }
 
 export interface ReverseDocProject {

@@ -306,90 +306,113 @@ export default function ReverseDocSettings({ initial, busy, onClose, onSaving, o
           )}
           {section === "engine" && (
             <div className="rd-engine-panel">
-              <div className="rd-engine-connection">
-              <div className="rd-engine-options">
-                <Field label={t("field.engine")}>
-                  <select className="input-field" aria-label={t("field.engine")} value={draft.engine} onChange={(event) => patch("engine", event.target.value === "dsh" ? "dsh" : "tianji")}>
-                    <option value="tianji">{t("engine.tianji")}</option><option value="dsh">{t("engine.dsh")}</option>
-                  </select>
-                </Field>
-                {dsh && <Field label={t("field.effort")}>
-                  {dshCatalog?.effort?.options.length ? <select className="input-field" aria-label={t("field.effort")} value={draft.dshEffort} onChange={(event) => patch("dshEffort", event.target.value)}>
-                    <option value="">{t("settings.engineDefault")}</option>
-                    {draft.dshEffort && !dshCatalog.effort.options.some((option) => option.value === draft.dshEffort) && <option value={draft.dshEffort}>{draft.dshEffort}</option>}
-                    {dshCatalog.effort.options.map((option) => <option key={option.value} value={option.value}>{option.name}</option>)}
-                  </select> : <input className="input-field rd-code" aria-label={t("field.effort")} title={t("settings.dshEffortHint")} value={draft.dshEffort} placeholder={t("settings.engineDefault")} onChange={(event) => patch("dshEffort", event.target.value)} />}
-                </Field>}
-              </div>
-                <div className="rd-engine-model">
-                  <div className="rd-engine-model-heading">
-                    <span id={modelLabelId}>{t("field.model")}</span>
-                    {dsh && <div className="rd-model-actions">
-                      <button type="button" className="rd-model-action" aria-label={t("settings.refreshModels")} title={t("settings.refreshModels")} disabled={dshLoading} onClick={() => { setDshCatalog(undefined); setRefreshCatalog((value) => value + 1); }}>
-                        <RefreshCw size={13} className={dshLoading ? "spin" : undefined} />{t("settings.refreshModels")}
-                      </button>
-                      <button type="button" className="rd-model-action" aria-expanded={manualDshModel} onClick={() => setManualDshModel((value) => !value)}>{t("settings.manualModel")}</button>
-                    </div>}
+              <section className="rd-engine-group" aria-labelledby={`${promptId}-conn`}>
+                <h3 id={`${promptId}-conn`} className="rd-engine-group-title">{t("settings.group.connection")}</h3>
+                <div className="rd-engine-connection">
+                  <div className="rd-engine-options">
+                    <Field label={t("field.engine")}>
+                      <select className="input-field" aria-label={t("field.engine")} value={draft.engine} onChange={(event) => patch("engine", event.target.value === "dsh" ? "dsh" : "tianji")}>
+                        <option value="tianji">{t("engine.tianji")}</option><option value="dsh">{t("engine.dsh")}</option>
+                      </select>
+                    </Field>
+                    {dsh && <Field label={t("field.effort")}>
+                      {dshCatalog?.effort?.options.length ? <select className="input-field" aria-label={t("field.effort")} value={draft.dshEffort} onChange={(event) => patch("dshEffort", event.target.value)}>
+                        <option value="">{t("settings.engineDefault")}</option>
+                        {draft.dshEffort && !dshCatalog.effort.options.some((option) => option.value === draft.dshEffort) && <option value={draft.dshEffort}>{draft.dshEffort}</option>}
+                        {dshCatalog.effort.options.map((option) => <option key={option.value} value={option.value}>{option.name}</option>)}
+                      </select> : <input className="input-field rd-code" aria-label={t("field.effort")} title={t("settings.dshEffortHint")} value={draft.dshEffort} placeholder={t("settings.engineDefault")} onChange={(event) => patch("dshEffort", event.target.value)} />}
+                    </Field>}
                   </div>
-                  <GroupedSelect
-                    key={draft.engine}
-                    labelId={modelLabelId}
-                    value={dsh ? draft.dshModel : draft.modelId}
-                    groups={dsh ? (dshCatalog?.groups ?? []).map((group) => ({ key: group.group, label: group.name,
-                      options: group.options.map((option) => ({ value: option.value, label: option.name, hint: option.description })) })) : [...tianjiGroups.values()]}
-                    fallbackLabel={!dsh && autoModel ? t("settings.autoModelNamed", { name: autoModel.name || autoModel.model }) : t("defaults.autoModel")}
-                    staleLabel={dsh ? draft.dshModel : t("settings.modelUnavailable", { id: draft.modelId })}
-                    searchPlaceholder={t("settings.modelSearch")}
-                    emptyLabel={dsh && dshLoading ? t("settings.dshCatalogLoading") : t("settings.noMatchingModels")}
-                    disabled={busy || picking}
-                    onChange={(value) => patch(dsh ? "dshModel" : "modelId", value)}
+                  <div className="rd-engine-model">
+                    <div className="rd-engine-model-heading">
+                      <span id={modelLabelId}>{t("field.model")}</span>
+                      {dsh && <div className="rd-model-actions">
+                        <button type="button" className="rd-model-action" aria-label={t("settings.refreshModels")} title={t("settings.refreshModels")} disabled={dshLoading} onClick={() => { setDshCatalog(undefined); setRefreshCatalog((value) => value + 1); }}>
+                          <RefreshCw size={13} className={dshLoading ? "spin" : undefined} />{t("settings.refreshModels")}
+                        </button>
+                        <button type="button" className="rd-model-action" aria-expanded={manualDshModel} onClick={() => setManualDshModel((value) => !value)}>{t("settings.manualModel")}</button>
+                      </div>}
+                    </div>
+                    <GroupedSelect
+                      key={draft.engine}
+                      labelId={modelLabelId}
+                      value={dsh ? draft.dshModel : draft.modelId}
+                      groups={dsh ? (dshCatalog?.groups ?? []).map((group) => ({ key: group.group, label: group.name,
+                        options: group.options.map((option) => ({ value: option.value, label: option.name, hint: option.description })) })) : [...tianjiGroups.values()]}
+                      fallbackLabel={!dsh && autoModel ? t("settings.autoModelNamed", { name: autoModel.name || autoModel.model }) : t("defaults.autoModel")}
+                      staleLabel={dsh ? draft.dshModel : t("settings.modelUnavailable", { id: draft.modelId })}
+                      searchPlaceholder={t("settings.modelSearch")}
+                      emptyLabel={dsh && dshLoading ? t("settings.dshCatalogLoading") : t("settings.noMatchingModels")}
+                      disabled={busy || picking}
+                      onChange={(value) => patch(dsh ? "dshModel" : "modelId", value)}
+                    />
+                    {!dsh && !models.length && <p className="rd-engine-hint">{t("settings.noModels")}</p>}
+                    {dsh && <>
+                      {dshLoading && <p className="rd-engine-hint" role="status"><Loader2 size={12} className="spin" />{t("settings.dshCatalogLoading")}</p>}
+                      {dshError && <p className="rd-engine-catalog-error" role="status"><TriangleAlert size={13} /><span>{dshError}</span></p>}
+                      {dshCatalog && !dshCatalog.groups.some((group) => group.options.length) && <p className="rd-engine-hint">{t("settings.dshCatalogEmpty")}</p>}
+                      {manualDshModel && <input className="input-field rd-code" aria-label={t("settings.manualModel")} placeholder={t("settings.engineDefault")} value={draft.dshModel} onChange={(event) => patch("dshModel", event.target.value)} />}
+                    </>}
+                  </div>
+                </div>
+              </section>
+
+              <section className="rd-engine-group" aria-labelledby={`${promptId}-caps`}>
+                <h3 id={`${promptId}-caps`} className="rd-engine-group-title">{t("settings.group.capabilities")}</h3>
+                <p className="rd-engine-group-hint">{t("settings.capabilitiesHint")}</p>
+                <Field label={t("field.docSkill")} hint={t("settings.docSkillHint")}>
+                  <input
+                    className="input-field rd-code"
+                    aria-label={t("field.docSkill")}
+                    value={draft.docSkill ?? "reverse-doc"}
+                    placeholder="reverse-doc"
+                    onChange={(event) => patch("docSkill", event.target.value)}
                   />
-                  {!dsh && !models.length && <p className="rd-engine-hint">{t("settings.noModels")}</p>}
-                  {dsh && <>
-                    {dshLoading && <p className="rd-engine-hint" role="status"><Loader2 size={12} className="spin" />{t("settings.dshCatalogLoading")}</p>}
-                    {dshError && <p className="rd-engine-catalog-error" role="status"><TriangleAlert size={13} /><span>{dshError}</span></p>}
-                    {dshCatalog && !dshCatalog.groups.some((group) => group.options.length) && <p className="rd-engine-hint">{t("settings.dshCatalogEmpty")}</p>}
-                    {manualDshModel && <input className="input-field rd-code" aria-label={t("settings.manualModel")} placeholder={t("settings.engineDefault")} value={draft.dshModel} onChange={(event) => patch("dshModel", event.target.value)} />}
-                  </>}
+                </Field>
+                <div className="rd-engine-toggles">
+                  <Toggle label={t("field.gitTools")} hint={t("settings.gitToolsHint")} checked={draft.gitTools !== false} onChange={(value) => patch("gitTools", value)} />
+                  <Toggle label={t("field.mcpEnabled")} hint={t("settings.mcpHint")} checked={draft.mcpEnabled !== false} onChange={(value) => patch("mcpEnabled", value)} />
                 </div>
-              </div>
-              <div className="rd-engine-quality">
+              </section>
+
+              <section className="rd-engine-group" aria-labelledby={`${promptId}-prompts`}>
+                <h3 id={`${promptId}-prompts`} className="rd-engine-group-title">{t("settings.group.prompts")}</h3>
                 <Toggle label={t("field.qualityCheck")} hint={t("settings.qualityHint")} checked={draft.qualityCheck} onChange={(value) => patch("qualityCheck", value)} />
-              </div>
-              <div className="rd-prompt-editor">
-                <div className="rd-prompt-tabs" role="tablist" aria-label={t("settings.promptTabs")} onKeyDown={(event) => {
-                  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-                  event.preventDefault();
-                  const next = event.key === "Home" ? "system" : event.key === "End" ? "quality" : promptTab === "system" ? "quality" : "system";
-                  setPromptTab(next);
-                  document.getElementById(`${promptId}-${next}-tab`)?.focus();
-                }}>
-                  <button type="button" id={`${promptId}-system-tab`} role="tab" tabIndex={promptTab === "system" ? 0 : -1} aria-selected={promptTab === "system"} aria-controls={`${promptId}-system`} onClick={() => setPromptTab("system")}><FileText size={13} />{t("field.systemPrompt")}</button>
-                  <button type="button" id={`${promptId}-quality-tab`} role="tab" tabIndex={promptTab === "quality" ? 0 : -1} aria-selected={promptTab === "quality"} aria-controls={`${promptId}-quality`} onClick={() => setPromptTab("quality")}><ShieldCheck size={13} />{t("field.qualityPrompt")}</button>
+                <div className="rd-prompt-editor">
+                  <div className="rd-prompt-tabs" role="tablist" aria-label={t("settings.promptTabs")} onKeyDown={(event) => {
+                    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                    event.preventDefault();
+                    const next = event.key === "Home" ? "system" : event.key === "End" ? "quality" : promptTab === "system" ? "quality" : "system";
+                    setPromptTab(next);
+                    document.getElementById(`${promptId}-${next}-tab`)?.focus();
+                  }}>
+                    <button type="button" id={`${promptId}-system-tab`} role="tab" tabIndex={promptTab === "system" ? 0 : -1} aria-selected={promptTab === "system"} aria-controls={`${promptId}-system`} onClick={() => setPromptTab("system")}><FileText size={13} />{t("field.systemPrompt")}</button>
+                    <button type="button" id={`${promptId}-quality-tab`} role="tab" tabIndex={promptTab === "quality" ? 0 : -1} aria-selected={promptTab === "quality"} aria-controls={`${promptId}-quality`} onClick={() => setPromptTab("quality")}><ShieldCheck size={13} />{t("field.qualityPrompt")}</button>
+                  </div>
+                  {promptError && <div className="rd-engine-catalog-error" role="alert">
+                    <TriangleAlert size={14} /><span>{promptError}</span>
+                    <button type="button" className="rd-model-action" onClick={() => setPromptAttempt((value) => value + 1)}>{t("settings.promptRetry")}</button>
+                  </div>}
+                  {(["system", "quality"] as const).map((tab) => {
+                    const key = tab === "system" ? "systemPrompt" : "qualityPrompt";
+                    const value = promptValue(key);
+                    const builtIn = !value.trim() || value.trim() === promptDefaults?.[key];
+                    return <div key={tab} id={`${promptId}-${tab}`} role="tabpanel" aria-labelledby={`${promptId}-${tab}-tab`} hidden={promptTab !== tab}>
+                      <div className="rd-prompt-toolbar">
+                        <span>{promptDefaults ? t(builtIn ? "settings.promptBuiltIn" : "settings.promptCustom") : !promptError && t("settings.promptLoading")}</span>
+                        <button type="button" className="rd-model-action" disabled={!promptDefaults || value === promptDefaults[key]} onClick={() => setPromptEdits((current) => ({ ...current, [key]: promptDefaults?.[key] }))}>
+                          <RotateCcw size={13} />{t("settings.promptRestore")}
+                        </button>
+                      </div>
+                      <textarea className="input-field" aria-label={t(`field.${key}`)} aria-describedby={`${promptId}-${tab}-hint`} rows={9} disabled={!promptDefaults} value={value} placeholder={t("settings.defaultPrompt")} onChange={(event) => setPromptEdits((current) => ({ ...current, [key]: event.target.value }))} />
+                      <div className="rd-prompt-footer">
+                        <p className="rd-engine-hint" id={`${promptId}-${tab}-hint`}>{t(tab === "system" ? "settings.promptHint" : draft.qualityCheck ? "settings.qualityPromptHint" : "settings.qualityPromptDisabled")}</p>
+                        <span className={Array.from(value).length > DOCGEN_PROMPT_CHAR_CAP ? "rd-prompt-limit" : undefined}>{Array.from(value).length.toLocaleString()} / {DOCGEN_PROMPT_CHAR_CAP.toLocaleString()}</span>
+                      </div>
+                    </div>;
+                  })}
                 </div>
-                {promptError && <div className="rd-engine-catalog-error" role="alert">
-                  <TriangleAlert size={14} /><span>{promptError}</span>
-                  <button type="button" className="rd-model-action" onClick={() => setPromptAttempt((value) => value + 1)}>{t("settings.promptRetry")}</button>
-                </div>}
-                {(["system", "quality"] as const).map((tab) => {
-                  const key = tab === "system" ? "systemPrompt" : "qualityPrompt";
-                  const value = promptValue(key);
-                  const builtIn = !value.trim() || value.trim() === promptDefaults?.[key];
-                  return <div key={tab} id={`${promptId}-${tab}`} role="tabpanel" aria-labelledby={`${promptId}-${tab}-tab`} hidden={promptTab !== tab}>
-                    <div className="rd-prompt-toolbar">
-                      <span>{promptDefaults ? t(builtIn ? "settings.promptBuiltIn" : "settings.promptCustom") : !promptError && t("settings.promptLoading")}</span>
-                      <button type="button" className="rd-model-action" disabled={!promptDefaults || value === promptDefaults[key]} onClick={() => setPromptEdits((current) => ({ ...current, [key]: promptDefaults?.[key] }))}>
-                        <RotateCcw size={13} />{t("settings.promptRestore")}
-                      </button>
-                    </div>
-                    <textarea className="input-field" aria-label={t(`field.${key}`)} aria-describedby={`${promptId}-${tab}-hint`} rows={11} disabled={!promptDefaults} value={value} placeholder={t("settings.defaultPrompt")} onChange={(event) => setPromptEdits((current) => ({ ...current, [key]: event.target.value }))} />
-                    <div className="rd-prompt-footer">
-                      <p className="rd-engine-hint" id={`${promptId}-${tab}-hint`}>{t(tab === "system" ? "settings.promptHint" : draft.qualityCheck ? "settings.qualityPromptHint" : "settings.qualityPromptDisabled")}</p>
-                      <span className={Array.from(value).length > DOCGEN_PROMPT_CHAR_CAP ? "rd-prompt-limit" : undefined}>{Array.from(value).length.toLocaleString()} / {DOCGEN_PROMPT_CHAR_CAP.toLocaleString()}</span>
-                    </div>
-                  </div>;
-                })}
-              </div>
+              </section>
             </div>
           )}
           {section === "schedule" && (

@@ -23,22 +23,23 @@
     "sourceBranch": "Source branch", "docDir": "Documentation folder",
     "model": "Model", "engine": "Engine", "effort": "Reasoning effort", "projectName":"Workspace name","workspacePath":"Workspace folder", "targetRepo": "Documentation repository",
     "systemPrompt": "Document generation prompt", "qualityCheck": "Check document quality", "qualityPrompt": "Quality review prompt",
+    "docSkill": "Documentation skill", "gitTools": "Allow Git tools", "mcpEnabled": "Enable MCP",
     "scheduleEnabled": "Schedule incremental updates", "scheduleTime": "Daily local time", "cron": "Custom cron expression"
   },
   "engine": { "tianji": "AI Hub", "dsh": "DeepSeek Harness" },
   "metric": {
-    "state": "Project status", "latest": "Latest run", "next": "Next scheduled run", "baselineReady": "Full baseline established", "baselineNeeded": "Complete a full baseline to enable incremental updates.",
+    "state": "Project status", "latest": "Latest run", "next": "Next scheduled run", "baselineReady": "Full baseline established", "baselineNeeded": "Finish an overview or exhaustive baseline before incremental updates or date-range backfill.",
     "noRuns": "No runs yet", "off": "Off", "waiting": "Waiting", "scheduledWrite": "Scheduled updates write directly to your documentation folder.", "scheduleNeedsBaseline": "Incremental scheduling starts once a baseline is ready."
   },
   "status": {
     "ready": "Ready", "uninitialized": "Needs baseline", "running": "Running", "draft": "Legacy draft pending", "completed": "Completed", "failed": "Failed", "cancelled": "Cancelled", "discarded": "Closed"
   },
-  "kind": { "baseline": "Full baseline", "incremental": "Incremental update", "backfill": "Date-range backfill" },
-  "run": { "title": "Generate documentation", "hint": "Build a baseline, update from the last checkpoint, or review changes from a date range.", "blocked": "Close or retry the current run before starting another.", "baselineHint": "Analyze all source repositories to build the project documentation.", "incrementalHint": "Continue from the last checkpoint to document new code changes.", "backfillHint": "Choose a past date range to fill gaps in the current documentation." },
+  "kind": { "baseline": "Full baseline", "baselineAtlas": "Overview baseline", "baselineExhaustive": "Exhaustive baseline", "incremental": "Incremental update", "backfill": "Date-range backfill" },
+  "run": { "title": "Generate documentation", "hint": "Build a baseline, update from the last checkpoint, or review changes from a date range.", "blocked": "Close or retry the current run before starting another.", "baselineHint": "Let the engine build a project-level overview by business domain across microservices.", "baselineExhaustiveHint": "Let the engine raise coverage on its own plan — no host file batching.", "incrementalHint": "Continue from the last checkpoint; the engine explores changes and updates docs.", "backfillHint": "Choose a past date range; the engine fills documentation gaps." },
   "history": { "title": "Run history", "empty": "Past runs and their results will appear here." },
   "action": {
     "chooseFolder": "Choose workspace folder", "useCurrentRepo": "Use current Git repository", "addWorkspace": "Add workspace", "removeWorkspace": "Remove workspace", "settings": "Project settings",
-    "baseline": "Generate full baseline", "incremental": "Update now", "backfill": "Backfill by date", "startBackfill": "Start backfill",
+    "baseline": "Generate overview baseline", "baselineExhaustive": "Exhaustive baseline (per file)", "incremental": "Update now", "backfill": "Backfill by date", "startBackfill": "Start backfill",
     "cancel": "Cancel run", "retry": "Retry run", "discard": "Close run", "finish": "Write legacy draft", "review": "View legacy draft", "details": "View details", "back": "Back to workbench",
     "refresh": "Refresh", "close": "Close", "save": "Save settings", "addSource": "Add repository", "removeSource": "Remove {{path}}", "clearWebhook": "Remove URL", "keepWebhook": "Keep URL"
   },
@@ -51,11 +52,17 @@
     "binaryDiff": "This binary file has no text diff.", "added": "Added lines", "removed": "Removed lines", "layout": "Diff layout", "unified": "Unified", "split": "Side by side",
     "before": "Before", "after": "After", "diff": "Read-only document diff", "noFiles": "This run has no documentation changes.",
     "dateRange": "{{start}} to {{end}}", "commit": "Historical commit", "skipped_one": "{{count}} file skipped", "skipped_other": "{{count}} files skipped", "batch": "Batches {{done}} / {{total}}",
+    "batchFiles_one": "Batch files ({{count}})", "batchFiles_other": "Batch files ({{count}})",
+    "atlasSkipped": "{{count}} files left unread in overview (auto-skipped)",
+    "sourceCount_one": "{{count}} microservice", "sourceCount_other": "{{count}} microservices",
+    "sourceHeads_one": "Pinned revisions ({{count}} microservice)", "sourceHeads_other": "Pinned revisions ({{count}} microservices)",
     "notify": "Notifications · {{status}}", "evidence": "Source revisions and quality check"
   },
   "progress": {
     "files": "Analyzed {{done}} / {{total}} files",
-    "label": "Document generation batch progress", "batches": "Generated {{done}} / {{total}} batches · {{percent}}%", "counting": "Counting batches…", "noBatches": "No completed batches yet", "finished": "Completed", "stoppedAt": "Stopped at {{phase}}",
+    "eta": "About {{eta}} left", "etaMinutes": "{{count}} min", "etaHours": "{{count}} h", "etaHoursMinutes": "{{hours}} h {{minutes}} min",
+    "label": "Document generation batch progress", "engineLabel": "Engine documentation progress", "batches": "Generated {{done}} / {{total}} batches · {{percent}}%", "counting": "Counting batches…", "noBatches": "No completed batches yet", "finished": "Completed", "stoppedAt": "Stopped at {{phase}}",
+    "engineRunning": "Engine exploring", "engineDone": "Engine turn finished", "engineIdle": "Waiting for engine",
     "phase": { "queued": "Waiting to start", "prepare": "Workspace preparation", "workspace": "Workspace preparation", "collect": "Source collection", "generate": "Document generation", "agent": "Document generation", "quality": "Quality review", "draft": "Draft preparation", "review": "Legacy draft pending", "publish": "Writing documents", "write": "Writing documents", "notify": "Sending notifications", "complete": "Completed" }
   },
   "phase": {
@@ -70,6 +77,8 @@
   "settings": {
     "sections": "Project settings categories",
     "section": { "repositories": "Repositories", "engine": "Engine & prompts", "schedule": "Schedule", "delivery": "Notifications" },
+    "group": { "connection": "Engine connection", "capabilities": "Engine capabilities", "prompts": "Prompts & quality" },
+    "capabilitiesHint": "Let the engine explore: the skill defines how docs are written; Git / MCP choose which tools it can use.",
     "sources": "Source repositories", "sourcesHint": "Leave a source branch blank to detect it automatically.", "docDirHint": "A path relative to the documentation repository. Generated files are written directly here.",
     "duplicateSource": "This repository is already a source.", "required": "Enter a workspace name and documentation folder, and keep at least one source repository.",
     "autoModelNamed": "Auto · {{name}}", "modelUnavailable": "Unavailable model · {{id}}", "noModels": "Add an AI model in Model Gallery to use AI Hub.",
@@ -77,7 +86,10 @@
     "dshCatalogLoading": "Loading models…", "dshCatalogFailed": "Could not load the DeepSeek Harness model list", "dshCatalogEmpty": "DeepSeek Harness returned no models to select.", "manualModel": "Enter model manually",
     "dshEffortHint": "Enter a supported reasoning effort, or leave it blank to use the DeepSeek Harness default.", "engineDefault": "Auto · engine default",
     "promptTabs": "Prompt settings", "qualityPromptHint": "Used to check generated documents after saving. Supports {doc_dir}, {files}, {summary}, and {coverage}. Evidence lists and the review result format are added at runtime.", "qualityPromptDisabled": "You can edit and save now. Enable document quality checks to apply this prompt.",
-    "promptHint": "Used to generate engineering documents after saving. Supports variables such as {doc_dir}, {branch}, and {files}. Source evidence and the result format are added at runtime. Clear to use the built-in version.", "defaultPrompt": "Clear to use the built-in prompt", "qualityHint": "Check generated documents. Files are kept if the quality check fails.",
+    "promptHint": "Optional notes. The main flow uses the documentation skill and engine exploration. Supports {doc_dir}, {branch}, {files}, and similar variables. Clear to use the built-in version.", "defaultPrompt": "Clear to use the built-in prompt", "qualityHint": "Check generated documents. Files are kept if the quality check fails.",
+    "docSkillHint": "Project .ai-workbench/skills or built-in reverse-doc.",
+    "gitToolsHint": "Read-only git for diffs and history (Tianji git_read · DSH git MCP).",
+    "mcpHint": "Attach MCP servers enabled in settings.",
     "promptBuiltIn": "Built-in version", "promptCustom": "Custom version", "promptRestore": "Restore built-in", "promptLoading": "Loading built-in prompts…",
     "promptLoadFailed": "Could not load built-in prompts.", "promptRetry": "Retry", "promptTooLong": "Each prompt supports up to {{count}} characters. Shorten it before saving.",
     "scheduleHint": "Runs while AI Workbench is open and updates local documents.", "cronHint": "Optional five-field cron schedule. Overrides the daily time.", "scheduleRequired": "Choose a daily time or enter a cron expression.",

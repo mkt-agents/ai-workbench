@@ -107,6 +107,10 @@ pub(crate) fn plan(
             commits: evidence.commits.clone(),
             base: base.clone(),
             date: date.into(),
+            domain_key: None,
+            domain_label: None,
+            members: Vec::new(),
+            host_skips: Vec::new(),
         })
         .collect())
 }

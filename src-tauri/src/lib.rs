@@ -76,6 +76,7 @@ mod reverse_doc_notice;
 mod reverse_doc_git;
 mod reverse_doc_files;
 mod reverse_doc_model;
+mod reverse_doc_domain;
 mod wecom_dsh;
 mod wecom_dsh_profile;
 mod dsh_workspace_sync;

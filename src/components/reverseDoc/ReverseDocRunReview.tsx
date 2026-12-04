@@ -9,6 +9,48 @@ import { useDiffView, type DiffMode } from "../git/useDiffView";
 type DiffState = { text: string; error: string } | null;
 const ignoreApply = () => { /* The document review is read-only. */ };
 
+/** Prefer root-cause text over the long batch file list (supports old and new detail shapes). */
+function splitBatchFailureDetail(detail: string): { headline: string; reason: string; meta: string; files: string } | null {
+  const text = detail.replace(/\r\n/g, "\n").trim();
+  if (!text.includes("批生成失败") || !text.includes("本批文件：")) return null;
+  const filesAt = text.indexOf("本批文件：");
+  const afterFilesLabel = text.slice(filesAt + "本批文件：".length);
+  // New: reason sits before meta/files. Old: reason sits after the file list behind a blank line.
+  const legacySplit = afterFilesLabel.split(/\n\n+/);
+  const files = (legacySplit[0] || "").trim();
+  const legacyReason = legacySplit.slice(1).join("\n\n").trim();
+  const beforeFiles = text.slice(0, filesAt).trimEnd();
+  const metaMatch = beforeFiles.match(/\n来源仓库：[\s\S]*$/);
+  const meta = metaMatch ? metaMatch[0].trim() : "";
+  const headBlock = metaMatch && metaMatch.index != null
+    ? beforeFiles.slice(0, metaMatch.index).trim()
+    : beforeFiles;
+  const headLines = headBlock.split("\n");
+  const headline = headLines[0] || headBlock;
+  const inlineReason = headLines.slice(1).join("\n").trim();
+  return {
+    headline,
+    reason: inlineReason || legacyReason,
+    meta,
+    files,
+  };
+}
+
+function formatEta(ms: number, t: (key: string, opts?: Record<string, unknown>) => string): string {
+  const totalMinutes = Math.max(1, Math.round(ms / 60_000));
+  if (totalMinutes < 60) return t("progress.etaMinutes", { count: totalMinutes });
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (minutes === 0) return t("progress.etaHours", { count: hours });
+  return t("progress.etaHoursMinutes", { hours, minutes });
+}
+
+function sourceLeaf(path: string): string {
+  const normalized = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  const leaf = normalized.slice(normalized.lastIndexOf("/") + 1);
+  return leaf || path;
+}
+
 function ReadOnlyDiff({ text }: { text: string }) {
   const { t } = useTranslation("reverseDoc");
   const [mode, setMode] = useState<DiffMode>("unified");
@@ -81,6 +123,7 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
   const [resolvedDirectory, setResolvedDirectory] = useState<string | null>(null);
   const [directoryError, setDirectoryError] = useState("");
   const [openingDirectory, setOpeningDirectory] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const canRetry = run.status === "failed" || run.status === "cancelled";
   const direct = run.directWrite === true;
   const isDraft = run.status === "draft" && !direct;
@@ -88,28 +131,55 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
   const running = run.status === "running";
   const canReadDiff = !compact && (isDraft || canRetry || run.status === "completed" || (direct && run.status === "discarded"));
   const file = canReadDiff && (run.files.includes(selectedFile) ? selectedFile : run.files[0]);
+  const engineDriven = run.engineDriven === true
+    || /引擎正在探索|引擎回合|Engine exploring/i.test(run.detail || "");
   const totalBatches = Math.max(0, Math.trunc(run.totalBatches || 0));
   const completedBatches = Math.max(0, Math.min(totalBatches, Math.trunc(run.completedBatches || 0)));
   const totalFiles = Math.max(0, Math.trunc(run.totalFiles || 0));
   const completedFiles = Math.max(0, Math.min(totalFiles, Math.trunc(run.completedFiles || 0)));
-  const progressPercent = totalFiles > 0 ? completedFiles / totalFiles * 100 : totalBatches > 0 ? completedBatches / totalBatches * 100
-    : isDraft || run.status === "completed" ? 100 : 0;
+  const progressPercent = engineDriven
+    ? (completedBatches > 0 || isDraft || run.status === "completed" ? 100 : running ? 0 : 0)
+    : totalFiles > 0 ? completedFiles / totalFiles * 100 : totalBatches > 0 ? completedBatches / totalBatches * 100
+      : isDraft || run.status === "completed" ? 100 : 0;
   const displayedPercent = progressPercent > 0 && progressPercent < 10 ? progressPercent.toFixed(1) : Math.floor(progressPercent);
-  const indeterminate = running && totalBatches === 0;
+  const indeterminate = running && (engineDriven ? completedBatches === 0 : totalBatches === 0);
   const phaseLabel = t(`progress.phase.${run.phase}`, { defaultValue: t("progress.phase.queued") });
   const progressLabel = canRetry ? t("progress.stoppedAt", { phase: phaseLabel }) : phaseLabel;
-  const batchLabel = totalBatches > 0
-    ? t("progress.batches", { done: completedBatches, total: totalBatches, percent: displayedPercent })
-    : t(indeterminate ? "progress.counting" : isDraft || run.status === "completed" ? "progress.finished" : "progress.noBatches");
+  const batchLabel = engineDriven
+    ? t(
+      running && completedBatches === 0
+        ? "progress.engineRunning"
+        : completedBatches > 0 || isDraft || run.status === "completed"
+          ? "progress.engineDone"
+          : "progress.engineIdle",
+    )
+    : totalBatches > 0
+      ? t("progress.batches", { done: completedBatches, total: totalBatches, percent: displayedPercent })
+      : t(indeterminate ? "progress.counting" : isDraft || run.status === "completed" ? "progress.finished" : "progress.noBatches");
+  const startedMs = Date.parse(run.startedAt);
+  const etaLabel = !engineDriven
+    && running
+    && Number.isFinite(startedMs)
+    && completedBatches > 0
+    && totalBatches > completedBatches
+    ? formatEta(((nowMs - startedMs) / completedBatches) * (totalBatches - completedBatches), t)
+    : null;
+  const failureParts = (canRetry || run.status === "failed") ? splitBatchFailureDetail(run.detail || "") : null;
   const showDelivery = run.status === "completed" && !!run.notifyStatus && run.notifyStatus !== "not-run";
   const deliveryPending = run.status === "completed" && run.notifyStatus === "pending";
   const runActionsDisabled = busy || actionsBlocked || deliveryPending;
   const label = compact ? t("review.resultTitle") : isDraft ? t("review.draftTitle") : running ? t("review.runningTitle") : t("review.runTitle");
   const sourceHeads = Object.entries(run.sourceHeads ?? {});
   const qualityFailed = run.status === "failed" && run.phase === "quality";
+  const showSkipped = run.skippedFiles > 0 && !engineDriven;
   const savedDraft = !direct && (isDraft || canRetry) && run.files.length > 0;
   const directory = run.outputDirectory || resolvedDirectory;
   const showDirectory = savedDraft || (direct && (!running || run.files.length > 0));
+  useEffect(() => {
+    if (!running || completedBatches <= 0 || totalBatches <= completedBatches) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [running, completedBatches, totalBatches]);
   useEffect(() => {
     let current = true;
     setResolvedDirectory(null);
@@ -153,27 +223,58 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
         </div>
       </div>
       <div className="rd-review-meta">
-        <b>{t(`kind.${run.kind}`)}</b>
+        <b>{t(
+          run.kind === "baseline" && run.baselineMode === "exhaustive"
+            ? "kind.baselineExhaustive"
+            : run.kind === "baseline" && (run.baselineMode === "atlas" || !run.baselineMode)
+              ? "kind.baselineAtlas"
+              : `kind.${run.kind}`,
+        )}</b>
         <time dateTime={run.startedAt}>{formatReverseDocDate(run.startedAt, language)}</time>
         {!!run.startDate && !!run.endDate && <span>{t("review.dateRange", { start: run.startDate, end: run.endDate })}</span>}
         {!direct && !!run.commitSha && <span>{t("review.commit")} <code title={run.commitSha}>{run.commitSha.slice(0, 8)}</code></span>}
-        {run.skippedFiles > 0 && <span>{t("review.skipped", { count: run.skippedFiles })}</span>}
+        {showSkipped && (
+          <span>{t(
+            run.baselineMode === "atlas" || (run.kind === "baseline" && !run.baselineMode)
+              ? "review.atlasSkipped"
+              : "review.skipped",
+            { count: run.skippedFiles },
+          )}</span>
+        )}
+        {engineDriven && sourceHeads.length > 0 && (
+          <span>{t("review.sourceCount", { count: sourceHeads.length })}</span>
+        )}
       </div>
       {!compact && run.status !== "discarded" && (
-        <div className="rd-run-progress" data-status={run.status}>
+        <div className="rd-run-progress" data-status={run.status} data-engine={engineDriven || undefined}>
           <div className="rd-run-progress-heading" role="status">
             <span className="rd-run-progress-phase">{running && <Loader2 size={13} className="spin" />}{progressLabel}</span>
             <span className="rd-run-progress-count">{batchLabel}</span>
           </div>
-          {totalFiles > 0 && <p className="rd-run-progress-files">{t("progress.files", { done: completedFiles, total: totalFiles })}</p>}
-          <div className="rd-run-progress-track" role="progressbar" aria-label={t("progress.label")}
+          {!engineDriven && totalFiles > 0 && <p className="rd-run-progress-files">{t("progress.files", { done: completedFiles, total: totalFiles })}</p>}
+          {etaLabel && <p className="rd-run-progress-eta" role="status">{t("progress.eta", { eta: etaLabel })}</p>}
+          <div className="rd-run-progress-track" role="progressbar" aria-label={t(engineDriven ? "progress.engineLabel" : "progress.label")}
             aria-valuemin={0} aria-valuemax={100} aria-valuenow={indeterminate ? undefined : progressPercent}
-            aria-valuetext={`${progressLabel} · ${batchLabel}`} data-indeterminate={indeterminate}>
+            aria-valuetext={`${progressLabel} · ${batchLabel}${etaLabel ? ` · ${etaLabel}` : ""}`} data-indeterminate={indeterminate}>
             <span className="rd-run-progress-fill" style={{ width: indeterminate ? "35%" : `${progressPercent}%` }} />
           </div>
         </div>
       )}
-      {run.detail && <p className="rd-run-detail" data-status={run.status}>{run.detail}</p>}
+      {failureParts ? (
+        <div className="rd-run-detail-block" data-status={run.status}>
+          <p className="rd-run-detail" data-status={run.status}>{failureParts.headline}</p>
+          {failureParts.reason && <p className="rd-run-detail" data-status={run.status}>{failureParts.reason}</p>}
+          {failureParts.meta && <p className="rd-run-detail-meta">{failureParts.meta}</p>}
+          {failureParts.files && (
+            <details className="rd-batch-files">
+              <summary>{t("review.batchFiles", { count: failureParts.files.split("、").filter(Boolean).length })}</summary>
+              <p className="rd-run-detail-meta">{failureParts.files}</p>
+            </details>
+          )}
+        </div>
+      ) : run.detail ? (
+        <p className="rd-run-detail" data-status={run.status}>{run.detail}</p>
+      ) : null}
       {showDirectory && <div className="rd-output-location">
         <div className="rd-output-location-copy">
           <b><FolderOpen size={14} />{t(savedDraft ? "review.savedDraft" : run.files.length ? "review.savedDocuments" : "review.outputFolder")}</b>
@@ -189,11 +290,20 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
       {canRetry && <p className="rd-muted">{t("review.retryHint")}</p>}
       {!compact && (run.quality || sourceHeads.length > 0) && (
         <details key={qualityFailed ? "quality-failed" : "evidence"} className="rd-evidence" open={qualityFailed || undefined}>
-          <summary>{t("review.evidence")}</summary>
+          <summary>
+            {run.quality
+              ? t("review.evidence")
+              : t("review.sourceHeads", { count: sourceHeads.length })}
+          </summary>
           {run.quality && <p className="rd-run-detail">{run.quality}</p>}
           {sourceHeads.length > 0 && (
-            <ul>
-              {sourceHeads.map(([source, sha]) => <li key={source}><code>{source}</code> <code title={sha}>{sha.slice(0, 8)}</code></li>)}
+            <ul className="rd-source-heads">
+              {sourceHeads.map(([source, sha]) => (
+                <li key={source} title={source}>
+                  <code className="rd-source-leaf">{sourceLeaf(source)}</code>
+                  <code className="rd-source-sha" title={sha}>{sha.slice(0, 8)}</code>
+                </li>
+              ))}
             </ul>
           )}
         </details>

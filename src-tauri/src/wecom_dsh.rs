@@ -1784,8 +1784,53 @@ pub fn parse_config_options(options: &Value) -> DshModelCatalog {
 }
 
 /// 把 DSH 的原始报错翻成可操作的话（缺 key / 未登录 / maxTokens / 会话恢复是最常见的几类）。
+/// Transient provider / network failures worth retrying with backoff.
+/// Permanent -32603 cases (missing key, maxTokens, session) stay false.
+pub fn is_transient_turn_error(raw: &str) -> bool {
+    let lower = raw.to_lowercase();
+    if lower.contains("no api key")
+        || lower.contains("missing_credential")
+        || lower.contains("account_sign_in_required")
+        || lower.contains("max_completion_tokens")
+        || (lower.contains("max_tokens") && lower.contains("too large"))
+        || lower.contains("session/resume")
+        || lower.contains("resume 失败")
+        || lower.contains("resume失败")
+    {
+        return false;
+    }
+    lower.contains("concurrency limit")
+        || (lower.contains("并发") && (lower.contains("限流") || lower.contains("上限") || lower.contains("请稍后")))
+        || lower.contains("模型服务并发受限")
+        || lower.contains("模型服务限流")
+        || (lower.contains("429")
+            && (lower.contains("rate") || lower.contains("too many") || lower.contains("限流")))
+        || lower.contains("connection error")
+        || lower.contains("connection reset")
+        || lower.contains("econnreset")
+        || lower.contains("econnrefused")
+        || lower.contains("etimedout")
+        || lower.contains("socket hang up")
+        || lower.contains("network error")
+        || lower.contains("模型服务连接中断")
+        || lower.contains("503")
+        || lower.contains("502")
+}
+
 pub fn friendly_turn_error(raw: &str) -> String {
     let lower = raw.to_lowercase();
+    // Already rewritten by a previous pass — keep stable for retries / UI.
+    if raw.starts_with("DSH 里这个模型没有可用的密钥")
+        || raw.starts_with("当前模型的输出上限")
+        || raw.starts_with("模型服务并发受限")
+        || raw.starts_with("模型服务连接中断")
+        || raw.starts_with("模型服务限流")
+        || raw.starts_with("上一轮还在处理")
+        || raw.starts_with("DSH 会话鉴权失败")
+        || raw.starts_with("DSH 会话已失效")
+    {
+        return raw.to_string();
+    }
     if lower.contains("no api key")
         || lower.contains("missing_credential")
         || lower.contains("account_sign_in_required")
@@ -1800,6 +1845,13 @@ pub fn friendly_turn_error(raw: &str) -> String {
     {
         return format!(
             "当前模型的输出上限（maxTokens）设得过大，接口已拒绝。请到 DSH → 模型页把该模型的最长输出调到 ≤131072（建议 8192–32768），再到本页点「重新同步」并重连通道；新版本镜像也会自动钳制过大值。（原始错误：{raw}）"
+        );
+    }
+    if lower.contains("concurrency limit")
+        || (lower.contains("concurrency") && lower.contains("limit"))
+    {
+        return format!(
+            "模型服务并发受限：当前账号同时进行的请求过多，请稍后重试，或换一个 provider / 降低其它窗口的并发。（原始错误：{raw}）"
         );
     }
     // 上游（模型服务商 / 中转站）连不上：DSH 只会回一句 Connection error
@@ -3613,8 +3665,24 @@ mod tests {
         let text = friendly_turn_error(raw);
         assert!(text.contains("Harness → 模型页"), "{text}");
         assert!(text.contains("-32603"), "原始错误要保留：{text}");
+        assert!(!is_transient_turn_error(raw), "缺密钥不应自动重试");
         // 其它错误原样返回
         assert_eq!(friendly_turn_error("boom"), "boom");
+    }
+
+    #[test]
+    fn concurrency_limit_error_is_transient_and_actionable() {
+        let raw = "Internal error: turn failed: Concurrency limit exceeded for user, please retry later（code -32603）";
+        let text = friendly_turn_error(raw);
+        assert!(text.contains("并发受限"), "{text}");
+        assert!(text.contains("请稍后重试"), "{text}");
+        assert!(text.contains("-32603"), "原始错误要保留：{text}");
+        assert!(is_transient_turn_error(raw));
+        assert!(is_transient_turn_error(&text));
+        assert_eq!(friendly_turn_error(&text), text, "友好文案应幂等");
+        assert!(!is_transient_turn_error(
+            "Internal error: turn failed: llm-deepseek: no API key for provider route \"x\" (code -32603)"
+        ));
     }
 
     #[test]

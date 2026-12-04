@@ -2996,6 +2996,10 @@ pub fn build_quality_prompt(
 /// 技能目录复用 harness 体系：项目 `<workspace>/.ai-workbench/skills/*.md` +
 /// 全局 `%APPDATA%\...\harness\skills\`（项目优先）。未命中 / 正文为空时返回 None，
 /// 只记一行日志，绝不阻断更新。
+pub(crate) fn doc_skill_section_for(workspace: &str, skill_name: &str) -> Option<String> {
+    doc_skill_section(workspace, skill_name)
+}
+
 fn doc_skill_section(workspace: &str, skill_name: &str) -> Option<String> {
     let name = skill_name.trim();
     if name.is_empty() {

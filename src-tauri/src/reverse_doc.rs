@@ -6,6 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
+use std::time::Duration;
 
 use chrono::{DateTime, Local, NaiveDateTime, Timelike};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -17,8 +18,9 @@ use crate::ai_commands::AIModelConfig;
 use crate::git_commands::{git_stdout, resolve_git_workspace};
 use crate::reverse_doc_files::{self as documents, Snapshot};
 use crate::reverse_doc_git::{self as git, Source, SourceSnapshot};
-use crate::reverse_doc_model::{self as model, Batch, ModelSession, ModelSettings};
+use crate::reverse_doc_model::{self as model, Batch, ModelSession, ModelSettings, SceneBrief, SceneSource};
 use crate::wecom_docgen::{self, DocgenConfig, WebhookKind};
+use crate::wecom_dsh::{friendly_turn_error, is_transient_turn_error};
 use crate::wecom_orchestrator::WecomAgentConfig;
 
 const TARGET_BRANCH: &str = "docs/reverse-engineering";
@@ -26,7 +28,21 @@ const EVENT: &str = "reverse-doc-updated";
 const HISTORY_LIMIT: usize = 30;
 const BATCH_FILES: usize = 48;
 const BATCH_BYTES: usize = 160_000;
-const BATCH_PLAN_VERSION: u32 = 2;
+/// 3 = engine-driven scene runs (no host evidence packing).
+const BATCH_PLAN_VERSION: u32 = 3;
+const CHANGE_HINT_CAP: usize = 120;
+
+fn default_doc_skill() -> String {
+    "reverse-doc".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+/// After the first failure, wait these seconds before retry 1/2/3.
+const TRANSIENT_BACKOFF_SECS: [u64; 3] = [30, 60, 120];
+/// Brief pause after a recovered transient failure before the next batch.
+const TRANSIENT_COOLDOWN_SECS: u64 = 15;
 
 #[derive(Default)]
 pub(crate) struct Runtime {
@@ -107,6 +123,15 @@ pub(crate) struct ProjectConfig {
     system_prompt: String,
     quality_prompt: String,
     quality_check: bool,
+    /// Harness skill name injected into engine runs (default reverse-doc).
+    #[serde(default = "default_doc_skill")]
+    doc_skill: String,
+    /// Attach enabled MCP servers from the app store.
+    #[serde(default = "default_true")]
+    mcp_enabled: bool,
+    /// Allow git tools / DSH git MCP during documentation runs.
+    #[serde(default = "default_true")]
+    git_tools: bool,
     schedule_enabled: bool,
     schedule_time: String,
     cron: String,
@@ -121,6 +146,25 @@ enum Kind {
     Baseline,
     Incremental,
     Backfill,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+enum BaselineMode {
+    /// Business-domain overview across microservices (default).
+    #[default]
+    Atlas,
+    /// Legacy per-file exhaustive baseline.
+    Exhaustive,
+}
+
+impl BaselineMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Atlas => "atlas",
+            Self::Exhaustive => "exhaustive",
+        }
+    }
 }
 
 impl Kind {
@@ -145,6 +189,8 @@ impl Kind {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Request {
     kind: Kind,
+    #[serde(default)]
+    baseline_mode: BaselineMode,
     start_date: Option<String>,
     end_date: Option<String>,
 }
@@ -216,6 +262,12 @@ struct RunView {
     completed_files: usize,
     #[serde(default)]
     total_files: usize,
+    /// atlas | exhaustive | empty for non-baseline runs
+    #[serde(default)]
+    baseline_mode: String,
+    /// True for scene/engine-driven runs (no host evidence packing).
+    #[serde(default)]
+    engine_driven: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -245,6 +297,11 @@ struct Run {
     batch_plan_version: u32,
     #[serde(default)]
     notification_body: String,
+    /// Engine-driven scene brief (new runs). Legacy packed runs leave this empty.
+    #[serde(default)]
+    scene_brief: Option<model::SceneBrief>,
+    #[serde(default)]
+    engine_driven: bool,
 }
 
 impl Run {
@@ -328,7 +385,17 @@ impl Project {
             baseline_ready: self.baseline_ready,
             cursors: self.cursors,
             next_run_at,
-            runs: self.runs.into_iter().map(|r| r.view).collect(),
+            runs: self
+                .runs
+                .into_iter()
+                .map(|run| {
+                    let mut view = run.view;
+                    if run.engine_driven {
+                        view.engine_driven = true;
+                    }
+                    view
+                })
+                .collect(),
         }
     }
 
@@ -559,6 +626,9 @@ fn new_config(path: &str) -> Result<ProjectConfig, String> {
         system_prompt: String::new(),
         quality_prompt: String::new(),
         quality_check: true,
+        doc_skill: default_doc_skill(),
+        mcp_enabled: true,
+        git_tools: true,
         schedule_enabled: false,
         schedule_time: "23:00".into(),
         cron: String::new(),
@@ -643,6 +713,14 @@ fn normalize_config(mut config: ProjectConfig) -> Result<ProjectConfig, String> 
     if !matches!(config.engine.as_str(), "tianji" | "dsh") {
         return Err("请选择天玑或 DeepSeek Harness".into());
     }
+    config.doc_skill = {
+        let name = config.doc_skill.trim();
+        if name.is_empty() {
+            default_doc_skill()
+        } else {
+            name.to_owned()
+        }
+    };
     config.system_prompt =
         model::normalize_prompt_override(&config.system_prompt, model::DEFAULT_SYSTEM_PROMPT);
     config.quality_prompt =
@@ -1161,6 +1239,12 @@ fn new_run(config: ProjectConfig, request: Request) -> Run {
             direct_write: true,
             completed_files: 0,
             total_files: 0,
+            baseline_mode: if request.kind == Kind::Baseline {
+                request.baseline_mode.name().into()
+            } else {
+                String::new()
+            },
+            engine_driven: true,
             output_directory: Some(
                 Path::new(&config.repo_path)
                     .join(&config.doc_dir)
@@ -1183,6 +1267,8 @@ fn new_run(config: ProjectConfig, request: Request) -> Run {
         legacy_destinations: BTreeMap::new(),
         batch_plan_version: BATCH_PLAN_VERSION,
         notification_body: String::new(),
+        scene_brief: None,
+        engine_driven: true,
     }
 }
 
@@ -1261,8 +1347,9 @@ fn start(
         if project.runs.iter().any(Run::unfinished) {
             return Err("请先处理当前草稿或失败任务".into());
         }
-        if request.kind == Kind::Incremental && !project.baseline_ready {
-            return Err("请先确认全量建档".into());
+        if matches!(request.kind, Kind::Incremental | Kind::Backfill) && !project.baseline_ready
+        {
+            return Err("请先完成概览或完整基线".into());
         }
         if let Some(slot) = slot {
             if !project.config.schedule_enabled
@@ -1800,6 +1887,149 @@ fn cancelled(guard: &JobGuard) -> Result<(), String> {
     Ok(())
 }
 
+async fn wait_while_running(guard: &JobGuard, seconds: u64) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    while tokio::time::Instant::now() < deadline {
+        cancelled(guard)?;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        tokio::time::sleep(remaining.min(Duration::from_millis(200))).await;
+    }
+    Ok(())
+}
+
+fn batch_progress_detail(index: usize, total: usize, batch: &Batch, verb: &str) -> String {
+    if let Some(label) = batch.domain_label.as_deref() {
+        let services = if batch.members.is_empty() {
+            1
+        } else {
+            batch.members.len()
+        };
+        format!(
+            "{verb}第 {} / {} 批 · 业务域「{}」（{} 个微服务，{} 个种子文件）",
+            index + 1,
+            total,
+            label,
+            services,
+            batch.seed_file_count(),
+        )
+    } else {
+        format!(
+            "{verb}第 {} / {} 批（{} 个文件）\n来源仓库：{}",
+            index + 1,
+            total,
+            batch.files.len(),
+            project_name(&batch.source.path),
+        )
+    }
+}
+
+fn batch_failure_detail(index: usize, total: usize, batch: &Batch, error: &str) -> String {
+    let reason = friendly_turn_error(error);
+    let mut meta = if let Some(label) = batch.domain_label.as_deref() {
+        format!("业务域：{label}\n")
+    } else {
+        String::new()
+    };
+    if batch.members.is_empty() {
+        meta.push_str(&format!(
+            "来源仓库：{}\n来源分支：{}\n源码版本：{}",
+            batch.source.path, batch.source.branch, batch.source.sha
+        ));
+    } else {
+        meta.push_str("微服务：\n");
+        for member in &batch.members {
+            meta.push_str(&format!(
+                "- {} @ {} ({})\n",
+                member.source.path, member.source.branch, member.source.sha
+            ));
+        }
+        meta.pop();
+    }
+    format!(
+        "第 {} / {} 批生成失败\n{}\n\n{}\n本批文件：{}",
+        index + 1,
+        total,
+        reason,
+        meta,
+        batch.files.join("、"),
+    )
+}
+
+fn generate_kind(run: &Run, batch: &Batch) -> String {
+    if run.request.kind == Kind::Baseline && run.request.baseline_mode == BaselineMode::Atlas {
+        return "baseline-atlas".into();
+    }
+    if run.request.kind == Kind::Incremental && batch.base.is_none() {
+        return "baseline".into();
+    }
+    run.request.kind.name().into()
+}
+
+async fn generate_batch_with_retry(
+    app: &AppHandle,
+    guard: &JobGuard,
+    id: &str,
+    run_id: &str,
+    settings: &ModelSettings,
+    session: &ModelSession,
+    path: &Path,
+    doc_dir: &str,
+    kind: &str,
+    batch: &Batch,
+    index: usize,
+    total: usize,
+) -> Result<(String, bool), String> {
+    let mut attempt = 0_usize;
+    let mut recovered = false;
+    loop {
+        cancelled(guard)?;
+        let result = model::generate(
+            app,
+            settings,
+            session,
+            path,
+            doc_dir,
+            kind,
+            batch,
+            guard.flag.clone(),
+        )
+        .await;
+        let result = resolve_phase_result(result, guard);
+        match result {
+            Ok(summary) => return Ok((summary, recovered)),
+            Err(error) if is_transient_turn_error(&error) && attempt < TRANSIENT_BACKOFF_SECS.len() => {
+                let wait = TRANSIENT_BACKOFF_SECS[attempt];
+                attempt += 1;
+                recovered = true;
+                update_phase(
+                    app,
+                    id,
+                    run_id,
+                    "generate",
+                    &format!(
+                        "第 {} / {} 批遇到限流或连接抖动，{} 秒后自动重试（第 {} / {} 次）\n{}",
+                        index + 1,
+                        total,
+                        wait,
+                        attempt,
+                        TRANSIENT_BACKOFF_SECS.len(),
+                        friendly_turn_error(&error),
+                    ),
+                )?;
+                wait_while_running(guard, wait).await?;
+                update_phase(
+                    app,
+                    id,
+                    run_id,
+                    "generate",
+                    &batch_progress_detail(index, total, batch, "正在重试"),
+                )?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn build_batches(
     snapshot: &SourceSnapshot,
     evidence: git::Evidence,
@@ -1814,6 +2044,13 @@ fn replan_remaining(run: &Run) -> Result<Vec<Batch>, String> {
         || run.summaries.len() != run.view.completed_batches
     {
         return Err("已保存的批次进度无效".into());
+    }
+    // Atlas domain batches already carry multi-repo seeds; do not re-bin-pack them.
+    if run.batches[run.view.completed_batches..]
+        .iter()
+        .any(Batch::is_atlas_domain)
+    {
+        return Ok(run.batches.clone());
     }
     let mut planned = run.batches[..run.view.completed_batches].to_vec();
     for group in run.batches[run.view.completed_batches..].chunk_by(|a, b| {
@@ -1852,8 +2089,25 @@ struct Preparation {
     base: String,
     expected: Option<String>,
     snapshots: Vec<SourceSnapshot>,
-    batches: Vec<Batch>,
+    brief: SceneBrief,
     skipped: usize,
+}
+
+fn engine_workspace(cfg: &ProjectConfig) -> String {
+    if cfg.workspace_path.trim().is_empty() {
+        cfg.repo_path.clone()
+    } else {
+        cfg.workspace_path.clone()
+    }
+}
+
+fn scene_kind(request: &Request) -> String {
+    match (request.kind, request.baseline_mode) {
+        (Kind::Baseline, BaselineMode::Atlas) => "baseline-atlas".into(),
+        (Kind::Baseline, BaselineMode::Exhaustive) => "baseline".into(),
+        (Kind::Incremental, _) => "incremental".into(),
+        (Kind::Backfill, _) => "backfill".into(),
+    }
 }
 
 fn prepare(project: &Project, run: &Run, flag: &AtomicBool) -> Result<Preparation, String> {
@@ -1863,13 +2117,23 @@ fn prepare(project: &Project, run: &Run, flag: &AtomicBool) -> Result<Preparatio
     let dates = (request.kind == Kind::Backfill)
         .then(|| request.dates())
         .transpose()?;
+    let change_mode = matches!(request.kind, Kind::Incremental | Kind::Backfill);
     let mut result = Preparation {
         base: String::new(),
         expected: None,
         snapshots: Vec::new(),
-        batches: Vec::new(),
+        brief: SceneBrief {
+            kind: scene_kind(request),
+            date: date.clone(),
+            doc_dir: cfg.doc_dir.clone(),
+            workspace: engine_workspace(cfg),
+            sources: Vec::new(),
+            change_hints: Vec::new(),
+            has_work: request.kind == Kind::Baseline,
+        },
         skipped: 0,
     };
+    let mut hint_budget = CHANGE_HINT_CAP;
     for source in &cfg.sources {
         if flag.load(Ordering::Acquire) {
             return Err("已停止采集".into());
@@ -1907,13 +2171,39 @@ fn prepare(project: &Project, run: &Run, flag: &AtomicBool) -> Result<Preparatio
             }
         };
         result.skipped += evidence.skipped;
-        result
-            .batches
-            .extend(build_batches(&snapshot, evidence, base, &date)?);
+        if change_mode && !evidence.files.is_empty() {
+            result.brief.has_work = true;
+        }
+        let leaf = crate::reverse_doc_domain::source_leaf(&snapshot.path).to_owned();
+        let mut change_files = evidence.files;
+        if change_mode {
+            let take = hint_budget.min(change_files.len());
+            for path in change_files.iter().take(take) {
+                result.brief.change_hints.push(format!("{leaf}/{path}"));
+            }
+            hint_budget = hint_budget.saturating_sub(take);
+            if change_files.len() > take {
+                change_files.truncate(take);
+            }
+        } else {
+            // Baseline: keep a short directory hint only; engine explores freely.
+            change_files.clear();
+        }
+        result.brief.sources.push(SceneSource {
+            path: snapshot.path.clone(),
+            branch: snapshot.branch.clone(),
+            sha: snapshot.sha.clone(),
+            base,
+            change_files,
+            commits: evidence.commits,
+        });
         result.snapshots.push(snapshot);
     }
     if result.base.is_empty() {
         result.base = git_stdout(&cfg.repo_path, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    }
+    if request.kind == Kind::Baseline {
+        result.brief.has_work = !result.snapshots.is_empty();
     }
     Ok(result)
 }
@@ -1960,7 +2250,51 @@ fn model_config(row: crate::db_commands::SqlRow) -> AIModelConfig {
     }
 }
 
+fn mcp_specs_from_rows(rows: Vec<crate::db_commands::SqlRow>) -> Vec<crate::mcp::McpServerSpec> {
+    rows.into_iter()
+        .filter_map(|row| {
+            let cols = row.columns;
+            let enabled = cols
+                .get("enabled")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                != 0;
+            if !enabled {
+                return None;
+            }
+            let name = cols
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let command = cols
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if name.is_empty() || command.is_empty() {
+                return None;
+            }
+            let args = cols
+                .get("args")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            Some(crate::mcp::McpServerSpec { name, command, args })
+        })
+        .collect()
+}
+
 async fn model_settings(app: &AppHandle, config: &ProjectConfig) -> Result<ModelSettings, String> {
+    let mcp = if config.mcp_enabled {
+        let rows =
+            crate::db_commands::db_load(app.state(), crate::db_commands::DbTable::McpServers).await?;
+        mcp_specs_from_rows(rows)
+    } else {
+        Vec::new()
+    };
     let agent = if config.engine == "tianji" {
         let rows =
             crate::db_commands::db_load(app.state(), crate::db_commands::DbTable::AiModels).await?;
@@ -1991,8 +2325,12 @@ async fn model_settings(app: &AppHandle, config: &ProjectConfig) -> Result<Model
                 && !m.base_url.trim().is_empty()
                 && !m.model.trim().is_empty()
         });
-        Some(serde_json::from_value::<WecomAgentConfig>(serde_json::json!({"config": active, "fallbackConfig": fallback, "mcpEnabled": false}))
-            .map_err(|e| e.to_string())?)
+        Some(serde_json::from_value::<WecomAgentConfig>(serde_json::json!({
+            "config": active,
+            "fallbackConfig": fallback,
+            "mcpEnabled": config.mcp_enabled,
+        }))
+        .map_err(|e| e.to_string())?)
     } else {
         None
     };
@@ -2004,6 +2342,11 @@ async fn model_settings(app: &AppHandle, config: &ProjectConfig) -> Result<Model
         system_prompt: config.system_prompt.clone(),
         quality_prompt: config.quality_prompt.clone(),
         quality_check: config.quality_check,
+        doc_skill: config.doc_skill.clone(),
+        mcp_enabled: config.mcp_enabled,
+        git_tools: config.git_tools,
+        mcp,
+        subagents: false,
         agent,
     })
 }
@@ -2027,7 +2370,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
             id,
             run_id,
             "collect",
-            "正在读取所选代码分支并确定采集范围",
+            "正在读取所选代码分支并准备场景说明",
         )?;
         let prep_run = run.clone();
         let flag = guard.flag.clone();
@@ -2037,8 +2380,8 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
         run = edit_run(app, id, run_id, |run| {
             run.view.base_sha = Some(inputs.base);
             run.expected_tip = inputs.expected;
-            run.view.total_batches = inputs.batches.len();
-            run.view.total_files = inputs.batches.iter().map(|batch| batch.files.len()).sum();
+            run.view.total_batches = 1;
+            run.view.total_files = inputs.brief.change_hints.len();
             run.view.skipped_files = inputs.skipped;
             run.view.source_heads = inputs
                 .snapshots
@@ -2046,13 +2389,189 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
                 .map(|source| (source.path.clone(), source.sha.clone()))
                 .collect();
             run.snapshots = inputs.snapshots;
-            run.batches = inputs.batches;
+            run.batches.clear();
+            run.scene_brief = Some(inputs.brief);
+            run.engine_driven = true;
+            run.view.engine_driven = true;
             run.prepared = true;
             run.batch_plan_version = BATCH_PLAN_VERSION;
             Ok(run.clone())
         })?;
     }
-    if run.batch_plan_version < BATCH_PLAN_VERSION {
+    // Legacy packed runs (prepared before engine-driven): finish with the old batch loop.
+    if !run.engine_driven && !run.batches.is_empty() {
+        return run_job_legacy_batches(guard, run_id, run).await;
+    }
+    let pinned = run.clone();
+    tokio::task::spawn_blocking(move || pin_snapshots(&pinned))
+        .await
+        .map_err(|e| e.to_string())??;
+    cancelled(guard)?;
+    let brief = run
+        .scene_brief
+        .clone()
+        .ok_or_else(|| "缺少场景说明，请丢弃后重新开始".to_string())?;
+    if !brief.has_work && run.request.kind != Kind::Baseline {
+        let checked = run.clone();
+        tokio::task::spawn_blocking(move || keep_cursors(&checked))
+            .await
+            .map_err(|e| e.to_string())??;
+        guard.terminal(|| complete_without_changes(app, id, run_id, &run))?;
+        finalize_cleanup(app, id, run_id, run).await;
+        return Ok(());
+    }
+    if run.snapshots.is_empty() {
+        return Err("所选版本没有可分析的源码，请检查来源分支或目录".into());
+    }
+    run = ensure_direct_documents(guard, run_id).await?;
+    let settings = model_settings(app, &run.config).await?;
+    let mut session = ModelSession::new(&settings);
+    cancelled(guard)?;
+    if run.view.completed_batches == 0 {
+        update_phase(
+            app,
+            id,
+            run_id,
+            "generate",
+            "引擎正在探索工作区并更新文档",
+        )?;
+        let result = generate_scene_with_retry(
+            app,
+            guard,
+            id,
+            run_id,
+            &settings,
+            &session,
+            &brief,
+        )
+        .await;
+        if result.is_err() {
+            capture_documents(app, id, run_id).await?;
+        }
+        let (summary, recovered) = result.map_err(|error| {
+            format!(
+                "引擎文档任务失败\n{}\n\n工作区：{}\n文档目录：{}",
+                crate::wecom_dsh::friendly_turn_error(&error),
+                brief.workspace,
+                brief.doc_dir
+            )
+        })?;
+        checkpoint_documents(app, id, run_id, Some((0, summary.clone()))).await?;
+        run.summaries.push(summary);
+        if recovered {
+            update_phase(
+                app,
+                id,
+                run_id,
+                "generate",
+                &format!("引擎回合已恢复，冷却 {TRANSIENT_COOLDOWN_SECS} 秒"),
+            )?;
+            wait_while_running(guard, TRANSIENT_COOLDOWN_SECS).await?;
+        }
+    }
+    cancelled(guard)?;
+    update_phase(app, id, run_id, "quality", "正在核对文档")?;
+    let summary_text = run.summaries.join("\n\n");
+    let quality = model::quality_scene(
+        app,
+        &settings,
+        &session,
+        &brief,
+        &summary_text,
+        guard.flag.clone(),
+    )
+    .await;
+    let quality = resolve_phase_result(quality, guard)?;
+    session.stop().await;
+    edit_run(app, id, run_id, |run| {
+        run.view.quality = quality.clone();
+        Ok(())
+    })?;
+    if model::quality_blocks(&quality) {
+        return Err("质检发现阻断项。生成的文档已保留在文档仓库，可核对后重试质检".into());
+    }
+    if run.request.kind == Kind::Incremental
+        && !project(app, id)?.run(run_id)?.view.files.is_empty()
+    {
+        let path = PathBuf::from(&run.config.repo_path);
+        let root = path.canonicalize().map_err(|e| e.to_string())?;
+        let date = run.request.date_label(&run.view.started_at);
+        model::workspace_target(&root, &format!("{}/updates/{date}.md", run.config.doc_dir))?;
+        let business = run
+            .summaries
+            .iter()
+            .map(|summary| {
+                summary
+                    .lines()
+                    .take_while(|line| !matches!(line.trim_start(), "## 覆盖" | "## 代码引用"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        documents::append_daily(
+            &run.config.repo_path,
+            &run.config.doc_dir,
+            &date,
+            &run.view.id,
+            &business,
+        )?;
+    }
+    capture_documents(app, id, run_id).await?;
+    complete_direct(guard, run_id).await
+}
+
+async fn generate_scene_with_retry(
+    app: &AppHandle,
+    guard: &JobGuard,
+    id: &str,
+    run_id: &str,
+    settings: &ModelSettings,
+    session: &ModelSession,
+    brief: &SceneBrief,
+) -> Result<(String, bool), String> {
+    let mut attempt = 0_usize;
+    let mut recovered = false;
+    loop {
+        cancelled(guard)?;
+        let result = model::generate_scene(
+            app,
+            settings,
+            session,
+            brief,
+            guard.flag.clone(),
+        )
+        .await;
+        match result {
+            Ok(summary) => return Ok((summary, recovered)),
+            Err(error) if crate::wecom_dsh::is_transient_turn_error(&error) => {
+                if attempt >= TRANSIENT_BACKOFF_SECS.len() {
+                    return Err(error);
+                }
+                let wait = TRANSIENT_BACKOFF_SECS[attempt];
+                attempt += 1;
+                recovered = true;
+                update_phase(
+                    app,
+                    id,
+                    run_id,
+                    "generate",
+                    &format!("模型服务繁忙，{wait} 秒后重试引擎回合（第 {attempt} 次）"),
+                )?;
+                wait_while_running(guard, wait).await?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn run_job_legacy_batches(
+    guard: &JobGuard,
+    run_id: &str,
+    mut run: Run,
+) -> Result<(), String> {
+    let (app, id) = (&guard.app, &guard.id);
+    if run.batch_plan_version < 2 {
         update_phase(
             app,
             id,
@@ -2073,7 +2592,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
                 .sum();
             run.view.total_batches = batches.len();
             run.batches = batches;
-            run.batch_plan_version = BATCH_PLAN_VERSION;
+            run.batch_plan_version = 2;
             Ok(run.clone())
         })?;
     }
@@ -2110,40 +2629,47 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
             id,
             run_id,
             "generate",
-            &format!(
-                "正在分析第 {} / {} 批（{} 个文件）\n来源仓库：{}",
-                index + 1,
-                run.batches.len(),
-                batch.files.len(),
-                project_name(&batch.source.path),
-            ),
+            &batch_progress_detail(index, run.batches.len(), batch, "正在分析"),
         )?;
-        let kind = if run.request.kind == Kind::Incremental && batch.base.is_none() {
-            "baseline"
-        } else {
-            run.request.kind.name()
-        };
-        let result = model::generate(
+        let kind = generate_kind(&run, batch);
+        let result = generate_batch_with_retry(
             app,
+            guard,
+            id,
+            run_id,
             &settings,
             &session,
             &path,
             &run.config.doc_dir,
-            kind,
+            &kind,
             batch,
-            guard.flag.clone(),
+            index,
+            run.batches.len(),
         )
         .await;
-        let result = resolve_phase_result(result, guard);
         if result.is_err() {
             capture_documents(app, id, run_id).await?;
         }
-        let summary = result.map_err(|error| {
-            format!("第 {} / {} 批生成失败\n来源仓库：{}\n来源分支：{}\n源码版本：{}\n本批文件：{}\n\n{}", index + 1,
-                run.batches.len(), batch.source.path, batch.source.branch, batch.source.sha, batch.files.join("、"), error)
+        let (summary, recovered) = result.map_err(|error| {
+            batch_failure_detail(index, run.batches.len(), batch, &error)
         })?;
         checkpoint_documents(app, id, run_id, Some((index, summary.clone()))).await?;
         run.summaries.push(summary);
+        if recovered {
+            update_phase(
+                app,
+                id,
+                run_id,
+                "generate",
+                &format!(
+                    "第 {} / {} 批已恢复，冷却 {} 秒后继续下一批",
+                    index + 1,
+                    run.batches.len(),
+                    TRANSIENT_COOLDOWN_SECS,
+                ),
+            )?;
+            wait_while_running(guard, TRANSIENT_COOLDOWN_SECS).await?;
+        }
     }
     cancelled(guard)?;
     update_phase(app, id, run_id, "quality", "正在核对文档和源码证据")?;
@@ -2167,32 +2693,6 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     if model::quality_blocks(&quality) {
         return Err("质检发现阻断项。生成的文档已保留在文档仓库，可核对后重试质检".into());
     }
-    if run.request.kind == Kind::Incremental
-        && !project(app, id)?.run(run_id)?.view.files.is_empty()
-    {
-        let root = path.canonicalize().map_err(|e| e.to_string())?;
-        let date = run.request.date_label(&run.view.started_at);
-        model::workspace_target(&root, &format!("{}/updates/{date}.md", run.config.doc_dir))?;
-        let business = run
-            .summaries
-            .iter()
-            .map(|summary| {
-                summary
-                    .lines()
-                    .take_while(|line| !matches!(line.trim_start(), "## 覆盖" | "## 代码引用"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        documents::append_daily(
-            &run.config.repo_path,
-            &run.config.doc_dir,
-            &date,
-            &run.view.id,
-            &business,
-        )?;
-    }
     capture_documents(app, id, run_id).await?;
     complete_direct(guard, run_id).await
 }
@@ -2201,6 +2701,7 @@ fn release_evidence(run: &mut Run) {
     run.batches.clear();
     run.summaries.clear();
     run.snapshots.clear();
+    run.scene_brief = None;
 }
 
 fn keep_cursors(run: &Run) -> Result<(), String> {
@@ -2494,6 +2995,7 @@ pub(crate) async fn auto_tick(app: &AppHandle) -> Result<(), String> {
                 project.config.id,
                 Request {
                     kind: Kind::Incremental,
+                    baseline_mode: BaselineMode::Atlas,
                     start_date: None,
                     end_date: None,
                 },
@@ -2507,6 +3009,38 @@ pub(crate) async fn auto_tick(app: &AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_failure_puts_reason_before_file_list() {
+        let batch = Batch {
+            source: SourceSnapshot {
+                path: r"D:\demo\sdk".into(),
+                branch: "release".into(),
+                sha: "abc123".into(),
+            },
+            files: vec![
+                "src/a.java".into(),
+                "src/b.java".into(),
+            ],
+            commits: Vec::new(),
+            base: None,
+            date: "2026-12-04".into(),
+            domain_key: None,
+            domain_label: None,
+            members: Vec::new(),
+            host_skips: Vec::new(),
+        };
+        let detail = batch_failure_detail(
+            7,
+            822,
+            &batch,
+            "Internal error: turn failed: Concurrency limit exceeded for user, please retry later（code -32603）",
+        );
+        let reason_at = detail.find("模型服务并发受限").expect("friendly reason");
+        let files_at = detail.find("本批文件：").expect("file list");
+        assert!(reason_at < files_at, "{detail}");
+        assert!(detail.starts_with("第 8 / 822 批生成失败\n"));
+    }
 
     #[test]
     fn replanning_keeps_completed_batches_and_every_remaining_file() {
@@ -2548,6 +3082,7 @@ mod tests {
             fixture_config("replan"),
             Request {
                 kind: Kind::Baseline,
+                baseline_mode: BaselineMode::Atlas,
                 start_date: None,
                 end_date: None,
             },
@@ -2559,6 +3094,10 @@ mod tests {
                 commits: Vec::new(),
                 base: None,
                 date: "2026-12-04".into(),
+                domain_key: None,
+                domain_label: None,
+                members: Vec::new(),
+                host_skips: Vec::new(),
             })
             .collect();
         run.view.completed_batches = 2;
@@ -2586,6 +3125,7 @@ mod tests {
             fixture_config("notice"),
             Request {
                 kind: Kind::Backfill,
+                baseline_mode: BaselineMode::Atlas,
                 start_date: Some("2026-12-01".into()),
                 end_date: Some("2026-12-04".into()),
             },
@@ -2718,6 +3258,7 @@ mod tests {
             first.config.clone(),
             Request {
                 kind: Kind::Baseline,
+                baseline_mode: BaselineMode::Atlas,
                 start_date: None,
                 end_date: None,
             },
@@ -2751,6 +3292,7 @@ mod tests {
             project.config.clone(),
             Request {
                 kind: Kind::Baseline,
+                baseline_mode: BaselineMode::Atlas,
                 start_date: None,
                 end_date: None,
             },

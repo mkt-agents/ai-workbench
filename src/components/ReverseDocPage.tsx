@@ -391,7 +391,13 @@ export default function ReverseDocPage() {
               <div className="rd-metric-label"><FileText size={15} />{t("metric.latest")}</div>
               {lastRun ? (
                 <>
-                  <div className="rd-metric-value rd-result"><b>{t(`kind.${lastRun.kind}`)}</b>{lastRun !== activeRun && <RunStatus run={lastRun} />}</div>
+                  <div className="rd-metric-value rd-result"><b>{t(
+                    lastRun.kind === "baseline" && lastRun.baselineMode === "exhaustive"
+                      ? "kind.baselineExhaustive"
+                      : lastRun.kind === "baseline"
+                        ? "kind.baselineAtlas"
+                        : `kind.${lastRun.kind}`,
+                  )}</b>{lastRun !== activeRun && <RunStatus run={lastRun} />}</div>
                   <p>{formatReverseDocDate(lastRun.finishedAt || lastRun.startedAt, language)}</p>
                 </>
               ) : <div className="rd-metric-value">{t("metric.noRuns")}</div>}
@@ -431,15 +437,19 @@ export default function ReverseDocPage() {
               {activeRun && <p>{t("run.blocked")}</p>}
             </div>
             <div className="rd-tasks">
-                <button type="button" className="rd-task" data-featured={!project.baselineReady} aria-label={t("action.baseline")} disabled={blocked || !!activeRun} onClick={() => void start({ kind: "baseline" })}>
+                <button type="button" className="rd-task" data-featured={!project.baselineReady} aria-label={t("action.baseline")} disabled={blocked || !!activeRun} onClick={() => void start({ kind: "baseline", baselineMode: "atlas" })}>
                   <span className="rd-task-top"><BookOpen size={18} /><ArrowUpRight size={15} /></span>
                   <b>{t("action.baseline")}</b><span className="rd-task-description">{t("run.baselineHint")}</span>
+                </button>
+                <button type="button" className="rd-task" aria-label={t("action.baselineExhaustive")} disabled={blocked || !!activeRun} onClick={() => void start({ kind: "baseline", baselineMode: "exhaustive" })}>
+                  <span className="rd-task-top"><BookOpen size={18} /><ArrowUpRight size={15} /></span>
+                  <b>{t("action.baselineExhaustive")}</b><span className="rd-task-description">{t("run.baselineExhaustiveHint")}</span>
                 </button>
                 <button type="button" className="rd-task" data-featured={project.baselineReady} aria-label={t("action.incremental")} title={project.baselineReady ? undefined : t("metric.baselineNeeded")} disabled={blocked || !!activeRun || !project.baselineReady} onClick={() => void start({ kind: "incremental" })}>
                   <span className="rd-task-top"><Play size={18} /><ArrowUpRight size={15} /></span>
                   <b>{t("action.incremental")}</b><span className="rd-task-description">{t("run.incrementalHint")}</span>
                 </button>
-                <button type="button" className="rd-task" aria-label={t("action.backfill")} disabled={blocked || !!activeRun} onClick={() => { setActionError(""); setView("backfill"); }}>
+                <button type="button" className="rd-task" aria-label={t("action.backfill")} title={project.baselineReady ? undefined : t("metric.baselineNeeded")} disabled={blocked || !!activeRun || !project.baselineReady} onClick={() => { setActionError(""); setView("backfill"); }}>
                   <span className="rd-task-top"><CalendarDays size={18} /><ArrowUpRight size={15} /></span>
                   <b>{t("action.backfill")}</b><span className="rd-task-description">{t("run.backfillHint")}</span>
                 </button>
@@ -454,7 +464,13 @@ export default function ReverseDocPage() {
               <ul className="rd-history-list">
                 {project.runs.map((run) => (
                   <li key={run.id}>
-                    <span className="rd-history-kind"><FileText size={15} /><b>{t(`kind.${run.kind}`)}</b></span>
+                    <span className="rd-history-kind"><FileText size={15} /><b>{t(
+                      run.kind === "baseline" && run.baselineMode === "exhaustive"
+                        ? "kind.baselineExhaustive"
+                        : run.kind === "baseline"
+                          ? "kind.baselineAtlas"
+                          : `kind.${run.kind}`,
+                    )}</b></span>
                     <RunStatus run={run} />
                     <time dateTime={run.finishedAt || run.startedAt}>{formatReverseDocDate(run.finishedAt || run.startedAt, language)}</time>
                     <span className="rd-history-count">{t("review.fileCount", { count: run.files.length })}</span>
