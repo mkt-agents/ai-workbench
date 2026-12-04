@@ -17,14 +17,16 @@ use crate::ai_commands::AIModelConfig;
 use crate::git_commands::{git_stdout, resolve_git_workspace};
 use crate::reverse_doc_files::{self as documents, Snapshot};
 use crate::reverse_doc_git::{self as git, Source, SourceSnapshot};
-use crate::reverse_doc_model::{self as model, Batch, ModelSettings, EVIDENCE_DIR};
+use crate::reverse_doc_model::{self as model, Batch, ModelSession, ModelSettings};
 use crate::wecom_docgen::{self, DocgenConfig, WebhookKind};
 use crate::wecom_orchestrator::WecomAgentConfig;
 
 const TARGET_BRANCH: &str = "docs/reverse-engineering";
 const EVENT: &str = "reverse-doc-updated";
 const HISTORY_LIMIT: usize = 30;
-const BATCH_FILES: usize = 12;
+const BATCH_FILES: usize = 48;
+const BATCH_BYTES: usize = 160_000;
+const BATCH_PLAN_VERSION: u32 = 2;
 
 #[derive(Default)]
 pub(crate) struct Runtime {
@@ -210,6 +212,10 @@ struct RunView {
     direct_write: bool,
     #[serde(default)]
     output_directory: Option<String>,
+    #[serde(default)]
+    completed_files: usize,
+    #[serde(default)]
+    total_files: usize,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -235,6 +241,10 @@ struct Run {
     latest_documents: Option<Snapshot>,
     #[serde(default)]
     legacy_destinations: BTreeMap<String, String>,
+    #[serde(default)]
+    batch_plan_version: u32,
+    #[serde(default)]
+    notification_body: String,
 }
 
 impl Run {
@@ -571,7 +581,7 @@ fn normalize_doc_dir(repo: &str, value: &str) -> Result<String, String> {
     };
     let parts: Vec<_> = relative.trim_end_matches('/').split('/').collect();
     if !model::relative_path(relative.trim_end_matches('/'))
-        || parts[0].eq_ignore_ascii_case(EVIDENCE_DIR)
+        || model::reserved_evidence_directory(parts[0])
     {
         return Err("请填写仓库内的文档相对目录（例如 doc）".into());
     }
@@ -1149,6 +1159,8 @@ fn new_run(config: ProjectConfig, request: Request) -> Run {
             auto_push: config.auto_push,
             notifications_configured: config.webhooks.configured(),
             direct_write: true,
+            completed_files: 0,
+            total_files: 0,
             output_directory: Some(
                 Path::new(&config.repo_path)
                     .join(&config.doc_dir)
@@ -1169,6 +1181,8 @@ fn new_run(config: ProjectConfig, request: Request) -> Run {
         before_documents: None,
         latest_documents: None,
         legacy_destinations: BTreeMap::new(),
+        batch_plan_version: BATCH_PLAN_VERSION,
+        notification_body: String::new(),
     }
 }
 
@@ -1580,6 +1594,12 @@ async fn checkpoint_documents(
         if let Some((index, summary)) = completed {
             run.summaries.push(summary);
             run.view.completed_batches = index + 1;
+            run.view.completed_files = run
+                .batches
+                .iter()
+                .take(index + 1)
+                .map(|batch| batch.files.len())
+                .sum();
         }
         Ok(run.clone())
     })
@@ -1780,31 +1800,52 @@ fn cancelled(guard: &JobGuard) -> Result<(), String> {
     Ok(())
 }
 
-fn module(path: &str) -> &str {
-    path.split_once('/').map(|(dir, _)| dir).unwrap_or("")
-}
-
 fn build_batches(
     snapshot: &SourceSnapshot,
-    mut evidence: git::Evidence,
+    evidence: git::Evidence,
     base: Option<String>,
     date: &str,
-) -> Vec<Batch> {
-    evidence
-        .files
-        .sort_unstable_by(|a, b| module(a).cmp(module(b)).then_with(|| a.cmp(b)));
-    evidence
-        .files
-        .chunk_by(|a, b| module(a) == module(b))
-        .flat_map(|group| group.chunks(BATCH_FILES))
-        .map(|files| Batch {
-            source: snapshot.clone(),
-            files: files.to_vec(),
-            commits: evidence.commits.clone(),
-            base: base.clone(),
-            date: date.into(),
-        })
-        .collect()
+) -> Result<Vec<Batch>, String> {
+    crate::reverse_doc_batch::plan(snapshot, evidence, base, date, BATCH_BYTES, BATCH_FILES)
+}
+
+fn replan_remaining(run: &Run) -> Result<Vec<Batch>, String> {
+    if run.view.completed_batches > run.batches.len()
+        || run.summaries.len() != run.view.completed_batches
+    {
+        return Err("已保存的批次进度无效".into());
+    }
+    let mut planned = run.batches[..run.view.completed_batches].to_vec();
+    for group in run.batches[run.view.completed_batches..].chunk_by(|a, b| {
+        a.source.path == b.source.path
+            && a.source.sha == b.source.sha
+            && a.source.branch == b.source.branch
+            && a.base == b.base
+            && a.date == b.date
+    }) {
+        let first = &group[0];
+        let mut commits = Vec::new();
+        let mut seen = HashSet::new();
+        for batch in group {
+            for commit in &batch.commits {
+                if seen.insert(commit.clone()) {
+                    commits.push(commit.clone());
+                }
+            }
+        }
+        let evidence = git::Evidence {
+            files: group.iter().flat_map(|batch| batch.files.clone()).collect(),
+            skipped: 0,
+            commits,
+        };
+        planned.extend(build_batches(
+            &first.source,
+            evidence,
+            first.base.clone(),
+            &first.date,
+        )?);
+    }
+    Ok(planned)
 }
 
 struct Preparation {
@@ -1868,7 +1909,7 @@ fn prepare(project: &Project, run: &Run, flag: &AtomicBool) -> Result<Preparatio
         result.skipped += evidence.skipped;
         result
             .batches
-            .extend(build_batches(&snapshot, evidence, base, &date));
+            .extend(build_batches(&snapshot, evidence, base, &date)?);
         result.snapshots.push(snapshot);
     }
     if result.base.is_empty() {
@@ -1997,6 +2038,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
             run.view.base_sha = Some(inputs.base);
             run.expected_tip = inputs.expected;
             run.view.total_batches = inputs.batches.len();
+            run.view.total_files = inputs.batches.iter().map(|batch| batch.files.len()).sum();
             run.view.skipped_files = inputs.skipped;
             run.view.source_heads = inputs
                 .snapshots
@@ -2006,6 +2048,32 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
             run.snapshots = inputs.snapshots;
             run.batches = inputs.batches;
             run.prepared = true;
+            run.batch_plan_version = BATCH_PLAN_VERSION;
+            Ok(run.clone())
+        })?;
+    }
+    if run.batch_plan_version < BATCH_PLAN_VERSION {
+        update_phase(
+            app,
+            id,
+            run_id,
+            "collect",
+            "正在按模块与源码体积合并剩余批次",
+        )?;
+        let previous = run.clone();
+        let batches = tokio::task::spawn_blocking(move || replan_remaining(&previous))
+            .await
+            .map_err(|e| e.to_string())??;
+        run = edit_run(app, id, run_id, |run| {
+            run.view.total_files = batches.iter().map(|batch| batch.files.len()).sum();
+            run.view.completed_files = batches
+                .iter()
+                .take(run.view.completed_batches)
+                .map(|batch| batch.files.len())
+                .sum();
+            run.view.total_batches = batches.len();
+            run.batches = batches;
+            run.batch_plan_version = BATCH_PLAN_VERSION;
             Ok(run.clone())
         })?;
     }
@@ -2028,6 +2096,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     }
     run = ensure_direct_documents(guard, run_id).await?;
     let settings = model_settings(app, &run.config).await?;
+    let mut session = ModelSession::new(&settings);
     let path = PathBuf::from(&run.config.repo_path);
     for (index, batch) in run
         .batches
@@ -2042,10 +2111,11 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
             run_id,
             "generate",
             &format!(
-                "正在分析第 {} / {} 批（{} 个文件）",
+                "正在分析第 {} / {} 批（{} 个文件）\n来源仓库：{}",
                 index + 1,
                 run.batches.len(),
-                batch.files.len()
+                batch.files.len(),
+                project_name(&batch.source.path),
             ),
         )?;
         let kind = if run.request.kind == Kind::Incremental && batch.base.is_none() {
@@ -2056,6 +2126,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
         let result = model::generate(
             app,
             &settings,
+            &session,
             &path,
             &run.config.doc_dir,
             kind,
@@ -2079,6 +2150,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     let quality = model::quality(
         app,
         &settings,
+        &session,
         &path,
         &run.config.doc_dir,
         &run.batches,
@@ -2087,6 +2159,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     )
     .await;
     let quality = resolve_phase_result(quality, guard)?;
+    session.stop().await;
     edit_run(app, id, run_id, |run| {
         run.view.quality = quality.clone();
         Ok(())
@@ -2158,9 +2231,15 @@ fn finish(app: &AppHandle, id: &str, run_id: &str, detail: &str) -> Result<(), S
             project.baseline_ready = true;
         }
         let run = project.run_mut(run_id)?;
+        let needs_notification = run.config.webhooks.configured() && !run.view.files.is_empty();
+        if run.notification_body.is_empty() {
+            run.notification_body = notification_body(run);
+        }
         run.view.push_status = "not-run".into();
-        if run.config.webhooks.configured() {
+        if needs_notification {
             run.view.notify_status = "pending".into();
+        } else {
+            run.view.notify_status = "not-run".into();
         }
         run.view.status = Status::Completed;
         run.view.finished_at = Some(now_text());
@@ -2195,9 +2274,11 @@ async fn publish(guard: &JobGuard, run_id: &str) -> Result<(), String> {
         return Err("文档生成尚未完成，请继续运行".into());
     }
     let settings = model_settings(&guard.app, &run.config).await?;
+    let mut session = ModelSession::new(&settings);
     let quality = model::quality(
         &guard.app,
         &settings,
+        &session,
         Path::new(&run.config.repo_path),
         &run.config.doc_dir,
         &run.batches,
@@ -2205,6 +2286,7 @@ async fn publish(guard: &JobGuard, run_id: &str) -> Result<(), String> {
         guard.flag.clone(),
     )
     .await?;
+    session.stop().await;
     edit_run(&guard.app, &guard.id, run_id, |run| {
         run.view.quality = quality.clone();
         Ok(())
@@ -2243,12 +2325,25 @@ async fn complete_direct(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     };
     if run.config.webhooks.configured() {
         finish(app, id, run_id, detail)?;
-        deliver(app, id, run_id, &run).await;
+        deliver(guard, run_id, &run).await;
     } else {
         guard.terminal(|| finish(app, id, run_id, detail))?;
     }
     finalize_cleanup(app, id, run_id, run).await;
     Ok(())
+}
+
+fn notification_body(run: &Run) -> String {
+    let date = run.view.started_at.get(..10);
+    crate::reverse_doc_notice::compose(
+        &run.config.name,
+        run.request.kind.name(),
+        run.request.start_date.as_deref().or(date),
+        run.request.end_date.as_deref().or(date),
+        &run.summaries,
+        &run.view.files,
+        &run.view.quality,
+    )
 }
 
 async fn finalize_cleanup(app: &AppHandle, id: &str, run_id: &str, run: Run) {
@@ -2277,27 +2372,24 @@ fn spawn_delivery(guard: JobGuard, run_id: String) {
     tauri::async_runtime::spawn(async move {
         if let Ok(project) = project(&guard.app, &guard.id) {
             if let Ok(run) = project.run(&run_id) {
-                deliver(&guard.app, &guard.id, &run_id, run).await;
+                deliver(&guard, &run_id, run).await;
             }
         }
     });
 }
 
-async fn deliver(app: &AppHandle, id: &str, run_id: &str, saved: &Run) {
+async fn deliver(guard: &JobGuard, run_id: &str, saved: &Run) {
+    let (app, id) = (&guard.app, &guard.id);
     if saved.view.notify_status == "ok" {
         return;
     }
     let notify = match saved.config.webhooks.notification_config() {
         Ok(Some(cfg)) => {
-            let body = format!(
-                "## {} · {}\n\n文档已写入 `{}`，本轮修改 {} 个文件。",
-                saved.config.name,
-                saved.request.kind.label(),
-                Path::new(&saved.config.repo_path)
-                    .join(&saved.config.doc_dir)
-                    .display(),
-                saved.view.files.len()
-            );
+            let body = if saved.notification_body.is_empty() {
+                notification_body(saved)
+            } else {
+                saved.notification_body.clone()
+            };
             if wecom_docgen::notify_all(&cfg, &body).await.0 {
                 "ok"
             } else {
@@ -2307,9 +2399,11 @@ async fn deliver(app: &AppHandle, id: &str, run_id: &str, saved: &Run) {
         Ok(None) => "not-run",
         Err(_) => "fail",
     };
-    let _ = edit_run(app, id, run_id, |run| {
-        run.view.notify_status = notify.into();
-        Ok(())
+    let _ = guard.terminal(|| {
+        edit_run(app, id, run_id, |run| {
+            run.view.notify_status = notify.into();
+            Ok(())
+        })
     });
 }
 
@@ -2413,6 +2507,102 @@ pub(crate) async fn auto_tick(app: &AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replanning_keeps_completed_batches_and_every_remaining_file() {
+        let root =
+            std::env::temp_dir().join(format!("reverse-doc-replan-{:x}", rand::random::<u64>()));
+        std::fs::create_dir_all(root.join("src/orders")).unwrap();
+        let repo = root.to_str().unwrap();
+        git_stdout(repo, &["init", "-b", "main"]).unwrap();
+        for index in 0..20 {
+            std::fs::write(
+                root.join(format!("src/orders/file-{index:02}.rs")),
+                "pub const COUNT: usize = 1;\n",
+            )
+            .unwrap();
+        }
+        git_stdout(repo, &["add", "src"]).unwrap();
+        git_stdout(
+            repo,
+            &[
+                "-c",
+                "user.name=Planner Test",
+                "-c",
+                "user.email=test@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "fixture",
+            ],
+        )
+        .unwrap();
+        let sha = git_stdout(repo, &["rev-parse", "HEAD"]).unwrap();
+        let source = SourceSnapshot {
+            path: repo.into(),
+            branch: "main".into(),
+            sha,
+        };
+        let mut run = new_run(
+            fixture_config("replan"),
+            Request {
+                kind: Kind::Baseline,
+                start_date: None,
+                end_date: None,
+            },
+        );
+        run.batches = (0..20)
+            .map(|index| Batch {
+                source: source.clone(),
+                files: vec![format!("src/orders/file-{index:02}.rs")],
+                commits: Vec::new(),
+                base: None,
+                date: "2026-12-04".into(),
+            })
+            .collect();
+        run.view.completed_batches = 2;
+        run.summaries = vec![
+            "first completed batch".into(),
+            "second completed batch".into(),
+        ];
+        let planned = replan_remaining(&run).unwrap();
+        assert_eq!(planned.len(), 3);
+        assert_eq!(planned[0].files, ["src/orders/file-00.rs"]);
+        assert_eq!(planned[1].files, ["src/orders/file-01.rs"]);
+        assert_eq!(planned[2].files.len(), 18);
+        let all: HashSet<_> = planned
+            .iter()
+            .flat_map(|batch| batch.files.iter())
+            .collect();
+        assert_eq!(all.len(), 20);
+        assert!(planned.iter().all(|batch| batch.source.sha == source.sha));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn completed_notification_is_retained_after_batch_evidence_is_released() {
+        let mut run = new_run(
+            fixture_config("notice"),
+            Request {
+                kind: Kind::Backfill,
+                start_date: Some("2026-12-01".into()),
+                end_date: Some("2026-12-04".into()),
+            },
+        );
+        run.summaries.push("## 业务更新\n- 商机去重：支持按坐席设置重复间隔，关闭后保留已选分钟数。\n## 功能点\n- 补充文档说明。".into());
+        run.view.files.push("doc/商机规则.md".into());
+        run.view.quality = "未发现过时或矛盾".into();
+        run.notification_body = notification_body(&run);
+        release_evidence(&mut run);
+        let restored: Run = serde_json::from_str(&serde_json::to_string(&run).unwrap()).unwrap();
+        assert!(restored.summaries.is_empty());
+        assert!(restored.notification_body.contains("按坐席设置重复间隔"));
+        assert!(restored
+            .notification_body
+            .contains("2026-12-01 至 2026-12-04"));
+        assert!(!restored.notification_body.contains("doc/"));
+    }
 
     #[tokio::test]
     #[ignore = "requires an installed and configured DeepSeek Harness"]

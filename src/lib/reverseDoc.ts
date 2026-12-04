@@ -65,6 +65,8 @@ export interface ReverseDocRun {
   notifyStatus: string;
   completedBatches: number;
   totalBatches: number;
+  completedFiles?: number;
+  totalFiles?: number;
   skippedFiles: number;
   startDate?: string | null;
   endDate?: string | null;

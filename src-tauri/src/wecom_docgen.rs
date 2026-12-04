@@ -3239,7 +3239,7 @@ async fn dsh_turn(
     timeout_label: &str,
 ) -> Result<String, String> {
     let dsh = docgen_dsh_engine(app, bot).await?;
-    dsh_turn_scoped(&dsh, workspace, doc_dir, None, session_key == DOCGEN_QC_SESSION, system, user, cancel, timeout, timeout_label).await
+    dsh_turn_scoped(&dsh, workspace, doc_dir, None, session_key == DOCGEN_QC_SESSION, system, user, cancel, timeout, timeout_label, false).await
 }
 
 pub(crate) async fn dsh_turn_scoped(
@@ -3253,6 +3253,7 @@ pub(crate) async fn dsh_turn_scoped(
     cancel: impl Fn() -> bool + Send + 'static,
     timeout: Duration,
     timeout_label: &str,
+    reuse_process: bool,
 ) -> Result<String, String> {
     let session_key = if readonly { DOCGEN_QC_SESSION } else { DOCGEN_SESSION };
     dsh.configure_docgen_scope(workspace.into(), doc_dir.into(), readonly, evidence_dir.map(str::to_owned)).await;
@@ -3276,7 +3277,11 @@ pub(crate) async fn dsh_turn_scoped(
         Ok(result) => result,
         Err(_) => Err(format!("DSH 文档任务超过整轮 {label} 期限，未确认完成")),
     };
-    dsh.stop().await;
+    // A later batch always opens a fresh ACP session. Only a completed turn
+    // may leave its process running: errors, timeouts and cancellations retire it.
+    if !reuse_process || result.is_err() {
+        dsh.stop().await;
+    }
     result
 }
 

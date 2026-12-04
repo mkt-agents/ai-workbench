@@ -52,6 +52,7 @@
     "notify": "通知 · {{status}}", "evidence": "源码版本与质量检查"
   },
   "progress": {
+    "files": "已分析 {{done}} / {{total}} 个文件",
     "label": "文档生成批次进度", "batches": "已生成 {{done}} / {{total}} 批 · {{percent}}%", "counting": "正在统计批次…", "noBatches": "尚无已完成批次", "finished": "已完成", "stoppedAt": "停在{{phase}}阶段",
     "phase": { "queued": "等待开始", "prepare": "准备工作区", "workspace": "准备工作区", "collect": "收集源码", "generate": "生成文档", "agent": "生成文档", "quality": "质量检查", "draft": "整理草稿", "review": "旧草稿待处理", "publish": "写入文档", "write": "写入文档", "notify": "发送通知", "complete": "执行完成" }
   },

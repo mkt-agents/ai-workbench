@@ -416,6 +416,7 @@
 .rd-run-progress[data-status="failed"] .rd-run-progress-fill {
   background: linear-gradient(90deg, color-mix(in srgb, var(--red) 65%, var(--accent)), var(--red));
 }
+.rd-run-progress-files { color: var(--text-3); font-size: 11px; }
 .rd-run-progress[data-status="cancelled"] .rd-run-progress-fill {
   background: linear-gradient(90deg, var(--text-3), var(--text-2));
 }

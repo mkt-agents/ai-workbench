@@ -894,6 +894,73 @@ fn tree_blob(repo: &str, sha: &str, path: &str) -> Result<Option<String>, String
         .and_then(|blobs| blobs.into_iter().next()))
 }
 
+struct SizedBlob {
+    oid: String,
+    bytes: usize,
+}
+
+fn sized_tree(
+    repo: &str,
+    commit: &str,
+    paths: Option<&BTreeSet<&str>>,
+) -> Result<HashMap<String, SizedBlob>, String> {
+    if !oid(commit) {
+        return Err("需要有效的完整 Git 提交 SHA".into());
+    }
+    let pinned = format!("{commit}^{{commit}}");
+    let mut args = vec!["ls-tree", "--full-tree", "-r", "-l", "-z", &pinned, "--"];
+    if let Some(paths) = paths {
+        // Avoid Windows' command-line limit for unusually long input paths.
+        if paths.iter().map(|path| path.len() + 4).sum::<usize>() < 16_000 {
+            args.extend(paths.iter().copied());
+        }
+    }
+    let data = checked(run(repo, &args)?, "无法读取固定提交的 Git 文件清单")?;
+    let mut blobs = HashMap::new();
+    for field in nul_fields(&data) {
+        let tab = field
+            .iter()
+            .position(|&byte| byte == b'\t')
+            .ok_or("Git 文件清单格式无效")?;
+        let Ok(path) = std::str::from_utf8(&field[tab + 1..]) else {
+            continue;
+        };
+        if paths.is_some_and(|paths| !paths.contains(path)) {
+            continue;
+        }
+        let header = std::str::from_utf8(&field[..tab]).map_err(|_| "Git 文件清单格式无效")?;
+        let mut fields = header.split_ascii_whitespace();
+        let mode = fields.next().ok_or("Git 文件清单缺少文件模式")?;
+        let kind = fields.next().ok_or("Git 文件清单缺少对象类型")?;
+        if !regular(mode) || kind != "blob" {
+            continue;
+        }
+        let id = fields
+            .next()
+            .filter(|id| oid(id))
+            .ok_or("Git 文件清单缺少有效的对象 SHA")?;
+        let bytes = fields
+            .next()
+            .and_then(|value| value.parse().ok())
+            .ok_or("Git 文件清单缺少有效的对象大小")?;
+        blobs.insert(
+            path.to_owned(),
+            SizedBlob {
+                oid: id.to_owned(),
+                bytes,
+            },
+        );
+    }
+    Ok(blobs)
+}
+
+pub(crate) fn source_sizes(repo: &str, commit: &str) -> Result<HashMap<String, usize>, String> {
+    Ok(sized_tree(repo, commit, None)?
+        .into_iter()
+        .map(|(path, blob)| (path, blob.bytes))
+        .collect())
+}
+
 fn truncate_utf8(text: &mut String, limit: usize) -> bool {
     if text.len() <= limit {
         return false;
@@ -906,24 +973,50 @@ fn truncate_utf8(text: &mut String, limit: usize) -> bool {
     true
 }
 
+pub(crate) fn source_files(
+    snapshot: &SourceSnapshot,
+    paths: &[String],
+    limits: &[usize],
+) -> Result<Vec<Option<SourceFile>>, String> {
+    if paths.len() != limits.len() {
+        return Err("源码文件清单与读取上限的数量不一致".into());
+    }
+    let eligible: BTreeSet<&str> = paths
+        .iter()
+        .map(String::as_str)
+        .filter(|path| eligible_path(path, None))
+        .collect();
+    if eligible.is_empty() {
+        return Ok(paths.iter().map(|_| None).collect());
+    }
+    let blobs = sized_tree(&snapshot.path, &snapshot.sha, Some(&eligible))?;
+    if blobs.is_empty() {
+        return Ok(paths.iter().map(|_| None).collect());
+    }
+    let mut reader = BlobReader::new(&snapshot.path)?;
+    paths
+        .iter()
+        .zip(limits)
+        .map(|(path, &limit)| {
+            let Some(blob) = blobs.get(path).filter(|blob| blob.bytes <= MAX_TEXT_BYTES) else {
+                return Ok(None);
+            };
+            Ok(reader.text(&blob.oid)?.map(|mut text| {
+                let truncated = truncate_utf8(&mut text, limit);
+                SourceFile { text, truncated }
+            }))
+        })
+        .collect()
+}
+
 pub(crate) fn source_file(
     snapshot: &SourceSnapshot,
     path: &str,
     limit: usize,
 ) -> Result<Option<SourceFile>, String> {
-    if !eligible_path(path, None) {
-        return Ok(None);
-    }
-    commit_exists(&snapshot.path, &snapshot.sha)?;
-    let Some(blob) = tree_blob(&snapshot.path, &snapshot.sha, path)? else {
-        return Ok(None);
-    };
-    Ok(BlobReader::new(&snapshot.path)?
-        .text(&blob)?
-        .map(|mut text| {
-            let truncated = truncate_utf8(&mut text, limit);
-            SourceFile { text, truncated }
-        }))
+    Ok(source_files(snapshot, &[path.to_owned()], &[limit])?
+        .pop()
+        .flatten())
 }
 
 fn ref_tip(repo: &str, reference: &str) -> Result<Option<String>, String> {
@@ -1451,6 +1544,27 @@ mod tests {
         assert!(source_file(&snapshot, "src/bytes.rs", 100)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn batched_file_reads_keep_literal_paths_order_and_individual_limits() {
+        let repo = Repo::new();
+        repo.write("src/[demo].rs", "甲乙丙\n");
+        repo.write("src/d.rs", "unrelated pattern match\n");
+        repo.write(".env.local", "PRIVATE_KEY=skip\n");
+        repo.commit("fixed files", None);
+        let snapshot = resolve_source(&repo.source()).unwrap();
+        repo.write("src/[demo].rs", "live unrelated\n");
+        let paths =
+            ["missing.md", "src/[demo].rs", ".env.local", "src/[demo].rs"].map(str::to_owned);
+        let files = source_files(&snapshot, &paths, &[100, 4, 100, 100]).unwrap();
+        assert!(files[0].is_none());
+        assert_eq!(files[1].as_ref().unwrap().text, "甲");
+        assert!(files[1].as_ref().unwrap().truncated);
+        assert!(files[2].is_none());
+        assert_eq!(files[3].as_ref().unwrap().text, "甲乙丙\n");
+        assert!(!files[3].as_ref().unwrap().truncated);
+        assert!(source_files(&snapshot, &paths, &[]).is_err());
     }
 
     #[test]

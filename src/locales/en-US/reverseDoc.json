@@ -54,6 +54,7 @@
     "notify": "Notifications · {{status}}", "evidence": "Source revisions and quality check"
   },
   "progress": {
+    "files": "Analyzed {{done}} / {{total}} files",
     "label": "Document generation batch progress", "batches": "Generated {{done}} / {{total}} batches · {{percent}}%", "counting": "Counting batches…", "noBatches": "No completed batches yet", "finished": "Completed", "stoppedAt": "Stopped at {{phase}}",
     "phase": { "queued": "Waiting to start", "prepare": "Workspace preparation", "workspace": "Workspace preparation", "collect": "Source collection", "generate": "Document generation", "agent": "Document generation", "quality": "Quality review", "draft": "Draft preparation", "review": "Legacy draft pending", "publish": "Writing documents", "write": "Writing documents", "notify": "Sending notifications", "complete": "Completed" }
   },

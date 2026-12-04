@@ -90,13 +90,16 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
   const file = canReadDiff && (run.files.includes(selectedFile) ? selectedFile : run.files[0]);
   const totalBatches = Math.max(0, Math.trunc(run.totalBatches || 0));
   const completedBatches = Math.max(0, Math.min(totalBatches, Math.trunc(run.completedBatches || 0)));
-  const progressPercent = totalBatches > 0 ? Math.floor(completedBatches / totalBatches * 100)
+  const totalFiles = Math.max(0, Math.trunc(run.totalFiles || 0));
+  const completedFiles = Math.max(0, Math.min(totalFiles, Math.trunc(run.completedFiles || 0)));
+  const progressPercent = totalFiles > 0 ? completedFiles / totalFiles * 100 : totalBatches > 0 ? completedBatches / totalBatches * 100
     : isDraft || run.status === "completed" ? 100 : 0;
+  const displayedPercent = progressPercent > 0 && progressPercent < 10 ? progressPercent.toFixed(1) : Math.floor(progressPercent);
   const indeterminate = running && totalBatches === 0;
   const phaseLabel = t(`progress.phase.${run.phase}`, { defaultValue: t("progress.phase.queued") });
   const progressLabel = canRetry ? t("progress.stoppedAt", { phase: phaseLabel }) : phaseLabel;
   const batchLabel = totalBatches > 0
-    ? t("progress.batches", { done: completedBatches, total: totalBatches, percent: progressPercent })
+    ? t("progress.batches", { done: completedBatches, total: totalBatches, percent: displayedPercent })
     : t(indeterminate ? "progress.counting" : isDraft || run.status === "completed" ? "progress.finished" : "progress.noBatches");
   const showDelivery = run.status === "completed" && !!run.notifyStatus && run.notifyStatus !== "not-run";
   const deliveryPending = run.status === "completed" && run.notifyStatus === "pending";
@@ -162,6 +165,7 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
             <span className="rd-run-progress-phase">{running && <Loader2 size={13} className="spin" />}{progressLabel}</span>
             <span className="rd-run-progress-count">{batchLabel}</span>
           </div>
+          {totalFiles > 0 && <p className="rd-run-progress-files">{t("progress.files", { done: completedFiles, total: totalFiles })}</p>}
           <div className="rd-run-progress-track" role="progressbar" aria-label={t("progress.label")}
             aria-valuemin={0} aria-valuemax={100} aria-valuenow={indeterminate ? undefined : progressPercent}
             aria-valuetext={`${progressLabel} · ${batchLabel}`} data-indeterminate={indeterminate}>

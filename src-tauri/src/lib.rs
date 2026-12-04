@@ -71,6 +71,8 @@ mod wecom_media;
 mod wecom_skywalking;
 mod wecom_docgen;
 mod reverse_doc;
+mod reverse_doc_batch;
+mod reverse_doc_notice;
 mod reverse_doc_git;
 mod reverse_doc_files;
 mod reverse_doc_model;
