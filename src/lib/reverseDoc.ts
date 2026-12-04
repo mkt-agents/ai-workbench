@@ -1,0 +1,122 @@
+import { tauriInvoke } from "../core/store/helpers";
+import { invocations } from "../core/store/invocations";
+import type { DshModelCatalog, GitScannedRepo } from "../core/types";
+
+export const REVERSE_DOC_UPDATED = "reverse-doc-updated";
+export const REVERSE_DOC_SCAN_DEPTH = 3;
+
+export async function scanReverseDocParent(path: string): Promise<GitScannedRepo[] | null> {
+  if (await invocations.invokeGitIsRepo(path)) return null;
+  const repos = await invocations.invokeGitScanRepos(path, REVERSE_DOC_SCAN_DEPTH);
+  return [...new Map(repos.map((repo) => [reverseDocPathKey(repo.path), repo])).values()];
+}
+
+export const WEBHOOK_SERVICES = ["wecom", "feishu", "dingtalk"] as const;
+export type WebhookService = (typeof WEBHOOK_SERVICES)[number];
+
+export interface ReverseDocSource {
+  path: string;
+  branch: string;
+}
+
+export interface ReverseDocPromptDefaults {
+  systemPrompt: string;
+  qualityPrompt: string;
+}
+
+export interface ReverseDocConfig {
+  id: string;
+  name: string;
+  workspacePath?: string;
+  repoPath: string;
+  docDir: string;
+  sources: ReverseDocSource[];
+  engine: "tianji" | "dsh";
+  modelId: string;
+  dshModel: string;
+  dshEffort: string;
+  systemPrompt: string;
+  qualityPrompt: string;
+  qualityCheck: boolean;
+  scheduleEnabled: boolean;
+  scheduleTime: string;
+  cron: string;
+  webhooks: Record<WebhookService, string>;
+}
+
+export type ReverseDocRunKind = "baseline" | "incremental" | "backfill";
+export type ReverseDocRunRequest =
+  | { kind: "baseline" | "incremental" }
+  | { kind: "backfill"; startDate: string; endDate: string };
+export type ReverseDocRunStatus = "running" | "draft" | "completed" | "failed" | "cancelled" | "discarded";
+export type ReverseDocRunAction = "cancel" | "retry" | "finish" | "discard";
+
+export interface ReverseDocRun {
+  id: string;
+  kind: ReverseDocRunKind;
+  status: ReverseDocRunStatus;
+  phase: string;
+  detail: string;
+  startedAt: string;
+  finishedAt?: string | null;
+  files: string[];
+  baseSha?: string | null;
+  commitSha?: string | null;
+  notifyStatus: string;
+  completedBatches: number;
+  totalBatches: number;
+  skippedFiles: number;
+  startDate?: string | null;
+  endDate?: string | null;
+  sourceHeads?: Record<string, string>;
+  quality?: string;
+  directWrite?: boolean;
+  outputDirectory?: string | null;
+}
+
+export interface ReverseDocProject {
+  config: ReverseDocConfig;
+  baselineReady: boolean;
+  cursors: Record<string, string>;
+  nextRunAt?: string | null;
+  runs: ReverseDocRun[];
+}
+
+export const reverseDoc = {
+  promptDefaults: () => tauriInvoke<ReverseDocPromptDefaults>("reverse_doc_prompt_defaults"),
+  testWebhook: (projectId: string, service: WebhookService, url: string | undefined, requestId: string) =>
+    tauriInvoke<void>("reverse_doc_test_webhook", { projectId, service, url: url ?? null, requestId }),
+  inspect: (path: string) => tauriInvoke<ReverseDocConfig>("reverse_doc_inspect", { path }),
+  projects: () => tauriInvoke<ReverseDocProject[]>("reverse_doc_projects"),
+  dshModels: (path: string, refresh: boolean) => tauriInvoke<DshModelCatalog>("reverse_doc_dsh_models", { path, refresh }),
+  add: (path: string) => tauriInvoke<ReverseDocProject>("reverse_doc_add", { path }),
+  addGroup: (path: string, sourcePaths: string[], targetRepo: string) =>
+    tauriInvoke<ReverseDocProject>("reverse_doc_add_group", { path, sourcePaths, targetRepo }),
+  remove: (projectId: string) => tauriInvoke<void>("reverse_doc_remove", { projectId }),
+  save: (config: ReverseDocConfig) => tauriInvoke<ReverseDocProject>("reverse_doc_save", { config }),
+  start: (projectId: string, request: ReverseDocRunRequest) =>
+    tauriInvoke<string>("reverse_doc_start", { projectId, request }),
+  retry: (projectId: string, runId: string) => tauriInvoke<void>("reverse_doc_retry", { projectId, runId }),
+  cancel: (projectId: string, runId: string) => tauriInvoke<void>("reverse_doc_cancel", { projectId, runId }),
+  finish: (projectId: string, runId: string) => tauriInvoke<void>("reverse_doc_publish", { projectId, runId }),
+  discard: (projectId: string, runId: string) => tauriInvoke<void>("reverse_doc_discard", { projectId, runId }),
+  diff: (projectId: string, runId: string, path: string) =>
+    tauriInvoke<string>("reverse_doc_diff", { projectId, runId, path }),
+  outputDirectory: (projectId: string, runId: string) =>
+    tauriInvoke<string | null>("reverse_doc_draft_directory", { projectId, runId }),
+};
+
+export function isUnfinishedRun(run: ReverseDocRun): boolean {
+  return run.status !== "completed" && run.status !== "discarded";
+}
+
+export function reverseDocPathKey(path: string): string {
+  return path.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+export function formatReverseDocDate(value: string, language: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? value
+    : date.toLocaleString(language, { dateStyle: "medium", timeStyle: "short" });
+}

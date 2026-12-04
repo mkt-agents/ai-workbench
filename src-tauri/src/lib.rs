@@ -70,6 +70,10 @@ mod wecom_biz;
 mod wecom_media;
 mod wecom_skywalking;
 mod wecom_docgen;
+mod reverse_doc;
+mod reverse_doc_git;
+mod reverse_doc_files;
+mod reverse_doc_model;
 mod wecom_dsh;
 mod wecom_dsh_profile;
 mod dsh_workspace_sync;
@@ -202,6 +206,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .manage(DbState { conn: std::sync::Arc::new(Mutex::new(Connection::open_in_memory().expect("failed to create in-memory placeholder"))) })
+        .manage(reverse_doc::Runtime::default())
         .manage(DshState {
             instances: Mutex::new(Vec::new()),
             children: Mutex::new(HashMap::new()),
@@ -800,6 +805,23 @@ pub fn run() {
             wecom_channel::wecom_docgen_reset_cursor,
             wecom_channel::wecom_docgen_apply,
             wecom_channel::wecom_docgen_progress,
+            reverse_doc::reverse_doc_inspect,
+            reverse_doc::reverse_doc_prompt_defaults,
+            reverse_doc::reverse_doc_test_webhook,
+            reverse_doc::reverse_doc_projects,
+            reverse_doc::reverse_doc_dsh_models,
+            reverse_doc::reverse_doc_add,
+            reverse_doc::reverse_doc_add_group,
+            reverse_doc::reverse_doc_remove,
+            reverse_doc::reverse_doc_save,
+            reverse_doc::reverse_doc_context,
+            reverse_doc::reverse_doc_start,
+            reverse_doc::reverse_doc_retry,
+            reverse_doc::reverse_doc_cancel,
+            reverse_doc::reverse_doc_publish,
+            reverse_doc::reverse_doc_discard,
+            reverse_doc::reverse_doc_diff,
+            reverse_doc::reverse_doc_draft_directory,
             wecom_channel::wecom_log_tail,
             wecom_diagnostic_commands::wecom_diagnostics_query,
             wecom_diagnostic_commands::wecom_diagnostic_request,

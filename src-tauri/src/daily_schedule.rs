@@ -89,6 +89,18 @@ where
 
 /// 单循环驱动全部每日 Job（在 setup 里只 spawn 一次）。
 pub fn spawn(app: tauri::AppHandle) {
+    let docs = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = crate::reverse_doc::recover(&docs).await {
+            eprintln!("[reverse-doc] startup recovery failed: {error}");
+        }
+        loop {
+            tokio::time::sleep(Duration::from_secs(TICK_SECS)).await;
+            if let Err(error) = crate::reverse_doc::auto_tick(&docs).await {
+                eprintln!("[reverse-doc] schedule tick failed: {error}");
+            }
+        }
+    });
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(TICK_SECS)).await;
@@ -101,14 +113,8 @@ pub fn spawn(app: tauri::AppHandle) {
             if let Err(e) = crate::trae_quota::auto_tick(&app).await {
                 eprintln!("[trae] auto-checkin tick failed: {e}");
             }
-            // 文档任务可能跑十分钟：独立并发，避免阻塞签到与提醒。
-            let docgen = tauri::async_runtime::spawn(crate::wecom_docgen::auto_tick(app.clone()));
-            // `auto_tick` 只借 AppHandle；spawn 需要 'static，clone 一份交给独立任务。
             if let Err(e) = crate::work_todo_reminder::auto_tick(&app).await {
                 eprintln!("[work-todo] remind tick failed: {e}");
-            }
-            if let Err(e) = docgen.await.unwrap_or_else(|e| Err(e.to_string())) {
-                eprintln!("[wecom] docgen tick failed: {e}");
             }
         }
     });

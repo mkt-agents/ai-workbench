@@ -21,6 +21,7 @@ type Row =
 
 type Props = {
   value: string;
+  labelId?: string;
   groups: GroupedSelectGroup[];
   /** 空值那一项的文字（如「自动…」）；不给就没有空值项 */
   fallbackLabel?: string;
@@ -49,6 +50,7 @@ const MENU_MAX_HEIGHT = 360;
  */
 export default function GroupedSelect({
   value,
+  labelId,
   groups,
   fallbackLabel,
   staleLabel,
@@ -117,8 +119,7 @@ export default function GroupedSelect({
     const hit = rows.findIndex((row) => row.type === "option" && row.option.value === value);
     const first = rows.findIndex((row) => row.type === "option");
     setActive(hit >= 0 ? hit : first);
-    // rows 只由搜索词和候选集合派生，这里按 q 重算就够
-  }, [open, trimmed]);
+  }, [open, rows, value]);
 
   useEffect(() => {
     if (!open) return;
@@ -138,7 +139,7 @@ export default function GroupedSelect({
       const below = window.innerHeight - rect.bottom - MENU_GAP - MENU_MARGIN;
       const above = rect.top - MENU_GAP - MENU_MARGIN;
       const up = below < 200 && above > below;
-      const width = Math.max(rect.width, MENU_MIN_WIDTH);
+      const width = Math.min(Math.max(rect.width, MENU_MIN_WIDTH), window.innerWidth - MENU_MARGIN * 2);
       const left = Math.min(
         Math.max(MENU_MARGIN, rect.left),
         Math.max(MENU_MARGIN, window.innerWidth - width - MENU_MARGIN),
@@ -213,6 +214,7 @@ export default function GroupedSelect({
   const onMenuKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       close(true);
       return;
     }
@@ -239,7 +241,7 @@ export default function GroupedSelect({
       setActive(stops[stops.length - 1]);
       return;
     }
-    if (event.key === "Enter") {
+    if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       const row = rows[active];
       if (row && row.type === "option") choose(row.option.value);
@@ -251,7 +253,7 @@ export default function GroupedSelect({
       ? createPortal(
           <div
             ref={menuRef}
-            className="mp-menu"
+            className={`mp-menu${triggerRef.current?.closest(".modal-overlay") ? " mp-menu-in-modal" : ""}`}
             style={{
               left: pos.left,
               top: pos.top,
@@ -325,6 +327,7 @@ export default function GroupedSelect({
         className="mp-trigger"
         disabled={disabled}
         aria-haspopup="listbox"
+        aria-labelledby={labelId}
         aria-expanded={open}
         title={label}
         onClick={() => {

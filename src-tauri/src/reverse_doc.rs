@@ -1,0 +1,2596 @@
+//! Project-owned documentation jobs write to the selected repository; local snapshots retain diffs.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+
+use chrono::{DateTime, Local, NaiveDateTime, Timelike};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::ai_commands::AIModelConfig;
+use crate::git_commands::{git_stdout, resolve_git_workspace};
+use crate::reverse_doc_files::{self as documents, Snapshot};
+use crate::reverse_doc_git::{self as git, Source, SourceSnapshot};
+use crate::reverse_doc_model::{self as model, Batch, ModelSettings, EVIDENCE_DIR};
+use crate::wecom_docgen::{self, DocgenConfig, WebhookKind};
+use crate::wecom_orchestrator::WecomAgentConfig;
+
+const TARGET_BRANCH: &str = "docs/reverse-engineering";
+const EVENT: &str = "reverse-doc-updated";
+const HISTORY_LIMIT: usize = 30;
+const BATCH_FILES: usize = 12;
+
+#[derive(Default)]
+pub(crate) struct Runtime {
+    jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    destinations: Mutex<HashSet<String>>,
+    scene_model: Mutex<String>,
+    references: Mutex<()>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Webhooks {
+    wecom: String,
+    feishu: String,
+    dingtalk: String,
+}
+
+impl Webhooks {
+    fn test_address(
+        &self,
+        service: WebhookKind,
+        replacement: Option<&str>,
+    ) -> Result<String, String> {
+        let saved = match service {
+            WebhookKind::Wecom => &self.wecom,
+            WebhookKind::Feishu => &self.feishu,
+            WebhookKind::DingTalk => &self.dingtalk,
+        };
+        let address = crate::secret_protect::unprotect_secret(replacement.unwrap_or(saved).trim())?;
+        if address.trim().is_empty() {
+            return Err("请先填写 Webhook 地址".into());
+        }
+        Ok(address)
+    }
+
+    fn configured(&self) -> bool {
+        [&self.wecom, &self.feishu, &self.dingtalk]
+            .iter()
+            .any(|v| !v.is_empty())
+    }
+
+    fn protect(&mut self) -> Result<(), String> {
+        for value in [&mut self.wecom, &mut self.feishu, &mut self.dingtalk] {
+            *value = crate::secret_protect::protect_secret(value.trim())?;
+        }
+        Ok(())
+    }
+
+    fn notification_config(&self) -> Result<Option<DocgenConfig>, String> {
+        if !self.configured() {
+            return Ok(None);
+        }
+        Ok(Some(DocgenConfig {
+            webhook_url: crate::secret_protect::unprotect_secret(&self.wecom)?,
+            webhook_feishu: crate::secret_protect::unprotect_secret(&self.feishu)?,
+            webhook_dingtalk: crate::secret_protect::unprotect_secret(&self.dingtalk)?,
+            ..Default::default()
+        }))
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectConfig {
+    id: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    workspace_path: String,
+    repo_path: String,
+    doc_dir: String,
+    #[serde(default, skip_serializing)]
+    target_branch: String,
+    sources: Vec<Source>,
+    engine: String,
+    model_id: String,
+    dsh_model: String,
+    dsh_effort: String,
+    system_prompt: String,
+    quality_prompt: String,
+    quality_check: bool,
+    schedule_enabled: bool,
+    schedule_time: String,
+    cron: String,
+    #[serde(default, skip_serializing)]
+    auto_push: bool,
+    webhooks: Webhooks,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Kind {
+    Baseline,
+    Incremental,
+    Backfill,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline",
+            Self::Incremental => "incremental",
+            Self::Backfill => "backfill",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Baseline => "全量建档",
+            Self::Incremental => "增量更新",
+            Self::Backfill => "历史补录",
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Request {
+    kind: Kind,
+    start_date: Option<String>,
+    end_date: Option<String>,
+}
+
+impl Request {
+    fn dates(&self) -> Result<(chrono::NaiveDate, chrono::NaiveDate), String> {
+        git::date_range(
+            self.start_date.as_deref().unwrap_or_default(),
+            self.end_date.as_deref().unwrap_or_default(),
+        )
+    }
+
+    fn date_label(&self, created_at: &str) -> String {
+        if self.kind == Kind::Backfill {
+            return format!(
+                "{} ~ {}",
+                self.start_date.as_deref().unwrap_or_default(),
+                self.end_date.as_deref().unwrap_or_default()
+            );
+        }
+        created_at.get(..10).unwrap_or(created_at).to_owned()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Status {
+    Running,
+    Draft,
+    Completed,
+    Failed,
+    Cancelled,
+    Discarded,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunView {
+    id: String,
+    kind: Kind,
+    status: Status,
+    phase: String,
+    detail: String,
+    started_at: String,
+    finished_at: Option<String>,
+    files: Vec<String>,
+    base_sha: Option<String>,
+    commit_sha: Option<String>,
+    push_status: String,
+    notify_status: String,
+    completed_batches: usize,
+    total_batches: usize,
+    skipped_files: usize,
+    start_date: Option<String>,
+    end_date: Option<String>,
+    #[serde(default)]
+    source_heads: BTreeMap<String, String>,
+    #[serde(default)]
+    quality: String,
+    #[serde(default)]
+    auto_push: bool,
+    #[serde(default)]
+    notifications_configured: bool,
+    #[serde(default)]
+    direct_write: bool,
+    #[serde(default)]
+    output_directory: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Run {
+    view: RunView,
+    request: Request,
+    config: ProjectConfig,
+    #[serde(default)]
+    batches: Vec<Batch>,
+    #[serde(default)]
+    summaries: Vec<String>,
+    #[serde(default)]
+    snapshots: Vec<SourceSnapshot>,
+    expected_tip: Option<String>,
+    checkpoint: Option<String>,
+    prepared: bool,
+    publishing: bool,
+    #[serde(default)]
+    cleanup_pending: bool,
+    #[serde(default)]
+    before_documents: Option<Snapshot>,
+    #[serde(default)]
+    latest_documents: Option<Snapshot>,
+    #[serde(default)]
+    legacy_destinations: BTreeMap<String, String>,
+}
+
+impl Run {
+    fn unfinished(&self) -> bool {
+        matches!(
+            self.view.status,
+            Status::Running | Status::Draft | Status::Failed | Status::Cancelled
+        )
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Project {
+    config: ProjectConfig,
+    #[serde(default)]
+    removed: bool,
+    // A cursor belongs to both the actual source repo path and its selected branch.
+    cursors: BTreeMap<String, String>,
+    #[serde(default)]
+    cursor_branches: BTreeMap<String, String>,
+    baseline_ready: bool,
+    last_slot: Option<NaiveDateTime>,
+    runs: Vec<Run>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectView {
+    config: ProjectConfig,
+    baseline_ready: bool,
+    cursors: BTreeMap<String, String>,
+    next_run_at: Option<String>,
+    runs: Vec<RunView>,
+}
+
+impl Project {
+    fn new(config: ProjectConfig) -> Self {
+        Self {
+            config,
+            removed: false,
+            cursors: BTreeMap::new(),
+            cursor_branches: BTreeMap::new(),
+            baseline_ready: false,
+            last_slot: None,
+            runs: Vec::new(),
+        }
+    }
+
+    fn remove_from_workbench(&mut self) -> Result<(), String> {
+        if self
+            .runs
+            .iter()
+            .any(|run| run.view.status == Status::Running)
+        {
+            return Err("请先停止当前任务，再移除工作区".into());
+        }
+        self.removed = true;
+        self.config.schedule_enabled = false;
+        // A pending delivery left by an interrupted app will not run after removal.
+        for run in &mut self.runs {
+            for status in [&mut run.view.push_status, &mut run.view.notify_status] {
+                if status == "pending" {
+                    *status = "fail".into();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_to_workbench(&mut self) {
+        self.removed = false;
+    }
+
+    fn view(self) -> ProjectView {
+        let next_run_at = (self.config.schedule_enabled && self.baseline_ready)
+            .then(|| next_slot(&self.config, Local::now()))
+            .flatten()
+            .map(|time| time.format("%Y-%m-%d %H:%M").to_string());
+        ProjectView {
+            config: self.config,
+            baseline_ready: self.baseline_ready,
+            cursors: self.cursors,
+            next_run_at,
+            runs: self.runs.into_iter().map(|r| r.view).collect(),
+        }
+    }
+
+    fn run(&self, run_id: &str) -> Result<&Run, String> {
+        self.runs
+            .iter()
+            .find(|r| r.view.id == run_id)
+            .ok_or_else(|| "运行记录不存在".into())
+    }
+
+    fn run_mut(&mut self, run_id: &str) -> Result<&mut Run, String> {
+        self.runs
+            .iter_mut()
+            .find(|r| r.view.id == run_id)
+            .ok_or_else(|| "运行记录不存在".into())
+    }
+}
+
+fn db_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS reverse_doc_projects (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS reverse_doc_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn decode_project(data: String) -> Result<Project, String> {
+    serde_json::from_str(&data).map_err(|e| format!("读取文档项目数据失败：{e}"))
+}
+
+fn load(conn: &Connection, id: &str) -> Result<Option<Project>, String> {
+    conn.query_row(
+        "SELECT data FROM reverse_doc_projects WHERE id = ?1",
+        [id],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(|e| e.to_string())?
+    .map(decode_project)
+    .transpose()
+}
+
+fn load_all(conn: &Connection) -> Result<Vec<Project>, String> {
+    let mut stmt = conn
+        .prepare("SELECT data FROM reverse_doc_projects ORDER BY rowid")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    rows.map(|row| decode_project(row.map_err(|e| e.to_string())?))
+        .collect()
+}
+
+fn load_visible(conn: &Connection) -> Result<Vec<Project>, String> {
+    Ok(load_all(conn)?
+        .into_iter()
+        .filter(|project| !project.removed)
+        .collect())
+}
+
+fn save(conn: &Connection, project: &Project) -> Result<(), String> {
+    let data = serde_json::to_string(project).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO reverse_doc_projects (id, data) VALUES (?1, ?2)
+        ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        params![project.config.id, data],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn with_db<T>(
+    app: &AppHandle,
+    f: impl FnOnce(&Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    let state = app.state::<crate::DbState>();
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db_schema(&conn)?;
+    f(&conn)
+}
+
+fn project(app: &AppHandle, id: &str) -> Result<Project, String> {
+    with_db(app, |conn| {
+        load(conn, id)?
+            .filter(|project| !project.removed)
+            .ok_or_else(|| "文档项目不存在".into())
+    })
+}
+
+fn change<T>(
+    app: &AppHandle,
+    id: &str,
+    edit: impl FnOnce(&mut Project) -> Result<T, String>,
+) -> Result<T, String> {
+    let value = with_db(app, |conn| {
+        let mut project = load(conn, id)?.ok_or("文档项目不存在")?;
+        let value = edit(&mut project)?;
+        save(conn, &project)?;
+        Ok(value)
+    })?;
+    let _ = app.emit(EVENT, id);
+    Ok(value)
+}
+
+fn edit_run<T>(
+    app: &AppHandle,
+    id: &str,
+    run_id: &str,
+    edit: impl FnOnce(&mut Run) -> Result<T, String>,
+) -> Result<T, String> {
+    change(app, id, |project| edit(project.run_mut(run_id)?))
+}
+
+fn update_phase(
+    app: &AppHandle,
+    id: &str,
+    run_id: &str,
+    phase: &str,
+    detail: &str,
+) -> Result<(), String> {
+    edit_run(app, id, run_id, |run| {
+        run.view.phase = phase.into();
+        run.view.detail = detail.into();
+        Ok(())
+    })
+}
+
+fn now_text() -> String {
+    Local::now().to_rfc3339()
+}
+
+fn for_id(path: &str) -> String {
+    let key = if cfg!(windows) {
+        path.replace('\\', "/").to_lowercase()
+    } else {
+        path.to_owned()
+    };
+    format!("{:x}", Sha256::digest(key.as_bytes()))
+}
+
+fn directory_root(path: &str) -> Result<String, String> {
+    let path = Path::new(path)
+        .canonicalize()
+        .map_err(|e| format!("无法读取工作区目录：{e}"))?;
+    if !path.is_dir() {
+        return Err("工作区路径必须是目录".into());
+    }
+    let path = if cfg!(windows) {
+        crate::git_commands::strip_verbatim_prefix(path)
+    } else {
+        path
+    };
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| "工作区目录包含无效字符".into())
+}
+
+fn workspace_contains(workspace: &str, repo: &str) -> bool {
+    let normalize = |path: &str| {
+        if cfg!(windows) {
+            path.replace('\\', "/").to_lowercase()
+        } else {
+            path.into()
+        }
+    };
+    Path::new(&normalize(repo)).starts_with(normalize(workspace))
+}
+
+fn project_name(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|p| p.to_str())
+        .unwrap_or(path)
+}
+
+fn default_doc_dir(repo: &str) -> &'static str {
+    ["doc", "docs"]
+        .into_iter()
+        .find(|dir| Path::new(repo).join(dir).is_dir())
+        .unwrap_or("doc")
+}
+
+fn new_config(path: &str) -> Result<ProjectConfig, String> {
+    let (repo_path, branch) = git::inspect(path)?;
+    let doc_dir = default_doc_dir(&repo_path);
+    let source_branch = if branch == TARGET_BRANCH {
+        let upstream = git_stdout(
+            &repo_path,
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "refs/remotes/origin/HEAD",
+            ],
+        )
+        .ok();
+        let preferred = upstream
+            .as_deref()
+            .and_then(|name| name.strip_prefix("origin/"));
+        let candidate = preferred
+            .into_iter()
+            .chain(["main", "master", "release"])
+            .find(|candidate| {
+                *candidate != TARGET_BRANCH
+                    && git::target_tip(&repo_path, candidate).is_ok_and(|tip| tip.is_some())
+            })
+            .unwrap_or(&branch)
+            .to_owned();
+        candidate
+    } else {
+        branch
+    };
+    Ok(ProjectConfig {
+        id: for_id(&repo_path),
+        name: project_name(&repo_path).into(),
+        workspace_path: String::new(),
+        sources: vec![Source {
+            path: repo_path.clone(),
+            branch: source_branch,
+        }],
+        repo_path,
+        doc_dir: doc_dir.into(),
+        target_branch: String::new(),
+        engine: "tianji".into(),
+        model_id: String::new(),
+        dsh_model: String::new(),
+        dsh_effort: String::new(),
+        system_prompt: String::new(),
+        quality_prompt: String::new(),
+        quality_check: true,
+        schedule_enabled: false,
+        schedule_time: "23:00".into(),
+        cron: String::new(),
+        auto_push: false,
+        webhooks: Webhooks::default(),
+    })
+}
+
+fn normalize_doc_dir(repo: &str, value: &str) -> Result<String, String> {
+    let input = value.trim().replace('\\', "/");
+    let root = repo.replace('\\', "/");
+    let relative = if Path::new(&input).is_absolute() {
+        Path::new(&input)
+            .strip_prefix(&root)
+            .map_err(|_| "文档目录必须位于文档仓内")?
+            .to_str()
+            .ok_or("文档目录不是有效路径")?
+    } else {
+        input.as_str()
+    };
+    let parts: Vec<_> = relative.trim_end_matches('/').split('/').collect();
+    if !model::relative_path(relative.trim_end_matches('/'))
+        || parts[0].eq_ignore_ascii_case(EVIDENCE_DIR)
+    {
+        return Err("请填写仓库内的文档相对目录（例如 doc）".into());
+    }
+    Ok(parts.join("/"))
+}
+
+fn normalize_config(mut config: ProjectConfig) -> Result<ProjectConfig, String> {
+    let root = git::repo_root(&config.repo_path)?;
+    config.repo_path = root.clone();
+    if !config.workspace_path.is_empty() {
+        config.workspace_path = directory_root(&config.workspace_path)?;
+        if !workspace_contains(&config.workspace_path, &root) {
+            return Err("文档仓必须位于所选工作区内".into());
+        }
+    }
+    let identity = if config.workspace_path.is_empty() {
+        &root
+    } else {
+        &config.workspace_path
+    };
+    config.id = for_id(identity);
+    config.name = config.name.trim().to_owned();
+    if config.name.is_empty() {
+        config.name = project_name(identity).to_owned();
+    }
+    config.doc_dir = normalize_doc_dir(&root, &config.doc_dir)?;
+    config.target_branch.clear();
+    config.auto_push = false;
+    if config.sources.is_empty() {
+        let (_, branch) = git::inspect(&root)?;
+        config.sources.push(Source { path: root, branch });
+    }
+    let mut seen = HashSet::new();
+    for source in &mut config.sources {
+        let path = git::repo_root(&source.path)?;
+        if !config.workspace_path.is_empty() && !workspace_contains(&config.workspace_path, &path) {
+            return Err(format!("来源仓必须位于所选工作区内：{path}"));
+        }
+        if !seen.insert(for_id(&path)) {
+            return Err(format!("同一来源仓只能选择一次：{path}"));
+        }
+        source.path = path;
+        source.branch = if source.branch.trim().is_empty() {
+            git::inspect(&source.path)?.1
+        } else {
+            source.branch.trim().into()
+        };
+        git_stdout(
+            &source.path,
+            &["check-ref-format", "--branch", &source.branch],
+        )?;
+        if git::target_tip(&source.path, &source.branch)?.is_none() {
+            return Err(format!(
+                "找不到来源分支 {}（{}）",
+                source.branch, source.path
+            ));
+        }
+    }
+    if !matches!(config.engine.as_str(), "tianji" | "dsh") {
+        return Err("请选择天玑或 DeepSeek Harness".into());
+    }
+    config.system_prompt =
+        model::normalize_prompt_override(&config.system_prompt, model::DEFAULT_SYSTEM_PROMPT);
+    config.quality_prompt =
+        model::normalize_prompt_override(&config.quality_prompt, model::DEFAULT_QUALITY_PROMPT);
+    config.schedule_time = config.schedule_time.trim().into();
+    if crate::daily_schedule::parse_hhmm(&config.schedule_time).is_none() {
+        return Err("每日运行时间无效".into());
+    }
+    config.cron = config.cron.trim().into();
+    if !config.cron.is_empty() {
+        validate_cron(&config.cron)?;
+    }
+    config.webhooks.protect()?;
+    Ok(config)
+}
+
+fn time_on(date: chrono::NaiveDate, time: &str) -> Option<NaiveDateTime> {
+    let minutes = crate::daily_schedule::parse_hhmm(time)?;
+    date.and_hms_opt(minutes / 60, minutes % 60, 0)
+}
+
+fn validate_cron(cron: &str) -> Result<(), String> {
+    let fields: Vec<_> = cron.split_whitespace().collect();
+    if fields.len() != 5 {
+        return Err("Cron 表达式须包含分、时、日、月、周五段".into());
+    }
+    for (index, field) in fields.into_iter().enumerate() {
+        for alternative in field.split(',') {
+            if alternative.is_empty() {
+                return Err("Cron 表达式含空项".into());
+            }
+            let mut single = ["*"; 5];
+            single[index] = alternative;
+            wecom_docgen::cron_matches(&single.join(" "), Local::now())?;
+        }
+    }
+    Ok(())
+}
+
+fn latest_slot(time: &str, cron: &str, now: DateTime<Local>) -> Option<NaiveDateTime> {
+    if cron.is_empty() {
+        let today = time_on(now.date_naive(), time)?;
+        return if now.naive_local() >= today {
+            Some(today)
+        } else {
+            time_on(now.date_naive().pred_opt()?, time)
+        };
+    }
+    let minute = now.with_second(0)?.with_nanosecond(0)?;
+    // A full leap-year cycle covers even annual schedules on February 29; skip whole days first.
+    find_cron_slot(cron, minute, -1)
+}
+
+fn next_slot(config: &ProjectConfig, now: DateTime<Local>) -> Option<NaiveDateTime> {
+    if config.cron.is_empty() {
+        let today = time_on(now.date_naive(), &config.schedule_time)?;
+        return if now.naive_local() < today {
+            Some(today)
+        } else {
+            time_on(now.date_naive().succ_opt()?, &config.schedule_time)
+        };
+    }
+    let minute = now.with_second(0)?.with_nanosecond(0)? + chrono::Duration::minutes(1);
+    find_cron_slot(&config.cron, minute, 1)
+}
+
+fn find_cron_slot(cron: &str, start: DateTime<Local>, direction: i64) -> Option<NaiveDateTime> {
+    use chrono::TimeZone;
+    let fields: Vec<_> = cron.split_whitespace().collect();
+    if fields.len() != 5 {
+        return None;
+    }
+    let calendar = format!("* * {} {} {}", fields[2], fields[3], fields[4]);
+    let mut day = start.date_naive();
+    for offset in 0..=1462 {
+        let noon = Local
+            .from_local_datetime(&day.and_hms_opt(12, 0, 0)?)
+            .earliest();
+        if noon.is_some_and(|at| wecom_docgen::cron_matches(&calendar, at).unwrap_or(false)) {
+            let bound = start.hour() * 60 + start.minute();
+            for slot in 0..1440 {
+                let minute = if direction < 0 { 1439 - slot } else { slot };
+                if offset == 0
+                    && ((direction < 0 && minute > bound) || (direction > 0 && minute < bound))
+                {
+                    continue;
+                }
+                let ts = day.and_hms_opt(minute / 60, minute % 60, 0)?;
+                if Local
+                    .from_local_datetime(&ts)
+                    .earliest()
+                    .is_some_and(|at| wecom_docgen::cron_matches(cron, at).unwrap_or(false))
+                {
+                    return Some(ts);
+                }
+            }
+        }
+        day = if direction < 0 {
+            day.pred_opt()?
+        } else {
+            day.succ_opt()?
+        };
+    }
+    None
+}
+
+fn advance_cursors(
+    cursors: &mut BTreeMap<String, String>,
+    kind: Kind,
+    heads: &BTreeMap<String, String>,
+) {
+    if kind != Kind::Backfill {
+        cursors.extend(heads.clone());
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PromptDefaults {
+    system_prompt: &'static str,
+    quality_prompt: &'static str,
+}
+
+#[tauri::command]
+pub(crate) fn reverse_doc_prompt_defaults() -> PromptDefaults {
+    PromptDefaults {
+        system_prompt: model::DEFAULT_SYSTEM_PROMPT,
+        quality_prompt: model::DEFAULT_QUALITY_PROMPT,
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_test_webhook(
+    app: AppHandle,
+    project_id: String,
+    service: WebhookKind,
+    url: Option<String>,
+    request_id: String,
+) -> Result<(), String> {
+    let _guard = crate::cancellation::CancelGuard::new(&request_id);
+    let config = project(&app, &project_id)?.config;
+    let address = config.webhooks.test_address(service, url.as_deref())?;
+    let _ = app.emit(
+        "reverse-doc-webhook-progress",
+        serde_json::json!({ "requestId": request_id }),
+    );
+    let message = format!(
+        "✅ AI Workbench Webhook 检测\n\n项目「{}」的发布通知通道可用。\n\n检测时间：{}",
+        config.name,
+        Local::now().format("%Y-%m-%d %H:%M:%S")
+    );
+    let send = wecom_docgen::send_webhook_kind(service, &address, &message);
+    tokio::pin!(send);
+    let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
+    loop {
+        tokio::select! {
+            biased;
+            _ = interval.tick() => {
+                if crate::cancellation::is_cancelled(&request_id) {
+                    return Err("Webhook 检测已取消".into());
+                }
+            }
+            result = &mut send => return result,
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_inspect(path: String) -> Result<ProjectConfig, String> {
+    tokio::task::spawn_blocking(move || new_config(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_projects(app: AppHandle) -> Result<Vec<ProjectView>, String> {
+    Ok(with_db(&app, load_visible)?
+        .into_iter()
+        .map(Project::view)
+        .collect())
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_dsh_models(
+    path: String,
+    refresh: bool,
+) -> Result<crate::wecom_dsh::DshModelCatalog, String> {
+    static CATALOG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let workspace = tokio::task::spawn_blocking(move || git::repo_root(&path))
+        .await
+        .map_err(|error| error.to_string())??;
+    let _lease = CATALOG_LOCK.lock().await;
+    let engine = crate::wecom_dsh::DshEngine::with_tag("reverse-doc-catalog");
+    engine
+        .configure(
+            crate::wecom_dsh::Tier::Read,
+            workspace,
+            String::new(),
+            String::new(),
+        )
+        .await;
+    let result = match engine.ensure_ready().await {
+        Ok(()) => engine.models(refresh).await,
+        Err(error) => Err(error),
+    };
+    engine.stop().await;
+    result
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_add(app: AppHandle, path: String) -> Result<ProjectView, String> {
+    let root = tokio::task::spawn_blocking(move || git::repo_root(&path))
+        .await
+        .map_err(|err| err.to_string())??;
+    let id = for_id(&root);
+    let view = match with_db(&app, |conn| load(conn, &id))? {
+        Some(project) if !project.removed => project.view(),
+        Some(_) => change(&app, &id, |project| {
+            project.restore_to_workbench();
+            Ok(project.clone().view())
+        })?,
+        None => {
+            let config = tokio::task::spawn_blocking(move || new_config(&root))
+                .await
+                .map_err(|err| err.to_string())??;
+            with_db(&app, |conn| {
+                if let Some(project) = load(conn, &id)? {
+                    if project.removed {
+                        return Err("此工作区刚被移除，请重新添加".into());
+                    }
+                    return Ok(project.view());
+                }
+                let project = Project::new(config);
+                save(conn, &project)?;
+                Ok(project.view())
+            })?
+        }
+    };
+    let _ = app.emit(EVENT, id);
+    Ok(view)
+}
+
+fn hide_unused_children(
+    conn: &Connection,
+    group: &ProjectConfig,
+    dirs: &HashMap<String, String>,
+) -> Result<(), String> {
+    for source in &group.sources {
+        let id = for_id(&source.path);
+        if id == group.id {
+            continue;
+        }
+        let Some(mut child) = load(conn, &id)? else {
+            continue;
+        };
+        let cfg = &child.config;
+        if child.removed
+            || child.baseline_ready
+            || !child.runs.is_empty()
+            || !child.cursors.is_empty()
+            || !cfg.workspace_path.is_empty()
+            || cfg.name != project_name(&source.path)
+            || dirs.get(&source.path) != Some(&cfg.doc_dir)
+            || cfg.sources.len() != 1
+            || cfg.sources[0].path != source.path
+            || cfg.sources[0].branch != source.branch
+            || cfg.engine != "tianji"
+            || !cfg.model_id.is_empty()
+            || !cfg.dsh_model.is_empty()
+            || !cfg.dsh_effort.is_empty()
+            || !cfg.system_prompt.is_empty()
+            || !cfg.quality_prompt.is_empty()
+            || !cfg.quality_check
+            || cfg.schedule_enabled
+            || cfg.schedule_time != "23:00"
+            || !cfg.cron.is_empty()
+            || cfg.webhooks.configured()
+        {
+            continue;
+        }
+        child.remove_from_workbench()?;
+        save(conn, &child)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_add_group(
+    app: AppHandle,
+    path: String,
+    source_paths: Vec<String>,
+    target_repo: String,
+) -> Result<ProjectView, String> {
+    let root = tokio::task::spawn_blocking(move || directory_root(&path))
+        .await
+        .map_err(|e| e.to_string())??;
+    let id = for_id(&root);
+    if let Some(view) = with_db(&app, |conn| restore_existing_group(conn, &id))? {
+        let _ = app.emit(EVENT, id);
+        return Ok(view);
+    }
+    let (config, default_dirs) =
+        tokio::task::spawn_blocking(move || group_config(root, source_paths, target_repo))
+            .await
+            .map_err(|e| e.to_string())??;
+    let view = with_db(&app, |conn| {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let view = if let Some(view) = restore_existing_group(&tx, &config.id)? {
+            view
+        } else {
+            let group = Project::new(config);
+            save(&tx, &group)?;
+            hide_unused_children(&tx, &group.config, &default_dirs)?;
+            group.view()
+        };
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(view)
+    })?;
+    let _ = app.emit(EVENT, id);
+    Ok(view)
+}
+
+fn restore_existing_group(conn: &Connection, id: &str) -> Result<Option<ProjectView>, String> {
+    let Some(mut project) = load(conn, id)? else {
+        return Ok(None);
+    };
+    if project.removed {
+        project.restore_to_workbench();
+        save(conn, &project)?;
+    }
+    Ok(Some(project.view()))
+}
+
+fn group_config(
+    root: String,
+    paths: Vec<String>,
+    target: String,
+) -> Result<(ProjectConfig, HashMap<String, String>), String> {
+    if paths.is_empty() {
+        return Err("请至少选择一个来源仓库".into());
+    }
+    let target = git::repo_root(&target)?;
+    let mut members = paths
+        .into_iter()
+        .map(|path| new_config(&path).map_err(|e| format!("{path}：{e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let doc_index = members
+        .iter()
+        .position(|item| item.repo_path == target)
+        .ok_or("请从已选仓库中选择文档仓")?;
+    let mut config = members[doc_index].clone();
+    let dirs = members
+        .iter()
+        .map(|item| (item.repo_path.clone(), item.doc_dir.clone()))
+        .collect();
+    config.id = for_id(&root);
+    config.name = project_name(&root).into();
+    config.workspace_path = root;
+    config.sources = members
+        .iter_mut()
+        .flat_map(|item| std::mem::take(&mut item.sources))
+        .collect();
+    let mut seen = HashSet::new();
+    for source in &config.sources {
+        if !workspace_contains(&config.workspace_path, &source.path)
+            || !seen.insert(for_id(&source.path))
+        {
+            return Err(format!("来源仓重复或位于所选工作区之外：{}", source.path));
+        }
+    }
+    Ok((config, dirs))
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_remove(app: AppHandle, project_id: String) -> Result<(), String> {
+    let _guard = acquire(&app, &project_id)?;
+    change(&app, &project_id, Project::remove_from_workbench)
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_save(
+    app: AppHandle,
+    config: ProjectConfig,
+) -> Result<ProjectView, String> {
+    let config = tokio::task::spawn_blocking(move || normalize_config(config))
+        .await
+        .map_err(|e| e.to_string())??;
+    let id = config.id.clone();
+    let view = with_db(&app, |conn| {
+        let mut current = load(conn, &id)?.unwrap_or_else(|| Project::new(config.clone()));
+        if current.removed {
+            return Err("工作区已移除，请重新添加后再修改设置".into());
+        }
+        let destination_changed = current.config.repo_path != config.repo_path
+            || current.config.doc_dir != config.doc_dir;
+        let sources_changed = current.config.sources.len() != config.sources.len()
+            || current
+                .config
+                .sources
+                .iter()
+                .zip(&config.sources)
+                .any(|(old, new)| old.path != new.path || old.branch != new.branch);
+        if (destination_changed || sources_changed) && current.runs.iter().any(Run::unfinished) {
+            return Err("请先处理当前运行，再更改来源仓、文档仓或目录".into());
+        }
+        if destination_changed {
+            current.baseline_ready = false;
+            current.cursors.clear();
+            current.cursor_branches.clear();
+        }
+        for source in &current.config.sources {
+            if !config
+                .sources
+                .iter()
+                .any(|next| next.path == source.path && next.branch == source.branch)
+            {
+                current.cursors.remove(&source.path);
+                current.cursor_branches.remove(&source.path);
+            }
+        }
+        if (!current.config.schedule_enabled && config.schedule_enabled)
+            || current.config.schedule_time != config.schedule_time
+            || current.config.cron != config.cron
+        {
+            current.last_slot = Some(Local::now().naive_local());
+        }
+        current.config = config;
+        save(conn, &current)?;
+        Ok(current.view())
+    })?;
+    let _ = app.emit(EVENT, id);
+    Ok(view)
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_context(
+    app: AppHandle,
+    scene_model_id: String,
+    legacy: Option<ProjectConfig>,
+) -> Result<(), String> {
+    let runtime = app.state::<Runtime>();
+    *runtime.scene_model.lock().map_err(|e| e.to_string())? = scene_model_id;
+    let Some(mut legacy) = legacy else {
+        return Ok(());
+    };
+    let migrated = with_db(&app, |conn| {
+        conn.query_row(
+            "SELECT value FROM reverse_doc_meta WHERE key = 'legacy_import'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map(|v| v.is_some())
+        .map_err(|e| e.to_string())
+    })?;
+    if migrated {
+        return Ok(());
+    }
+    let legacy = tokio::task::spawn_blocking(move || {
+        let old_root = legacy.repo_path.clone();
+        let doc_repo = resolve_git_workspace(&old_root, &legacy.doc_dir)?;
+        if doc_repo != old_root
+            && !Path::new(&legacy.doc_dir).is_absolute()
+            && Path::new(&old_root).join(&legacy.doc_dir).is_dir()
+        {
+            legacy.doc_dir = Path::new(&old_root)
+                .join(&legacy.doc_dir)
+                .to_string_lossy()
+                .into_owned();
+        }
+        legacy.repo_path = doc_repo;
+        normalize_config(legacy)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let id = legacy.id.clone();
+    with_db(&app, |conn| {
+        if load(conn, &id)?.is_none() {
+            save(conn, &Project::new(legacy))?;
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO reverse_doc_meta (key, value) VALUES ('legacy_import', ?1)",
+            [&id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
+    let _ = app.emit(EVENT, id);
+    Ok(())
+}
+
+fn new_run(config: ProjectConfig, request: Request) -> Run {
+    Run {
+        view: RunView {
+            id: format!("{:032x}", rand::random::<u128>()),
+            kind: request.kind,
+            status: Status::Running,
+            phase: "collect".into(),
+            detail: "正在确定来源仓版本和采集范围".into(),
+            started_at: now_text(),
+            finished_at: None,
+            files: Vec::new(),
+            base_sha: None,
+            commit_sha: None,
+            push_status: "not-run".into(),
+            notify_status: "not-run".into(),
+            completed_batches: 0,
+            total_batches: 0,
+            skipped_files: 0,
+            start_date: request.start_date.clone(),
+            end_date: request.end_date.clone(),
+            source_heads: BTreeMap::new(),
+            quality: String::new(),
+            auto_push: config.auto_push,
+            notifications_configured: config.webhooks.configured(),
+            direct_write: true,
+            output_directory: Some(
+                Path::new(&config.repo_path)
+                    .join(&config.doc_dir)
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        },
+        request,
+        config,
+        batches: Vec::new(),
+        summaries: Vec::new(),
+        snapshots: Vec::new(),
+        expected_tip: None,
+        checkpoint: None,
+        prepared: false,
+        publishing: false,
+        cleanup_pending: false,
+        before_documents: None,
+        latest_documents: None,
+        legacy_destinations: BTreeMap::new(),
+    }
+}
+
+fn acquire(app: &AppHandle, project_id: &str) -> Result<JobGuard, String> {
+    let state = app.state::<Runtime>();
+    let mut jobs = state.jobs.lock().map_err(|e| e.to_string())?;
+    if jobs.contains_key(project_id) {
+        return Err("此项目已有运行中的任务".into());
+    }
+    let cfg = project(app, project_id)?.config;
+    let destination = for_id(&cfg.repo_path);
+    let mut destinations = state.destinations.lock().map_err(|e| e.to_string())?;
+    if !destinations.insert(destination.clone()) {
+        return Err("另一个工作区正在写入同一文档仓库，请稍后重试".into());
+    }
+    let flag = Arc::new(AtomicBool::new(false));
+    jobs.insert(project_id.to_owned(), flag.clone());
+    Ok(JobGuard {
+        app: app.clone(),
+        id: project_id.into(),
+        flag,
+        destination,
+    })
+}
+
+struct JobGuard {
+    app: AppHandle,
+    id: String,
+    flag: Arc<AtomicBool>,
+    destination: String,
+}
+
+impl JobGuard {
+    fn terminal<T>(&self, edit: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let state = self.app.state::<Runtime>();
+        let mut jobs = state.jobs.lock().map_err(|e| e.to_string())?;
+        let result = edit()?;
+        jobs.remove(&self.id);
+        if let Ok(mut destinations) = state.destinations.lock() {
+            destinations.remove(&self.destination);
+        }
+        Ok(result)
+    }
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        if let Ok(mut jobs) = self.app.state::<Runtime>().jobs.lock() {
+            if jobs
+                .get(&self.id)
+                .is_some_and(|flag| Arc::ptr_eq(flag, &self.flag))
+            {
+                jobs.remove(&self.id);
+                if let Ok(mut destinations) = self.app.state::<Runtime>().destinations.lock() {
+                    destinations.remove(&self.destination);
+                }
+            }
+        }
+    }
+}
+
+fn start(
+    app: AppHandle,
+    id: String,
+    request: Request,
+    slot: Option<NaiveDateTime>,
+) -> Result<String, String> {
+    if request.kind == Kind::Backfill {
+        request.dates()?;
+    }
+    let guard = acquire(&app, &id)?;
+    let run_id = change(&app, &id, |project| {
+        if project.removed {
+            return Err("工作区已移除，请重新添加".into());
+        }
+        if project.runs.iter().any(Run::unfinished) {
+            return Err("请先处理当前草稿或失败任务".into());
+        }
+        if request.kind == Kind::Incremental && !project.baseline_ready {
+            return Err("请先确认全量建档".into());
+        }
+        if let Some(slot) = slot {
+            if !project.config.schedule_enabled
+                || project.last_slot.is_some_and(|last| last >= slot)
+            {
+                return Err("此计划已关闭或已执行".into());
+            }
+            project.last_slot = Some(slot);
+        }
+        let run = new_run(project.config.clone(), request);
+        let run_id = run.view.id.clone();
+        project.runs.insert(0, run);
+        let mut index = 0;
+        project.runs.retain(|run| {
+            index += 1;
+            index <= HISTORY_LIMIT || run.cleanup_pending
+        });
+        Ok(run_id)
+    })?;
+    spawn_job(guard, run_id.clone());
+    Ok(run_id)
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_start(
+    app: AppHandle,
+    project_id: String,
+    request: Request,
+) -> Result<String, String> {
+    start(app, project_id, request, None)
+}
+
+fn spawn_job(guard: JobGuard, run_id: String) {
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = run_job(&guard, &run_id).await {
+            let status = if guard.flag.load(Ordering::Acquire) {
+                Status::Cancelled
+            } else {
+                Status::Failed
+            };
+            let result = guard.terminal(|| {
+                edit_run(&guard.app, &guard.id, &run_id, |run| {
+                    run.view.status = status;
+                    run.view.detail = error;
+                    run.view.finished_at = Some(now_text());
+                    Ok(())
+                })
+            });
+            if let Err(e) = result {
+                eprintln!("[reverse-doc] save failed job: {e}");
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_retry(
+    app: AppHandle,
+    project_id: String,
+    run_id: String,
+) -> Result<(), String> {
+    let guard = acquire(&app, &project_id)?;
+    let retry_publish = change(&app, &project_id, |project| {
+        if project.removed {
+            return Err("工作区已移除，请重新添加".into());
+        }
+        let current = project.config.clone();
+        let run = project.run_mut(&run_id)?;
+        if run.view.status == Status::Completed && run.view.notify_status == "fail" {
+            return Ok(true);
+        }
+        if !matches!(run.view.status, Status::Failed | Status::Cancelled) {
+            return Err("只有失败或已停止的任务可继续".into());
+        }
+        if !run.publishing && run.view.commit_sha.is_none() {
+            run.config.engine = current.engine;
+            run.config.model_id = current.model_id;
+            run.config.dsh_model = current.dsh_model;
+            run.config.dsh_effort = current.dsh_effort;
+            run.config.system_prompt = current.system_prompt;
+            run.config.quality_prompt = current.quality_prompt;
+            run.config.quality_check = current.quality_check;
+        }
+        run.view.status = Status::Running;
+        run.view.finished_at = None;
+        run.view.detail = "正在恢复任务进度".into();
+        Ok(false)
+    })?;
+    if retry_publish {
+        spawn_delivery(guard, run_id);
+    } else {
+        spawn_job(guard, run_id);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_cancel(
+    state: State<'_, Runtime>,
+    project_id: String,
+    run_id: String,
+    app: AppHandle,
+) -> Result<(), String> {
+    let jobs = state.jobs.lock().map_err(|e| e.to_string())?;
+    let active = jobs.get(&project_id).ok_or("没有运行中的任务")?;
+    if project(&app, &project_id)?.run(&run_id)?.view.status != Status::Running {
+        return Err("此任务当前无法停止".into());
+    }
+    active.store(true, Ordering::Release);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_publish(
+    app: AppHandle,
+    project_id: String,
+    run_id: String,
+) -> Result<(), String> {
+    let guard = acquire(&app, &project_id)?;
+    change(&app, &project_id, |project| {
+        if project.removed {
+            return Err("工作区已移除，请重新添加".into());
+        }
+        let run = project.run_mut(&run_id)?;
+        if run.view.status != Status::Draft {
+            return Err("此任务没有可写回的草稿".into());
+        }
+        run.view.status = Status::Running;
+        run.view.finished_at = None;
+        run.view.phase = "publish".into();
+        Ok(())
+    })?;
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = publish(&guard, &run_id).await {
+            let _ = guard.terminal(|| {
+                edit_run(&guard.app, &guard.id, &run_id, |run| {
+                    run.view.status = Status::Draft;
+                    run.view.detail = error;
+                    run.view.finished_at = Some(now_text());
+                    Ok(())
+                })
+            });
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_discard(
+    app: AppHandle,
+    project_id: String,
+    run_id: String,
+) -> Result<(), String> {
+    let _guard = acquire(&app, &project_id)?;
+    let project = project(&app, &project_id)?;
+    let run = project.run(&run_id)?;
+    if !matches!(
+        run.view.status,
+        Status::Draft | Status::Failed | Status::Cancelled
+    ) {
+        return Err("此任务当前无法丢弃".into());
+    }
+    let dir = draft_path(&app, &run_id)?;
+    let discarded = run.clone();
+    tokio::task::spawn_blocking(move || {
+        cleanup(&discarded.config.repo_path, &dir)?;
+        unpin_snapshots(&discarded);
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    edit_run(&app, &project_id, &run_id, |run| {
+        run.view.status = Status::Discarded;
+        run.view.finished_at = Some(now_text());
+        run.view.detail = if run.view.direct_write {
+            "已结束本次运行，生成的文档保留在仓库目录"
+        } else {
+            "已丢弃旧草稿"
+        }
+        .into();
+        if !run.view.direct_write {
+            run.view.files.clear();
+        }
+        release_evidence(run);
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_diff(
+    app: AppHandle,
+    project_id: String,
+    run_id: String,
+    path: String,
+) -> Result<String, String> {
+    let p = project(&app, &project_id)?;
+    let run = p.run(&run_id)?;
+    if !run.view.files.contains(&path) {
+        return Err("文件不在此运行的草稿中".into());
+    }
+    if run.view.direct_write {
+        if let Some(before) = run.before_documents.clone() {
+            let repo = run.config.repo_path.clone();
+            let dir = run.config.doc_dir.clone();
+            let latest = run.latest_documents.clone();
+            return tokio::task::spawn_blocking(move || match latest {
+                Some(latest) => documents::snapshot_diff(&before, &latest, &path),
+                None => documents::diff(&repo, &dir, &before, &path),
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    let base = run.view.base_sha.clone().ok_or("草稿未生成")?;
+    let head = run
+        .view
+        .commit_sha
+        .clone()
+        .or_else(|| run.checkpoint.clone())
+        .ok_or("草稿未生成")?;
+    let repo = run.config.repo_path.clone();
+    tokio::task::spawn_blocking(move || git::file_diff(&repo, &base, &head, &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_draft_directory(
+    app: AppHandle,
+    project_id: String,
+    run_id: String,
+) -> Result<Option<String>, String> {
+    let p = project(&app, &project_id)?;
+    let run = p.run(&run_id)?;
+    if run.view.direct_write {
+        let root = PathBuf::from(&run.config.repo_path);
+        let doc_dir = run.config.doc_dir.clone();
+        return tokio::task::spawn_blocking(move || {
+            let path = model::workspace_target(&root, &doc_dir)?;
+            Ok(path.is_dir().then(|| path.to_string_lossy().into_owned()))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    if matches!(run.view.status, Status::Completed | Status::Discarded) {
+        return Ok(None);
+    }
+    let root = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("reverse-doc")
+        .join(&run.view.id);
+    let repo = run.config.repo_path.clone();
+    let doc_dir = run.config.doc_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        if !root.exists() {
+            return Ok(None);
+        }
+        if !git::managed_worktree(&repo, &root)? {
+            return Err("草稿工作区已改变，无法定位本轮生成的文档".into());
+        }
+        let directory = model::workspace_target(&root, &doc_dir)?;
+        if !directory.is_dir() {
+            return Ok(None);
+        }
+        Ok(Some(directory.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn draft_path(app: &AppHandle, run_id: &str) -> Result<PathBuf, String> {
+    if run_id.len() != 32 || !run_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("无效的任务编号".into());
+    }
+    let root = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("reverse-doc");
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    Ok(root.join(run_id))
+}
+
+fn cleanup(repo: &str, path: &Path) -> Result<(), String> {
+    git::remove_worktree(repo, path)
+}
+
+fn document_storage(app: &AppHandle, run_id: &str) -> Result<PathBuf, String> {
+    if run_id.len() != 32 || !run_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("无效的任务编号".into());
+    }
+    Ok(app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("reverse-doc-snapshots")
+        .join(run_id))
+}
+
+fn conflict_guard(repo: &str) -> Result<(), String> {
+    crate::git_merge::ensure_repo_clear(repo, "生成工程文档").map_err(|e| e.to_string())
+}
+
+async fn capture_documents(app: &AppHandle, id: &str, run_id: &str) -> Result<Run, String> {
+    checkpoint_documents(app, id, run_id, None).await
+}
+
+async fn checkpoint_documents(
+    app: &AppHandle,
+    id: &str,
+    run_id: &str,
+    completed: Option<(usize, String)>,
+) -> Result<Run, String> {
+    let run = project(app, id)?.run(run_id)?.clone();
+    let storage = document_storage(app, run_id)?;
+    let cfg = run.config.clone();
+    let latest = tokio::task::spawn_blocking(move || {
+        documents::snapshot(&cfg.repo_path, &cfg.doc_dir, &storage)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    edit_run(app, id, run_id, |run| {
+        if let Some(before) = &run.before_documents {
+            run.view.files = documents::snapshot_changes(before, &latest)?;
+        }
+        run.latest_documents = Some(latest);
+        if let Some((index, summary)) = completed {
+            run.summaries.push(summary);
+            run.view.completed_batches = index + 1;
+        }
+        Ok(run.clone())
+    })
+}
+
+async fn ensure_direct_documents(guard: &JobGuard, run_id: &str) -> Result<Run, String> {
+    let (app, id) = (&guard.app, &guard.id);
+    let mut run = project(app, id)?.run(run_id)?.clone();
+    let cfg = run.config.clone();
+    tokio::task::spawn_blocking(move || conflict_guard(&cfg.repo_path))
+        .await
+        .map_err(|e| e.to_string())??;
+    let initial = run.before_documents.is_none();
+    if run.view.direct_write && !initial {
+        let cfg = run.config.clone();
+        let snapshot = run
+            .latest_documents
+            .clone()
+            .ok_or("缺少上次文档快照，请结束任务后重新运行")?;
+        let changed = tokio::task::spawn_blocking(move || {
+            documents::changed(&cfg.repo_path, &cfg.doc_dir, &snapshot)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        if !changed.is_empty() {
+            if run.view.completed_batches == run.view.total_batches && run.view.phase == "quality" {
+                return capture_documents(app, id, run_id).await;
+            }
+            return Err(format!(
+                "文档在任务停止后发生变化，请先核对这些文件。可结束本次运行后重新生成：{}",
+                changed.join("、")
+            ));
+        }
+        return Ok(run);
+    }
+    if initial {
+        let storage = document_storage(app, run_id)?;
+        let cfg = run.config.clone();
+        let before = tokio::task::spawn_blocking(move || {
+            documents::snapshot(&cfg.repo_path, &cfg.doc_dir, &storage)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        run = edit_run(app, id, run_id, |run| {
+            run.before_documents = Some(before.clone());
+            run.latest_documents = Some(before);
+            Ok(run.clone())
+        })?;
+    }
+    if !run.view.direct_write {
+        let legacy = draft_path(app, run_id)?;
+        if run.legacy_destinations.is_empty() && !run.view.files.is_empty() {
+            let previous = run.clone();
+            let legacy_path = legacy.clone();
+            let mapping = tokio::task::spawn_blocking(move || {
+                legacy_document_destinations(&previous, &legacy_path)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            run = edit_run(app, id, run_id, |run| {
+                run.legacy_destinations = mapping;
+                Ok(run.clone())
+            })?;
+        }
+        let previous = run.clone();
+        tokio::task::spawn_blocking(move || {
+            if !previous.view.files.is_empty() {
+                if !git::managed_worktree(&previous.config.repo_path, &legacy)? {
+                    return Err("旧任务的文档工作区不可用，请先核对原文件".into());
+                }
+                let sha = previous
+                    .view
+                    .commit_sha
+                    .as_deref()
+                    .or(previous.checkpoint.as_deref())
+                    .ok_or("旧任务缺少文档检查点")?;
+                let base = previous.view.base_sha.as_deref().ok_or("旧任务缺少基线")?;
+                documents::import_checkpoint_classified(
+                    &previous.config.repo_path,
+                    &previous.config.doc_dir,
+                    &legacy,
+                    sha,
+                    base,
+                    &previous.view.files,
+                    previous.before_documents.as_ref().ok_or("缺少文档备份")?,
+                    &previous.legacy_destinations,
+                )?;
+            }
+            Ok::<_, String>(())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        edit_run(app, id, run_id, |run| {
+            for summary in &mut run.summaries {
+                for (old, new) in &run.legacy_destinations {
+                    *summary = summary.replace(old, new);
+                }
+            }
+            for (old, new) in &run.legacy_destinations {
+                run.view.quality = run.view.quality.replace(old, new);
+            }
+            run.view.direct_write = true;
+            run.view.output_directory = Some(
+                Path::new(&run.config.repo_path)
+                    .join(&run.config.doc_dir)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            run.publishing = false;
+            Ok(())
+        })?;
+    }
+    capture_documents(app, id, run_id).await
+}
+
+fn legacy_document_destinations(
+    run: &Run,
+    legacy: &Path,
+) -> Result<BTreeMap<String, String>, String> {
+    let sha = run
+        .view
+        .commit_sha
+        .as_deref()
+        .or(run.checkpoint.as_deref())
+        .ok_or("旧草稿缺少检查点")?;
+    let base = run.view.base_sha.as_deref().ok_or("旧草稿缺少基线")?;
+    let prefix = format!("{}/", run.config.doc_dir);
+    let mut mappings = BTreeMap::new();
+    for path in &run.view.files {
+        let Some(name) = path
+            .strip_prefix(&prefix)
+            .filter(|name| !name.contains('/'))
+        else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("readme.md") || name.eq_ignore_ascii_case("index.md") {
+            continue;
+        }
+        if documents::read_checkpoint_file(&run.config.repo_path, base, path)?.is_some() {
+            continue;
+        }
+        let bytes =
+            documents::read_checkpoint_file(legacy.to_str().ok_or("旧目录无效")?, sha, path)?
+                .ok_or("旧草稿文件缺失")?;
+        let text = String::from_utf8(bytes).map_err(|_| "旧文档不是 UTF-8")?;
+        let mut owners = run
+            .batches
+            .iter()
+            .filter(|batch| text.contains(&format!("@{}:L", batch.source.sha)))
+            .map(|batch| batch.source.path.clone())
+            .collect::<Vec<_>>();
+        owners.sort();
+        owners.dedup();
+        let engineering = [
+            "构建", "依赖", "POM", "pom", "金额", "响应", "巡检", "Kafka",
+        ]
+        .iter()
+        .any(|word| name.contains(word));
+        let category = if !engineering
+            && name.contains("商机")
+            && Path::new(&run.config.repo_path)
+                .join(&run.config.doc_dir)
+                .join("全网商机产品功能文档")
+                .is_dir()
+        {
+            format!("{}/全网商机产品功能文档", run.config.doc_dir)
+        } else {
+            let owner = owners
+                .last()
+                .map(|owner| project_name(owner))
+                .unwrap_or("公共模块");
+            format!("{}/工程文档/{owner}", run.config.doc_dir)
+        };
+        mappings.insert(path.clone(), format!("{category}/{name}"));
+    }
+    Ok(mappings)
+}
+
+fn pin_snapshots(run: &Run) -> Result<(), String> {
+    for (index, snapshot) in run.snapshots.iter().enumerate() {
+        git::pin_source(snapshot, &run.view.id, index)?;
+    }
+    Ok(())
+}
+
+fn unpin_snapshots(run: &Run) {
+    for (index, snapshot) in run.snapshots.iter().enumerate() {
+        if let Err(error) = git::unpin_source(snapshot, &run.view.id, index) {
+            eprintln!("[reverse-doc] release source snapshot: {error}");
+        }
+    }
+}
+
+fn cancelled(guard: &JobGuard) -> Result<(), String> {
+    if guard.flag.load(Ordering::Acquire) {
+        return Err("已停止，已完成的批次可以继续".into());
+    }
+    Ok(())
+}
+
+fn module(path: &str) -> &str {
+    path.split_once('/').map(|(dir, _)| dir).unwrap_or("")
+}
+
+fn build_batches(
+    snapshot: &SourceSnapshot,
+    mut evidence: git::Evidence,
+    base: Option<String>,
+    date: &str,
+) -> Vec<Batch> {
+    evidence
+        .files
+        .sort_unstable_by(|a, b| module(a).cmp(module(b)).then_with(|| a.cmp(b)));
+    evidence
+        .files
+        .chunk_by(|a, b| module(a) == module(b))
+        .flat_map(|group| group.chunks(BATCH_FILES))
+        .map(|files| Batch {
+            source: snapshot.clone(),
+            files: files.to_vec(),
+            commits: evidence.commits.clone(),
+            base: base.clone(),
+            date: date.into(),
+        })
+        .collect()
+}
+
+struct Preparation {
+    base: String,
+    expected: Option<String>,
+    snapshots: Vec<SourceSnapshot>,
+    batches: Vec<Batch>,
+    skipped: usize,
+}
+
+fn prepare(project: &Project, run: &Run, flag: &AtomicBool) -> Result<Preparation, String> {
+    let cfg = &run.config;
+    let request = &run.request;
+    let date = request.date_label(&run.view.started_at);
+    let dates = (request.kind == Kind::Backfill)
+        .then(|| request.dates())
+        .transpose()?;
+    let mut result = Preparation {
+        base: String::new(),
+        expected: None,
+        snapshots: Vec::new(),
+        batches: Vec::new(),
+        skipped: 0,
+    };
+    for source in &cfg.sources {
+        if flag.load(Ordering::Acquire) {
+            return Err("已停止采集".into());
+        }
+        let snapshot = git::resolve_source(source)?;
+        let same = source.path == cfg.repo_path;
+        if same {
+            result.base = snapshot.sha.clone();
+        }
+        let docs = same.then_some(cfg.doc_dir.as_str());
+        let prior = project
+            .cursors
+            .get(&source.path)
+            .filter(|_| project.cursor_branches.get(&source.path) == Some(&source.branch));
+        let (evidence, base) = match (request.kind, prior) {
+            (Kind::Baseline, _) | (Kind::Incremental, None) => {
+                (git::baseline(&snapshot, docs)?, None)
+            }
+            (Kind::Incremental, Some(sha)) => {
+                let evidence = git::incremental(&snapshot, sha, docs).map_err(|error| {
+                    if error.contains("历史已改写") {
+                        format!(
+                            "{} 的 {}：{error}。请丢弃本轮，然后重新全量建档。",
+                            source.path, source.branch
+                        )
+                    } else {
+                        error
+                    }
+                })?;
+                (evidence, Some(sha.clone()))
+            }
+            (Kind::Backfill, _) => {
+                let (start, end) = dates.ok_or("缺少补录日期")?;
+                (git::backfill(&snapshot, start, end, docs)?, None)
+            }
+        };
+        result.skipped += evidence.skipped;
+        result
+            .batches
+            .extend(build_batches(&snapshot, evidence, base, &date));
+        result.snapshots.push(snapshot);
+    }
+    if result.base.is_empty() {
+        result.base = git_stdout(&cfg.repo_path, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    }
+    Ok(result)
+}
+
+fn get_model_text(row: &serde_json::Map<String, serde_json::Value>, key: &str) -> String {
+    row.get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn model_config(row: crate::db_commands::SqlRow) -> AIModelConfig {
+    let row = row.columns;
+    let text = |key| get_model_text(&row, key);
+    let optional = |key| row.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+    let boolean = |key| row.get(key).and_then(|v| v.as_i64()).unwrap_or_default() != 0;
+    AIModelConfig {
+        id: optional("id"),
+        name: text("name"),
+        provider: text("provider"),
+        api_key: text("api_key"),
+        auth_type: optional("auth_type"),
+        base_url: text("base_url"),
+        model: text("model"),
+        temperature: row
+            .get("temperature")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.3),
+        max_tokens: row
+            .get("max_tokens")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(4096),
+        context_window_tokens: row
+            .get("context_window_tokens")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| usize::try_from(n).ok()),
+        output_budget_mode: optional("output_budget_mode"),
+        capability_cache: serde_json::from_str(&text("capability_cache")).ok(),
+        is_default: boolean("is_default"),
+        created_at: optional("created_at"),
+        updated_at: optional("updated_at"),
+        vision: boolean("vision"),
+        vision_mode: optional("vision_mode"),
+    }
+}
+
+async fn model_settings(app: &AppHandle, config: &ProjectConfig) -> Result<ModelSettings, String> {
+    let agent = if config.engine == "tianji" {
+        let rows =
+            crate::db_commands::db_load(app.state(), crate::db_commands::DbTable::AiModels).await?;
+        let models: Vec<_> = rows.into_iter().map(model_config).collect();
+        let matches_id = |item: &&AIModelConfig, id: &str| item.id.as_deref() == Some(id);
+        let scene_id = app
+            .state::<Runtime>()
+            .scene_model
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        let active = if config.model_id.is_empty() {
+            models
+                .iter()
+                .find(|m| matches_id(m, &scene_id))
+                .or_else(|| models.first())
+                .ok_or("请在模型广场配置天玑模型，再继续任务")?
+        } else {
+            models
+                .iter()
+                .find(|m| matches_id(m, &config.model_id))
+                .ok_or("项目绑定的模型已不存在，请在项目设置里重新选择")?
+        };
+        let fallback = models.iter().find(|m| {
+            m.id != active.id
+                && (m.provider == "anthropic") == (active.provider == "anthropic")
+                && (m.base_url != active.base_url || m.model != active.model)
+                && !m.base_url.trim().is_empty()
+                && !m.model.trim().is_empty()
+        });
+        Some(serde_json::from_value::<WecomAgentConfig>(serde_json::json!({"config": active, "fallbackConfig": fallback, "mcpEnabled": false}))
+            .map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    Ok(ModelSettings {
+        project_id: config.id.clone(),
+        engine: config.engine.clone(),
+        dsh_model: config.dsh_model.clone(),
+        dsh_effort: config.dsh_effort.clone(),
+        system_prompt: config.system_prompt.clone(),
+        quality_prompt: config.quality_prompt.clone(),
+        quality_check: config.quality_check,
+        agent,
+    })
+}
+
+fn resolve_phase_result(
+    result: Result<String, String>,
+    guard: &JobGuard,
+) -> Result<String, String> {
+    cancelled(guard)?;
+    result
+}
+
+async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
+    let (app, id) = (&guard.app, &guard.id);
+    let saved = project(app, id)?;
+    let mut run = saved.run(run_id)?.clone();
+    cancelled(guard)?;
+    if !run.prepared {
+        update_phase(
+            app,
+            id,
+            run_id,
+            "collect",
+            "正在读取所选代码分支并确定采集范围",
+        )?;
+        let prep_run = run.clone();
+        let flag = guard.flag.clone();
+        let inputs = tokio::task::spawn_blocking(move || prepare(&saved, &prep_run, &flag))
+            .await
+            .map_err(|e| e.to_string())??;
+        run = edit_run(app, id, run_id, |run| {
+            run.view.base_sha = Some(inputs.base);
+            run.expected_tip = inputs.expected;
+            run.view.total_batches = inputs.batches.len();
+            run.view.skipped_files = inputs.skipped;
+            run.view.source_heads = inputs
+                .snapshots
+                .iter()
+                .map(|source| (source.path.clone(), source.sha.clone()))
+                .collect();
+            run.snapshots = inputs.snapshots;
+            run.batches = inputs.batches;
+            run.prepared = true;
+            Ok(run.clone())
+        })?;
+    }
+    let pinned = run.clone();
+    tokio::task::spawn_blocking(move || pin_snapshots(&pinned))
+        .await
+        .map_err(|e| e.to_string())??;
+    cancelled(guard)?;
+    if run.batches.is_empty() && run.request.kind != Kind::Baseline {
+        let checked = run.clone();
+        tokio::task::spawn_blocking(move || keep_cursors(&checked))
+            .await
+            .map_err(|e| e.to_string())??;
+        guard.terminal(|| complete_without_changes(app, id, run_id, &run))?;
+        finalize_cleanup(app, id, run_id, run).await;
+        return Ok(());
+    }
+    if run.batches.is_empty() {
+        return Err("所选版本没有可分析的源码，请检查来源分支或目录".into());
+    }
+    run = ensure_direct_documents(guard, run_id).await?;
+    let settings = model_settings(app, &run.config).await?;
+    let path = PathBuf::from(&run.config.repo_path);
+    for (index, batch) in run
+        .batches
+        .iter()
+        .enumerate()
+        .skip(run.view.completed_batches)
+    {
+        cancelled(guard)?;
+        update_phase(
+            app,
+            id,
+            run_id,
+            "generate",
+            &format!(
+                "正在分析第 {} / {} 批（{} 个文件）",
+                index + 1,
+                run.batches.len(),
+                batch.files.len()
+            ),
+        )?;
+        let kind = if run.request.kind == Kind::Incremental && batch.base.is_none() {
+            "baseline"
+        } else {
+            run.request.kind.name()
+        };
+        let result = model::generate(
+            app,
+            &settings,
+            &path,
+            &run.config.doc_dir,
+            kind,
+            batch,
+            guard.flag.clone(),
+        )
+        .await;
+        let result = resolve_phase_result(result, guard);
+        if result.is_err() {
+            capture_documents(app, id, run_id).await?;
+        }
+        let summary = result.map_err(|error| {
+            format!("第 {} / {} 批生成失败\n来源仓库：{}\n来源分支：{}\n源码版本：{}\n本批文件：{}\n\n{}", index + 1,
+                run.batches.len(), batch.source.path, batch.source.branch, batch.source.sha, batch.files.join("、"), error)
+        })?;
+        checkpoint_documents(app, id, run_id, Some((index, summary.clone()))).await?;
+        run.summaries.push(summary);
+    }
+    cancelled(guard)?;
+    update_phase(app, id, run_id, "quality", "正在核对文档和源码证据")?;
+    let quality = model::quality(
+        app,
+        &settings,
+        &path,
+        &run.config.doc_dir,
+        &run.batches,
+        &run.summaries,
+        guard.flag.clone(),
+    )
+    .await;
+    let quality = resolve_phase_result(quality, guard)?;
+    edit_run(app, id, run_id, |run| {
+        run.view.quality = quality.clone();
+        Ok(())
+    })?;
+    if model::quality_blocks(&quality) {
+        return Err("质检发现阻断项。生成的文档已保留在文档仓库，可核对后重试质检".into());
+    }
+    if run.request.kind == Kind::Incremental
+        && !project(app, id)?.run(run_id)?.view.files.is_empty()
+    {
+        let root = path.canonicalize().map_err(|e| e.to_string())?;
+        let date = run.request.date_label(&run.view.started_at);
+        model::workspace_target(&root, &format!("{}/updates/{date}.md", run.config.doc_dir))?;
+        let business = run
+            .summaries
+            .iter()
+            .map(|summary| {
+                summary
+                    .lines()
+                    .take_while(|line| !matches!(line.trim_start(), "## 覆盖" | "## 代码引用"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        documents::append_daily(
+            &run.config.repo_path,
+            &run.config.doc_dir,
+            &date,
+            &run.view.id,
+            &business,
+        )?;
+    }
+    capture_documents(app, id, run_id).await?;
+    complete_direct(guard, run_id).await
+}
+
+fn release_evidence(run: &mut Run) {
+    run.batches.clear();
+    run.summaries.clear();
+    run.snapshots.clear();
+}
+
+fn keep_cursors(run: &Run) -> Result<(), String> {
+    if run.request.kind != Kind::Backfill {
+        for snapshot in &run.snapshots {
+            git::maintain_source_cursor(snapshot, &run.config.id)?;
+        }
+    }
+    Ok(())
+}
+
+fn finish(app: &AppHandle, id: &str, run_id: &str, detail: &str) -> Result<(), String> {
+    change(app, id, |project| {
+        let run = project.run(run_id)?.clone();
+        advance_cursors(
+            &mut project.cursors,
+            run.request.kind,
+            &run.view.source_heads,
+        );
+        if run.request.kind != Kind::Backfill {
+            project.cursor_branches.extend(
+                run.snapshots
+                    .iter()
+                    .map(|s| (s.path.clone(), s.branch.clone())),
+            );
+        }
+        if run.request.kind == Kind::Baseline {
+            project.baseline_ready = true;
+        }
+        let run = project.run_mut(run_id)?;
+        run.view.push_status = "not-run".into();
+        if run.config.webhooks.configured() {
+            run.view.notify_status = "pending".into();
+        }
+        run.view.status = Status::Completed;
+        run.view.finished_at = Some(now_text());
+        run.view.phase = "complete".into();
+        run.view.detail = detail.into();
+        run.publishing = false;
+        run.batches.clear();
+        run.summaries.clear();
+        run.cleanup_pending = true;
+        Ok(())
+    })
+}
+
+fn complete_without_changes(
+    app: &AppHandle,
+    id: &str,
+    run_id: &str,
+    run: &Run,
+) -> Result<(), String> {
+    let detail = if run.request.kind == Kind::Backfill {
+        "该日期范围没有需要补录的源码变更"
+    } else {
+        "已检查源码版本，本轮没有需要更新文档的变更"
+    };
+    finish(app, id, run_id, detail)
+}
+
+async fn publish(guard: &JobGuard, run_id: &str) -> Result<(), String> {
+    cancelled(guard)?;
+    let run = ensure_direct_documents(guard, run_id).await?;
+    if run.view.completed_batches < run.view.total_batches {
+        return Err("文档生成尚未完成，请继续运行".into());
+    }
+    let settings = model_settings(&guard.app, &run.config).await?;
+    let quality = model::quality(
+        &guard.app,
+        &settings,
+        Path::new(&run.config.repo_path),
+        &run.config.doc_dir,
+        &run.batches,
+        &run.summaries,
+        guard.flag.clone(),
+    )
+    .await?;
+    edit_run(&guard.app, &guard.id, run_id, |run| {
+        run.view.quality = quality.clone();
+        Ok(())
+    })?;
+    if model::quality_blocks(&quality) {
+        return Err("质检仍有阻断项，文档已保留在本地目录，可核对后重试质检".into());
+    }
+    complete_direct(guard, run_id).await
+}
+
+async fn complete_direct(guard: &JobGuard, run_id: &str) -> Result<(), String> {
+    let (app, id) = (&guard.app, &guard.id);
+    let run = project(app, id)?.run(run_id)?.clone();
+    let model_workspace = PathBuf::from(&run.config.repo_path);
+    let own_app = app.clone();
+    let result_run = run.clone();
+    tokio::task::spawn_blocking(move || {
+        keep_cursors(&result_run)?;
+        if let Ok(_lock) = own_app.state::<Runtime>().references.lock() {
+            model::persist_references(
+                &result_run.config.id,
+                &model_workspace,
+                &result_run.config.doc_dir,
+                &result_run.batches,
+                &result_run.summaries,
+            )?;
+        }
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let detail = if run.view.files.is_empty() {
+        "已检查源码，文档无需改动"
+    } else {
+        "文档已直接写入所选文档仓库"
+    };
+    if run.config.webhooks.configured() {
+        finish(app, id, run_id, detail)?;
+        deliver(app, id, run_id, &run).await;
+    } else {
+        guard.terminal(|| finish(app, id, run_id, detail))?;
+    }
+    finalize_cleanup(app, id, run_id, run).await;
+    Ok(())
+}
+
+async fn finalize_cleanup(app: &AppHandle, id: &str, run_id: &str, run: Run) {
+    let outcome = async {
+        let dir = draft_path(app, run_id)?;
+        tokio::task::spawn_blocking(move || {
+            cleanup(&run.config.repo_path, &dir)?;
+            unpin_snapshots(&run);
+            Ok::<_, String>(())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        edit_run(app, id, run_id, |run| {
+            release_evidence(run);
+            run.cleanup_pending = false;
+            Ok(())
+        })
+    }
+    .await;
+    if let Err(error) = outcome {
+        eprintln!("[reverse-doc] draft cleanup: {error}");
+    }
+}
+
+fn spawn_delivery(guard: JobGuard, run_id: String) {
+    tauri::async_runtime::spawn(async move {
+        if let Ok(project) = project(&guard.app, &guard.id) {
+            if let Ok(run) = project.run(&run_id) {
+                deliver(&guard.app, &guard.id, &run_id, run).await;
+            }
+        }
+    });
+}
+
+async fn deliver(app: &AppHandle, id: &str, run_id: &str, saved: &Run) {
+    if saved.view.notify_status == "ok" {
+        return;
+    }
+    let notify = match saved.config.webhooks.notification_config() {
+        Ok(Some(cfg)) => {
+            let body = format!(
+                "## {} · {}\n\n文档已写入 `{}`，本轮修改 {} 个文件。",
+                saved.config.name,
+                saved.request.kind.label(),
+                Path::new(&saved.config.repo_path)
+                    .join(&saved.config.doc_dir)
+                    .display(),
+                saved.view.files.len()
+            );
+            if wecom_docgen::notify_all(&cfg, &body).await.0 {
+                "ok"
+            } else {
+                "fail"
+            }
+        }
+        Ok(None) => "not-run",
+        Err(_) => "fail",
+    };
+    let _ = edit_run(app, id, run_id, |run| {
+        run.view.notify_status = notify.into();
+        Ok(())
+    });
+}
+
+pub(crate) async fn recover(app: &AppHandle) -> Result<(), String> {
+    let (delivery, pending_cleanup) = with_db(app, |conn| {
+        let mut delivery = Vec::new();
+        let mut pending_cleanup = Vec::new();
+        for mut project in load_all(conn)? {
+            let mut changed = false;
+            for run in &mut project.runs {
+                if !project.removed
+                    && run.view.status == Status::Completed
+                    && run.view.notify_status == "pending"
+                {
+                    delivery.push((project.config.id.clone(), run.view.id.clone()));
+                }
+                if run.cleanup_pending {
+                    pending_cleanup.push((project.config.id.clone(), run.clone()));
+                }
+                if run.view.status != Status::Running {
+                    continue;
+                }
+                run.view.status = Status::Failed;
+                run.view.detail = "应用上次退出时任务尚未完成，可以继续已保存的任务".into();
+                run.view.finished_at = Some(now_text());
+                changed = true;
+            }
+            if changed {
+                save(conn, &project)?;
+            }
+        }
+        Ok((delivery, pending_cleanup))
+    })?;
+    for (id, run) in pending_cleanup {
+        let run_id = run.view.id.clone();
+        finalize_cleanup(app, &id, &run_id, run).await;
+    }
+    for (id, run_id) in delivery {
+        if let Ok(guard) = acquire(app, &id) {
+            spawn_delivery(guard, run_id);
+        }
+    }
+    let legacy_runs = with_db(app, load_visible)?
+        .into_iter()
+        .flat_map(|project| {
+            let id = project.config.id.clone();
+            project
+                .runs
+                .into_iter()
+                .filter(|run| {
+                    !run.view.direct_write && run.unfinished() && !run.view.files.is_empty()
+                })
+                .map(move |run| (id.clone(), run.view.id))
+        })
+        .collect::<Vec<_>>();
+    for (id, run_id) in legacy_runs {
+        if let Ok(guard) = acquire(app, &id) {
+            if let Err(error) = ensure_direct_documents(&guard, &run_id).await {
+                let _ = edit_run(app, &id, &run_id, |run| {
+                    run.view.detail = format!("旧任务文档尚未恢复到仓库目录：{error}");
+                    Ok(())
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn auto_tick(app: &AppHandle) -> Result<(), String> {
+    let projects = with_db(app, load_visible)?;
+    for project in projects {
+        if !project.config.schedule_enabled
+            || !project.baseline_ready
+            || project.runs.iter().any(Run::unfinished)
+        {
+            continue;
+        }
+        let Some(slot) = latest_slot(
+            &project.config.schedule_time,
+            &project.config.cron,
+            Local::now(),
+        ) else {
+            continue;
+        };
+        if project.last_slot.is_none_or(|last| last < slot) {
+            let _ = start(
+                app.clone(),
+                project.config.id,
+                Request {
+                    kind: Kind::Incremental,
+                    start_date: None,
+                    end_date: None,
+                },
+                Some(slot),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires an installed and configured DeepSeek Harness"]
+    async fn dsh_catalog_starts_its_standalone_engine_before_listing_models() {
+        let path = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let catalog = reverse_doc_dsh_models(path, true)
+            .await
+            .expect("standalone DSH model catalog");
+        assert!(catalog.groups.iter().any(|group| !group.options.is_empty()));
+    }
+
+    #[test]
+    fn grouping_hides_only_unused_single_repository_entries() {
+        let conn = Connection::open_in_memory().unwrap();
+        db_schema(&conn).unwrap();
+        let source = |name: &str| Source {
+            path: format!("D:/prod/{name}"),
+            branch: "main".into(),
+        };
+        let default_child = |name: &str| {
+            let source = source(name);
+            let mut cfg = fixture_config(&for_id(&source.path));
+            cfg.name = name.into();
+            cfg.repo_path = source.path.clone();
+            cfg.sources = vec![source];
+            cfg.schedule_enabled = false;
+            Project::new(cfg)
+        };
+        let empty = default_child("backend");
+        let mut customized = default_child("frontend");
+        customized.config.system_prompt = "Keep existing instructions".into();
+        let unselected = default_child("service");
+        save(&conn, &empty).unwrap();
+        save(&conn, &customized).unwrap();
+        save(&conn, &unselected).unwrap();
+
+        let mut group = fixture_config(&for_id("D:/prod"));
+        group.workspace_path = "D:/prod".into();
+        group.repo_path = source("backend").path;
+        group.sources = vec![source("backend"), source("frontend")];
+        hide_unused_children(
+            &conn,
+            &group,
+            &HashMap::from([
+                (source("backend").path, "doc".into()),
+                (source("frontend").path, "doc".into()),
+            ]),
+        )
+        .unwrap();
+        assert!(load(&conn, &empty.config.id).unwrap().unwrap().removed);
+        assert!(!load(&conn, &customized.config.id).unwrap().unwrap().removed);
+        assert!(!load(&conn, &unselected.config.id).unwrap().unwrap().removed);
+    }
+
+    fn fixture_config(id: &str) -> ProjectConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "repoPath": id, "docDir": "doc",
+            "targetBranch": TARGET_BRANCH, "sources": [], "engine": "tianji", "modelId": "",
+            "dshModel": "", "dshEffort": "", "systemPrompt": "", "qualityPrompt": "",
+            "qualityCheck": true, "scheduleEnabled": true, "scheduleTime": "23:00",
+            "cron": "", "autoPush": false, "webhooks": {}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn webhook_test_resolves_saved_and_unsaved_addresses() {
+        let hooks = Webhooks {
+            wecom: crate::secret_protect::protect_secret("https://example.invalid/wecom").unwrap(),
+            feishu: "https://example.invalid/feishu".into(),
+            dingtalk: String::new(),
+        };
+        assert_eq!(
+            hooks.test_address(WebhookKind::Wecom, None).unwrap(),
+            "https://example.invalid/wecom"
+        );
+        assert_eq!(
+            hooks.test_address(WebhookKind::Feishu, None).unwrap(),
+            "https://example.invalid/feishu"
+        );
+        assert_eq!(
+            hooks
+                .test_address(WebhookKind::Wecom, Some(" https://example.invalid/new "))
+                .unwrap(),
+            "https://example.invalid/new"
+        );
+        assert_eq!(
+            hooks
+                .test_address(WebhookKind::DingTalk, Some("https://example.invalid/new"))
+                .unwrap(),
+            "https://example.invalid/new"
+        );
+        assert!(hooks.test_address(WebhookKind::Wecom, Some("")).is_err());
+        assert!(hooks.test_address(WebhookKind::DingTalk, None).is_err());
+        assert!(serde_json::from_str::<WebhookKind>(r#""unknown""#).is_err());
+        assert!(matches!(
+            serde_json::from_str::<WebhookKind>(r#""dingtalk""#).unwrap(),
+            WebhookKind::DingTalk
+        ));
+    }
+
+    #[test]
+    fn removing_one_workspace_keeps_other_workspaces_and_restores_saved_state() {
+        let conn = Connection::open_in_memory().unwrap();
+        db_schema(&conn).unwrap();
+        let mut first = Project::new(fixture_config("first"));
+        first.baseline_ready = true;
+        first.cursors.insert("source".into(), "checkpoint".into());
+        let mut run = new_run(
+            first.config.clone(),
+            Request {
+                kind: Kind::Baseline,
+                start_date: None,
+                end_date: None,
+            },
+        );
+        run.view.status = Status::Draft;
+        let run_id = run.view.id.clone();
+        first.runs.push(run);
+        save(&conn, &first).unwrap();
+        save(&conn, &Project::new(fixture_config("second"))).unwrap();
+
+        first.remove_from_workbench().unwrap();
+        save(&conn, &first).unwrap();
+        let visible = load_visible(&conn).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].config.id, "second");
+
+        let mut restored = load(&conn, "first").unwrap().unwrap();
+        restored.restore_to_workbench();
+        save(&conn, &restored).unwrap();
+        assert_eq!(load_visible(&conn).unwrap().len(), 2);
+        assert!(restored.baseline_ready);
+        assert_eq!(restored.cursors["source"], "checkpoint");
+        assert_eq!(restored.runs[0].view.id, run_id);
+        assert!(!restored.config.schedule_enabled);
+    }
+
+    #[test]
+    fn a_running_workspace_cannot_be_removed() {
+        let mut project = Project::new(fixture_config("running"));
+        project.runs.push(new_run(
+            project.config.clone(),
+            Request {
+                kind: Kind::Baseline,
+                start_date: None,
+                end_date: None,
+            },
+        ));
+        assert!(project.remove_from_workbench().is_err());
+        assert!(!project.removed);
+        assert!(project.config.schedule_enabled);
+    }
+
+    #[test]
+    fn scheduling_coalesces_a_missed_day_and_honors_a_consumed_slot() {
+        use chrono::TimeZone;
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 3, 8, 0, 0)
+            .single()
+            .unwrap();
+        assert_eq!(
+            latest_slot("23:00", "", now).unwrap().to_string(),
+            "2026-12-02 23:00:00"
+        );
+    }
+
+    #[test]
+    fn backfill_does_not_move_daily_source_positions() {
+        let cursors = BTreeMap::from([("source".to_string(), "old".to_string())]);
+        let heads = BTreeMap::from([("source".to_string(), "new".to_string())]);
+        let mut actual = cursors.clone();
+        advance_cursors(&mut actual, Kind::Backfill, &heads);
+        assert_eq!(actual, cursors);
+        advance_cursors(&mut actual, Kind::Incremental, &heads);
+        assert_eq!(actual, heads);
+    }
+}

@@ -1,0 +1,90 @@
+{
+  "loading": "正在读取项目…",
+  "onboarding": {
+    "title": "从源码生成项目文档",
+    "description": "选择一个工作区目录。可以是单个 Git 仓库，也可以是包含多个仓库的父目录。生成的文档会直接写到所选文档仓库。"
+  },
+  "scan": {
+    "title": "选择 Git 仓库",
+    "workspaceTitle": "创建多仓工作区",
+    "workspace_other": "找到 {{count}} 个 Git 仓库。所选仓库统一纳入这个工作区。已有运行或自定义设置的单仓条目会保留。",
+    "pickTarget": "选择文档写入的仓库",
+    "targetHint": "文档统一写入该仓库的文档目录。",
+    "create": "创建工作区",
+    "sources_other": "找到 {{count}} 个 Git 仓库。勾选要纳入当前工作区的来源仓库。",
+    "selectAll": "全选", "clear": "清空选择", "added": "已添加", "add_other": "添加 {{count}} 个仓库",
+    "empty": "在 {{path}} 下扫描了 {{depth}} 层，未找到 Git 仓库。请选择仓库目录或更接近仓库的父目录。"
+  },
+  "defaults": { "autoBranch": "自动 · 当前分支", "autoModel": "自动 · 使用默认模型", "docDir": "doc/ 或已有的 docs/" },
+  "project": { "repoCount_other":"{{count}} 个来源仓库", "label": "文档项目", "switch": "切换工作区", "workspaceCount_other": "{{count}} 个工作区", "removeBusy": "当前任务结束后可移除工作区", "moreSources_other": "+{{count}} 个来源" },
+  "field": {
+    "sourceBranch": "来源分支", "docDir": "文档目录",
+    "model": "模型", "engine": "引擎", "effort": "思考强度", "projectName":"工作区名称","workspacePath":"工作区目录", "targetRepo": "文档仓库",
+    "systemPrompt": "文档生成提示词", "qualityCheck": "检查文档质量", "qualityPrompt": "质量检查提示词",
+    "scheduleEnabled": "定时增量更新", "scheduleTime": "每日时间（本机）", "cron": "自定义 Cron 表达式"
+  },
+  "engine": { "tianji": "天玑", "dsh": "DeepSeek Harness" },
+  "metric": {
+    "state": "项目状态", "latest": "最近运行", "next": "下次定时运行", "baselineReady": "已建立全量基线", "baselineNeeded": "全量建档完成后，即可增量更新。",
+    "noRuns": "尚未运行", "off": "未开启", "waiting": "等待安排", "scheduledWrite": "定时更新会直接写入文档目录。", "scheduleNeedsBaseline": "建立基线后开始定时增量更新。"
+  },
+  "status": {
+    "ready": "就绪", "uninitialized": "待建基线", "running": "运行中", "draft": "旧草稿待处理", "completed": "已完成", "failed": "失败", "cancelled": "已取消", "discarded": "已结束"
+  },
+  "kind": { "baseline": "全量基线", "incremental": "增量更新", "backfill": "日期回填" },
+  "run": { "title": "生成文档", "hint": "建立基线、从上次记录增量更新，或按日期回填源码变更。", "blocked": "处理完当前运行后，可以发起新任务。", "baselineHint": "扫描全部来源仓库，建立完整的项目文档。", "incrementalHint": "从上次采集点继续，同步新增的代码变更。", "backfillHint": "选择历史时间区间，补齐当前文档的遗漏。" },
+  "history": { "title": "运行历史", "empty": "生成文档后，运行记录和结果会显示在这里。" },
+  "action": {
+    "chooseFolder": "选择工作区文件夹", "useCurrentRepo": "使用当前 Git 仓库", "addWorkspace": "添加工作区", "removeWorkspace": "移除工作区", "settings": "项目设置",
+    "baseline": "生成全量基线", "incremental": "立即增量更新", "backfill": "按日期回填", "startBackfill": "开始回填",
+    "cancel": "取消运行", "retry": "重试运行", "discard": "结束本次运行", "finish": "写入旧草稿", "review": "查看旧草稿", "details": "查看详情", "back": "返回工作台",
+    "refresh": "刷新", "close": "关闭", "save": "保存设置", "addSource": "添加来源仓库", "removeSource": "移除 {{path}}", "clearWebhook": "移除地址", "keepWebhook": "保留地址"
+  },
+  "backfill": { "hint": "收集开始日期至结束日期（含首尾）的源码提交。回填会更新本地文档，保留现有增量起点。", "start": "开始日期", "end": "结束日期", "invalid": "请选择不早于开始日期的结束日期。", "quickDates": "快捷日期", "recent": "最近", "days": "{{count}}天", "quickHint": "最近 {{count}} 天，包含今天，按本机日期计算" },
+  "review": {
+    "savedDraft": "旧草稿仍保存在临时目录", "openDraftDirectory": "打开草稿目录", "savedDocuments": "文档已写入文档仓库", "outputFolder": "文档目录", "openOutputDirectory": "打开文档目录", "qualityKept": "质检未通过，本次已生成的文件仍可在文档目录查看。",
+    "draftTitle": "旧草稿", "resultTitle": "最近生成结果", "runningTitle": "正在生成文档", "runTitle": "运行详情", "draftHint": "检查旧草稿的文件差异后，可以将它们写入文档目录。",
+    "retryHint": "重试可从已保存的批次继续。也可以结束本次运行后重新生成。",
+    "fileCount_other": "{{count}} 个文件", "loadingDiff": "正在读取文件差异…", "emptyDiff": "该文件没有行级变更。",
+    "binaryDiff": "该文件为二进制文件，无法显示文本差异。", "added": "新增行", "removed": "删除行", "layout": "差异布局", "unified": "统一视图", "split": "左右对照",
+    "before": "变更前", "after": "变更后", "diff": "文档差异（只读）", "noFiles": "本次运行没有文档变更。",
+    "dateRange": "{{start}} 至 {{end}}", "commit": "历史提交", "skipped_other": "已跳过 {{count}} 个文件", "batch": "批次 {{done}} / {{total}}",
+    "notify": "通知 · {{status}}", "evidence": "源码版本与质量检查"
+  },
+  "progress": {
+    "label": "文档生成批次进度", "batches": "已生成 {{done}} / {{total}} 批 · {{percent}}%", "counting": "正在统计批次…", "noBatches": "尚无已完成批次", "finished": "已完成", "stoppedAt": "停在{{phase}}阶段",
+    "phase": { "queued": "等待开始", "prepare": "准备工作区", "workspace": "准备工作区", "collect": "收集源码", "generate": "生成文档", "agent": "生成文档", "quality": "质量检查", "draft": "整理草稿", "review": "旧草稿待处理", "publish": "写入文档", "write": "写入文档", "notify": "发送通知", "complete": "执行完成" }
+  },
+  "phase": {
+    "queued": "等待开始", "prepare": "正在准备工作区", "workspace": "正在准备工作区", "collect": "正在收集源码变更", "generate": "正在生成文档", "agent": "正在生成文档", "quality": "正在检查文档质量", "draft": "正在准备文档", "publish": "正在写入文档", "write": "正在写入文档", "notify": "正在发送通知"
+  },
+  "delivery": { "ok": "成功", "fail": "失败", "not-run": "未发送", "disabled": "关闭", "skipped": "已跳过", "success": "已发送", "succeeded": "已发送", "sent": "已发送", "pushed": "已推送", "failed": "失败", "pending": "待处理", "not_requested": "关闭", "not_configured": "关闭" },
+  "confirm": {
+    "remove": { "title": "移除工作区？", "body": "{{name}}\n{{repoPath}}\n\n移除后会停止定时更新。本地仓库、文档、草稿和运行记录会保留。重新添加同一仓库即可恢复工作区。" },
+    "finish": { "title": "将旧草稿写入文档目录？", "body": "{{repoPath}}\n{{docDir}}\n旧草稿会写入这个本地目录。" },
+    "discard": { "title": "结束本次运行？", "body": "本次运行将停止等待重试。已写入文档目录的文件会保留。", "legacyBody": "本次运行将停止等待处理，临时草稿会被清理。" }
+  },
+  "settings": {
+    "sections": "项目设置分类",
+    "section": { "repositories": "仓库与分支", "engine": "引擎与提示词", "schedule": "定时运行", "delivery": "运行通知" },
+    "sources": "来源仓库", "sourcesHint": "留空可自动识别来源分支。", "docDirHint": "相对于文档仓库的目录。生成的文档会直接写入这里。",
+    "duplicateSource": "该仓库已在来源列表中。", "required": "请填写工作区名称和文档目录，并保留至少一个来源仓库。",
+    "autoModelNamed": "自动 · {{name}}", "modelUnavailable": "模型不可用 · {{id}}", "noModels": "请在模型广场添加 AI 模型后使用天玑。",
+    "modelSearch": "搜索模型", "noMatchingModels": "没有匹配的模型", "refreshModels": "刷新模型",
+    "dshCatalogLoading": "正在读取模型…", "dshCatalogFailed": "无法读取 DeepSeek Harness 模型列表", "dshCatalogEmpty": "DeepSeek Harness 未返回可选模型。", "manualModel": "手动填写模型",
+    "dshEffortHint": "填写 DeepSeek Harness 支持的思考强度，留空使用默认值。", "engineDefault": "自动 · 引擎默认",
+    "promptTabs": "提示词设置", "qualityPromptHint": "保存后用于生成文档的质量检查。支持 {doc_dir}、{files}、{summary}、{coverage}，运行时会补充证据清单和质检结果格式。", "qualityPromptDisabled": "可先编辑并保存，开启「检查文档质量」后生效。",
+    "promptHint": "保存后用于生成工程文档。支持 {doc_dir}、{branch}、{files} 等变量，运行时会补充源码证据和结果格式。清空后使用内置版本。", "defaultPrompt": "清空后使用内置提示词", "qualityHint": "检查已生成的文档。质检未通过时，已写入的文件会保留。",
+    "promptBuiltIn": "内置版本", "promptCustom": "自定义版本", "promptRestore": "还原内置", "promptLoading": "正在读取内置提示词…",
+    "promptLoadFailed": "读取内置提示词失败。", "promptRetry": "重试", "promptTooLong": "每段提示词最多 {{count}} 个字符，请缩短后保存。",
+    "scheduleHint": "AI Workbench 打开时自动运行，并更新本地文档。", "cronHint": "可选的五段式 Cron 表达式，填写后优先于每日时间。", "scheduleRequired": "请选择每日时间或填写 Cron 表达式。",
+    "notifications": "运行通知", "webhookHint": "填写需要接收运行完成通知的群 Webhook 地址。",
+    "webhookSaved": "地址已保存", "webhookReplace": "输入新地址替换", "webhookRemoved": "保存后移除",
+    "webhookTest": "检测", "webhookTestLabel": "检测{{channel}} Webhook", "webhookTestHint": "检测会向对应群发送一条测试消息。可直接检测新地址或已保存的地址。",
+    "webhookTestCancel": "取消检测", "webhookTest_checking": "正在发送测试消息…", "webhookTest_success": "检测成功，测试消息已发送。",
+    "webhookTestFailed": "检测失败，请检查地址和机器人配置。", "webhookTest_cancelled": "检测已取消，已发出的消息仍可能送达。"
+  },
+  "webhook": { "wecom": "企业微信", "feishu": "飞书", "dingtalk": "钉钉" },
+  "error": { "load": "读取文档项目失败。", "action": "操作未能完成。", "diff": "读取文件差异失败。" },
+  "notice": { "saved": "项目设置已保存。", "discarded": "已结束本次运行。", "removed": "工作区已移除。" }
+}

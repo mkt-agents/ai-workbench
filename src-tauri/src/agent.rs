@@ -3843,7 +3843,44 @@ pub(crate) async fn agent_run_task(
 
 /// 内部文档任务入口；范围由宿主传入，不接受前端的权限扩展字段。
 pub(crate) async fn agent_run_document(app: AppHandle, req: AgentRunRequest, doc_dir: String) -> Result<(), String> {
-    agent_run_inner(app, req, Some(doc_dir), None, false, None).await
+    agent_run_inner(app, req, Some(DocumentScope { dir: doc_dir, evidence: None }), None, false, None).await
+}
+
+pub(crate) async fn agent_run_document_evidence(
+    app: AppHandle,
+    req: AgentRunRequest,
+    doc_dir: String,
+    evidence_dir: String,
+) -> Result<(), String> {
+    agent_run_inner(app, req, Some(DocumentScope { dir: doc_dir, evidence: Some(evidence_dir) }), None, false, None).await
+}
+
+struct DocumentScope {
+    dir: String,
+    evidence: Option<String>,
+}
+
+impl DocumentScope {
+    fn allows(&self, scope: &Scope, name: &str, args: &Value, allow_git: bool) -> bool {
+        if !document_tool_allowed(scope, &self.dir, name, args, allow_git) {
+            return false;
+        }
+        let Some(evidence) = &self.evidence else { return true; };
+        if name == "update_plan" {
+            return true;
+        }
+        let Some(root) = scope.root.as_ref() else { return false; };
+        let raw = arg_str(args, "path").replace('\\', "/");
+        let Ok(path) = crate::reverse_doc_model::workspace_target(root, &raw) else { return false; };
+        let doc = root.join(&self.dir);
+        let within = |dir: &std::path::Path| path.starts_with(dir);
+        match name {
+            "write_file" | "edit_file" => path != doc && within(&doc)
+                && path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("md")),
+            "read_file" | "list_dir" | "find_files" => within(&doc) || within(&root.join(evidence)),
+            _ => false,
+        }
+    }
 }
 
 fn document_tool_allowed(
@@ -3874,7 +3911,7 @@ fn document_tool_allowed(
 async fn agent_run_inner(
     app: AppHandle,
     req: AgentRunRequest,
-    document_dir: Option<String>,
+    document_dir: Option<DocumentScope>,
     checkpoint: Option<&crate::agent_task::TaskRun>,
     mut review_locked: bool,
     context: Option<crate::agent_transcript::ContextRef>,
@@ -3942,7 +3979,12 @@ async fn agent_run_inner(
     let mut tools_enabled = req.tools;
     let services = root.as_deref().map(|r| workspace_services(r, &req.services)).unwrap_or_default();
     // 项目/全局 harness 配置：上下文注入、技能正文与 hooks 都从这里来。
-    let mut harness_config = crate::harness_config::load(root.as_deref());
+    let evidence_only = document_dir.as_ref().is_some_and(|doc| doc.evidence.is_some());
+    let mut harness_config = if evidence_only {
+        crate::harness_config::HarnessConfig::default()
+    } else {
+        crate::harness_config::load(root.as_deref())
+    };
     if document_dir.is_some() {
         // 无人值守文档任务不能通过项目 hooks 执行任意脚本。
         harness_config.hooks.clear();
@@ -3953,9 +3995,11 @@ async fn agent_run_inner(
         system.push_str("\n完成代码修改后运行合适的测试、构建或检查，并在 run_command 标注 verification=true。未运行验证或验证失败时明确说明。");
     }
     // 上下文管道：项目文档 / 长期记忆 / 技能索引 / `@` 引用，全部只读且不越出工作区。
-    let context_bundle = crate::agent_context::collect(&harness_config, root.as_deref(), &last_ask);
-    if !context_bundle.text.is_empty() {
-        system.push_str(&context_bundle.text);
+    if !evidence_only {
+        let context_bundle = crate::agent_context::collect(&harness_config, root.as_deref(), &last_ask);
+        if !context_bundle.text.is_empty() {
+            system.push_str(&context_bundle.text);
+        }
     }
     // 真·计划闸门：先只读规划，用户批准 `exit_plan_mode` 后再升档。
     let mut plan_locked = (req.plan_first && req.tools) || review_locked;
@@ -4029,9 +4073,9 @@ async fn agent_run_inner(
         }
     }
     if document_dir.is_some() {
-        tool_names.retain(|n| matches!(*n, "read_file" | "list_dir" | "find_files" | "grep" | "symbols" | "update_plan")
+        tool_names.retain(|n| matches!(*n, "read_file" | "list_dir" | "find_files" | "update_plan")
             // 只读 git / LSP：让模型自己看完整 diff、调用链；仍受 document_tool_allowed 校验。
-            || (req.document_git && matches!(*n, "git_read" | "lsp"))
+            || (!evidence_only && (matches!(*n, "grep" | "symbols") || (req.document_git && matches!(*n, "git_read" | "lsp"))))
             || (permission != Permission::Read && matches!(*n, "write_file" | "edit_file")));
     }
     // 计划闸门解锁后要恢复的完整名单（含模式 / 技能 / 搜索过滤）。
@@ -4336,7 +4380,7 @@ async fn agent_run_inner(
         } else {
             messages.push(turn.assistant.clone());
         }
-        if let Some(dir) = document_dir.as_deref() {
+        if let Some(dir) = document_dir.as_ref() {
             // 预取也会派发 task：必须在任何预取之前执行宿主限制。
             for call in &turn.calls {
                 let args = parse_args(&call.arguments)?;
@@ -4344,7 +4388,7 @@ async fn agent_run_inner(
                 // 真正派发前还会由 resolve_mcp 查表，未列出的名字直接失败。
                 let listed = tool_names.contains(&call.name.as_str())
                     || (req.mcp_enabled && call.name.starts_with("mcp_"));
-                if !listed || !document_tool_allowed(&scope, dir, &call.name, &args, req.document_git) {
+                if !listed || !dir.allows(&scope, &call.name, &args, req.document_git) {
                     let error = format!("文档任务拒绝越界或非文档操作：{}；未继续生成或发布", call.name);
                     emit_err(&app, &request_id, &error);
                     return Err(error);
@@ -4443,8 +4487,8 @@ async fn agent_run_inner(
             p.summary = call_summary(&call.name, &args);
             p.arg_text = step_arg(&args);
             p.args = args;
-            if let Some(dir) = document_dir.as_deref() {
-                if !document_tool_allowed(&scope, dir, &call.name, &p.args, req.document_git) {
+            if let Some(dir) = document_dir.as_ref() {
+                if !dir.allows(&scope, &call.name, &p.args, req.document_git) {
                     p.skip = Some("文档任务只允许读文件、搜索与文档目录内的写入；命令及其它副作用均不执行".into());
                     prepared.push(p);
                     continue;

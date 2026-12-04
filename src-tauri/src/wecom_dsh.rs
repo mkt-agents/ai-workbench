@@ -309,6 +309,7 @@ struct EngineInner {
     tier: Tier,
     workspace: String,
     docgen_policy: Option<(String, bool)>,
+    docgen_evidence: Option<String>,
     /// 用户在设置页选的模型（ACP 的不透明 value，空 = 用 DSH 的默认路由）
     model: String,
     /// 思考强度（空 = provider 默认）
@@ -368,6 +369,7 @@ impl DshEngine {
                 tier: Tier::Read,
                 workspace: String::new(),
                 docgen_policy: None,
+                docgen_evidence: None,
                 model: String::new(),
                 effort: String::new(),
                 runtime: None,
@@ -444,10 +446,20 @@ impl DshEngine {
     /// 下一轮 `session/resume` 都会失败（-32603）并新建会话，在 Harness 历史里
     /// 留一条「未命名」空壳——一批一条，很容易堆成一片。
     pub async fn configure_docgen(&self, workspace: String, doc_dir: String, readonly: bool) {
+        self.configure_docgen_scope(workspace, doc_dir, readonly, None).await;
+    }
+
+    pub(crate) async fn configure_docgen_scope(
+        &self,
+        workspace: String,
+        doc_dir: String,
+        readonly: bool,
+        evidence_dir: Option<String>,
+    ) {
         let tier = if readonly { Tier::Read } else { Tier::Workspace };
         {
             let g = self.inner.lock().await;
-            if docgen_config_unchanged(
+            if g.docgen_evidence == evidence_dir && docgen_config_unchanged(
                 g.tier,
                 &g.workspace,
                 g.docgen_policy.as_ref(),
@@ -465,16 +477,22 @@ impl DshEngine {
             (g.model.clone(), g.effort.clone())
         };
         self.configure(tier, workspace, model, effort).await;
-        self.inner.lock().await.docgen_policy = Some((doc_dir, readonly));
+        let mut g = self.inner.lock().await;
+        g.docgen_policy = Some((doc_dir, readonly));
+        g.docgen_evidence = evidence_dir;
     }
 
     pub async fn verify_docgen_guard(&self) -> Result<(), String> {
         let g = self.inner.lock().await;
         let (doc_dir, readonly) = g.docgen_policy.as_ref().ok_or("文档工具闸门未配置")?;
-        let ready = engine_dir().ok_or("应用数据目录不可用")?.join("docgen-guard-ready.json");
+        let ready = engine_dir().ok_or("应用数据目录不可用")?.join(docgen_ready_file_name(&self.tag));
         let text = std::fs::read_to_string(ready).map_err(|_| "DSH 文档工具闸门未就绪，本轮不调用模型")?;
         let receipt: Value = serde_json::from_str(&text).map_err(|_| "文档工具闸门回执无效")?;
-        if receipt != json!({"workspace": g.workspace, "docDir": doc_dir, "readonly": readonly}) {
+        let mut expected = json!({"workspace": g.workspace, "docDir": doc_dir, "readonly": readonly});
+        if let Some(evidence) = &g.docgen_evidence {
+            expected["evidenceDir"] = json!(evidence);
+        }
+        if receipt != expected {
             return Err("文档工具闸门回执与本轮配置不一致".into());
         }
         Ok(())
@@ -1000,8 +1018,11 @@ impl DshEngine {
     async fn start(&self, tier: Tier, workspace: &str) -> Result<String, String> {
         let workspace = workspace.to_string();
         let tag = self.tag.clone();
-        let policy = self.inner.lock().await.docgen_policy.clone();
-        let prepared = tokio::task::spawn_blocking(move || prepare_launch(&tag, tier, &workspace, policy.as_ref()))
+        let (policy, evidence) = {
+            let g = self.inner.lock().await;
+            (g.docgen_policy.clone(), g.docgen_evidence.clone())
+        };
+        let prepared = tokio::task::spawn_blocking(move || prepare_launch(&tag, tier, &workspace, policy.as_ref(), evidence.as_deref()))
             .await
             .map_err(|e| format!("启动准备失败：{e}"))??;
 
@@ -1009,6 +1030,7 @@ impl DshEngine {
         cmd.args(&prepared.args)
             .current_dir(&prepared.workspace)
             .env("PATH", &prepared.path_value)
+            .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1598,7 +1620,7 @@ struct PreparedLaunch {
 }
 
 /// 阻塞部分：解析 CLI、清陈旧凭证锁、写 patch、校验工作区。
-fn prepare_launch(tag: &str, tier: Tier, workspace: &str, docgen: Option<&(String, bool)>) -> Result<PreparedLaunch, String> {
+fn prepare_launch(tag: &str, tier: Tier, workspace: &str, docgen: Option<&(String, bool)>, evidence: Option<&str>) -> Result<PreparedLaunch, String> {
     let workspace = PathBuf::from(workspace.trim());
     if !workspace.is_absolute() {
         return Err("DSH 工作区必须是绝对路径".into());
@@ -1630,11 +1652,11 @@ fn prepare_launch(tag: &str, tier: Tier, workspace: &str, docgen: Option<&(Strin
         eprintln!("[wecom-dsh] 会话标题前缀未启用：{err}");
     }
     if let Some((doc_dir, readonly)) = docgen {
-        let ready = patch.with_file_name("docgen-guard-ready.json");
+        let ready = patch.with_file_name(docgen_ready_file_name(tag));
         if ready.exists() { std::fs::remove_file(&ready).map_err(|e| e.to_string())?; }
-        let guard = patch.with_file_name("docgen-guard.mjs");
+        let guard = patch.with_file_name(format!("docgen-guard-{tag}.mjs"));
         std::fs::write(&guard, include_str!("docgen_guard.mjs")).map_err(|e| e.to_string())?;
-        let extra = docgen_patch_yaml(&guard, &workspace, doc_dir, *readonly)?;
+        let extra = docgen_patch_yaml(&guard, &ready, &workspace, doc_dir, *readonly, evidence)?;
         append_patch_rows(&patch, &extra)?;
     }
 
@@ -2031,17 +2053,27 @@ fn permission_patch_yaml(tier: Tier, workspace: &str) -> String {
     )
 }
 
-fn docgen_patch_yaml(guard: &std::path::Path, workspace: &std::path::Path, doc_dir: &str, readonly: bool) -> Result<String, String> {
+fn docgen_ready_file_name(tag: &str) -> String {
+    format!("docgen-guard-ready-{tag}.json")
+}
+
+fn docgen_patch_yaml(guard: &std::path::Path, ready: &std::path::Path, workspace: &std::path::Path, doc_dir: &str, readonly: bool, evidence: Option<&str>) -> Result<String, String> {
     // 取消命令/子代理/工作流等入口；guard 对实际派发再次按白名单拒绝。
     let mut rows: Vec<serde_json::Value> = [
         "tool-bash", "tool-pwsh", "tool-jobs", "tool-subagent", "tool-subagent-fork",
         "tool-subagent-control", "tool-workflow", "tool-skill", "tool-web", "tool-working-directory",
     ].iter().map(|id| json!({"id": id, "disabled": true})).collect();
+    let mut config = json!({"workspace": workspace.to_string_lossy(), "docDir": doc_dir, "readonly": readonly,
+        "readyFile": ready.to_string_lossy()});
+    if let Some(evidence) = evidence {
+        rows.extend(["agent-instructions", "skill-filesystem", "tool-executor-ptc", "mcp-resources"].iter()
+            .map(|id| json!({"id": id, "disabled": true})));
+        config["evidenceDir"] = json!(evidence);
+    }
     rows.push(json!({"insert": [{
         "id": "ai-workbench-docgen-guard",
         "name": guard.to_string_lossy(),
-        "config": {"workspace": workspace.to_string_lossy(), "docDir": doc_dir, "readonly": readonly,
-            "readyFile": guard.with_file_name("docgen-guard-ready.json").to_string_lossy()}
+        "config": config
     }]}));
     serde_yaml::to_string(&rows).map(|s| format!("\n{}", s.trim_start_matches("---\n"))).map_err(|e| e.to_string())
 }
@@ -3153,6 +3185,7 @@ mod tests {
                 tier: Tier::Read,
                 workspace: "D:/fixture".into(),
                 docgen_policy: None,
+                docgen_evidence: None,
                 model: String::new(),
                 effort: String::new(),
                 runtime: None,
@@ -3611,7 +3644,10 @@ mod tests {
 
     #[test]
     fn docgen_patch_installs_mandatory_guard_and_disables_command_tools() {
-        let patch = docgen_patch_yaml(std::path::Path::new("C:/guard.mjs"), std::path::Path::new("D:/isolated"), "doc", true).unwrap();
+        let patch = docgen_patch_yaml(
+            std::path::Path::new("C:/guard.mjs"), std::path::Path::new("C:/ready.json"),
+            std::path::Path::new("D:/isolated"), "doc", true, Some(".evidence"),
+        ).unwrap();
         let rows: serde_yaml::Value = serde_yaml::from_str(&patch).unwrap();
         let rows = rows.as_sequence().unwrap();
         assert!(rows.iter().any(|r| r["id"].as_str() == Some("tool-pwsh") && r["disabled"].as_bool() == Some(true)));
@@ -3619,6 +3655,8 @@ mod tests {
         assert_eq!(guard["name"].as_str(), Some("C:/guard.mjs"));
         assert_eq!(guard["config"]["readonly"].as_bool(), Some(true));
         assert_eq!(guard["config"]["docDir"].as_str(), Some("doc"));
+        assert_eq!(guard["config"]["evidenceDir"].as_str(), Some(".evidence"));
+        assert!(rows.iter().any(|r| r["id"].as_str() == Some("agent-instructions") && r["disabled"].as_bool() == Some(true)));
     }
 
     /// 覆盖层必须能被 YAML 解析，且 Windows 反斜杠路径不会把文档写坏。

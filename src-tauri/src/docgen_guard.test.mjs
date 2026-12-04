@@ -59,3 +59,36 @@ test('document guard rejects symlink or junction escape', () => {
     fs.rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test('fixed evidence guard restricts tools to documents and the assigned evidence', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'docgen-evidence-test-'));
+  try {
+    fs.mkdirSync(path.join(root, 'doc'));
+    fs.mkdirSync(path.join(root, 'evidence'));
+    fs.mkdirSync(path.join(root, 'source'));
+    fs.symlinkSync(path.join(root, 'source'), path.join(root, 'doc', 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
+    let guard;
+    const ctx = { tools: { guard(fn) { guard = fn; } } };
+    const check = (name, args = {}) => guard({ name, arguments: args });
+    apply(ctx, { workspace: root, docDir: 'doc', evidenceDir: 'evidence', readonly: false });
+    assert.equal(check('read', { file_path: 'evidence/01.txt' }), undefined);
+    assert.equal(check('read', { file_path: 'doc' }), undefined);
+    assert.equal(check('glob', { path: 'doc', pattern: '**/*.md' }), undefined);
+    assert.equal(check('write', { file_path: 'doc/new.md' }), undefined);
+    assert.ok(check('glob', { pattern: '**/*.md' }));
+    assert.ok(check('glob', { path: 'doc', pattern: '../source/*' }));
+    assert.ok(check('grep', { path: 'doc', glob: '../source/*' }));
+    assert.ok(check('read', { file_path: 'doc/alias/hidden.txt' }));
+    assert.ok(check('read', { file_path: 'source/code.rs' }));
+    assert.ok(check('read', { file_path: 'evidence/01.txt', sandbox_permissions: 'require_escalated' }));
+    assert.ok(check('write', { file_path: 'evidence/01.txt' }));
+    assert.ok(check('write', { file_path: 'doc/a.txt' }));
+    assert.ok(check('write', { file_path: 'doc/NUL.md' }));
+    assert.ok(check('mcp__docgen-git__git_show', { revision: 'HEAD' }));
+    apply(ctx, { workspace: root, docDir: 'doc', evidenceDir: 'evidence', readonly: true });
+    assert.ok(check('write', { file_path: 'doc/new.md' }));
+    assert.throws(() => apply(ctx, { workspace: root, docDir: 'doc', evidenceDir: 'doc/alias', readonly: false }));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

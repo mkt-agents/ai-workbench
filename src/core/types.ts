@@ -212,6 +212,8 @@ export interface AppSettings {
   autoStart: boolean;
   /** Last selected git repo path for workbench/commit */
   currentGitRepo?: string;
+  /** Last selected workspace in Reverse Engineering. */
+  reverseDocProjectId?: string;
   /** Global shortcut for ai-hub (e.g. Ctrl+Alt+K) */
   aiHubShortcut?: string;
   /** Persisted context chip toggles for ai-hub */

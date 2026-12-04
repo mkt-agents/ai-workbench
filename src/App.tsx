@@ -31,7 +31,8 @@ import ReverseDocPage from "./components/ReverseDocPage";
 import AppLauncherTool from "./components/devtools/AppLauncherTool";
 import AppLogoMark from "./components/AppLogoMark";
 import { bootApp } from "./core/boot";
-import { applyWecomChannel, applyWecomDocgen } from "./lib/wecomChannel";
+import { applyWecomChannel } from "./lib/wecomChannel";
+import { configureReverseDoc } from "./lib/reverseDocBootstrap";
 import { applyWeixinChannel } from "./lib/weixinChannel";
 import { applyTianjiApi } from "./lib/tianjiApi";
 import { useGlobalStore } from "./core/store";
@@ -99,6 +100,10 @@ function App() {
   const { t: tp } = useTranslation("plugins");
   const { i18n } = useTranslation();
   const settings = useGlobalStore((s) => s.settings);
+  const docScene = settings.aiSceneModels?.aiHub;
+  useEffect(() => {
+    void configureReverseDoc(useGlobalStore.getState().settings).catch((error) => console.warn("reverse doc model setting failed:", error));
+  }, [docScene]);
   const setSettings = useGlobalStore((s) => s.setSettings);
   const webPlugins = useGlobalStore((s) => s.webPlugins);
   const workTasks = useGlobalStore((s) => s.workTasks);
@@ -226,21 +231,13 @@ function App() {
         try {
           await waitForSettingsHydration();
           const st = useGlobalStore.getState();
+          await configureReverseDoc(st.settings, true).catch((error) => console.warn("reverse doc setup failed:", error));
           if (st.settings.wecomEnabled) {
             await applyWecomChannel({
               settings: st.settings,
               models: st.aiModels,
               mcpServers: st.mcpServers,
             });
-            // 通道 apply 不带文档轮的技能 / MCP 白名单，单独补一次文档配置；
-            // 失败只记日志，不阻断后面的通道启动流程。
-            await applyWecomDocgen(st.settings, st.aiModels, undefined, st.mcpServers).catch((e) =>
-              console.warn("docgen config apply failed:", e),
-            );
-          } else {
-            // 「逆向工程」是独立页，不依赖 IM 通道：通道关着也要把文档配置
-            // （工作区 / 定时 / webhook）下发下去，否则定时更新永远起不来。
-            await applyWecomDocgen(st.settings, st.aiModels, undefined, st.mcpServers);
           }
           if (st.settings.weixinEnabled) {
             await applyWeixinChannel({

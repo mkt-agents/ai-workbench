@@ -1,0 +1,92 @@
+{
+  "loading": "Loading projects…",
+  "onboarding": {
+    "title": "Turn source code into project docs",
+    "description": "Choose a Git repository or a parent folder containing several repositories to use as one workspace. Generated files go directly into the selected documentation repository."
+  },
+  "scan": {
+    "title": "Select Git repositories",
+    "workspaceTitle": "Create a multi-repository workspace",
+    "workspace_one": "Found {{count}} Git repository. It belongs to this workspace. Existing entries with run history or custom settings are kept.",
+    "workspace_other": "Found {{count}} Git repositories. The selected repositories belong to this workspace. Existing entries with run history or custom settings are kept.",
+    "pickTarget": "Choose where to write documentation",
+    "targetHint": "All generated docs go into this repository’s documentation folder.",
+    "create": "Create workspace",
+    "sources_one": "Found {{count}} Git repository. Select it to add it as a source for this workspace.",
+    "sources_other": "Found {{count}} Git repositories. Select the sources for this workspace.",
+    "selectAll": "Select all", "clear": "Clear selection", "added": "Added", "add_one": "Add {{count}} repository", "add_other": "Add {{count}} repositories",
+    "empty": "No Git repositories were found within {{depth}} levels of {{path}}. Choose a repository or a closer parent folder."
+  },
+  "defaults": { "autoBranch": "Auto · current branch", "autoModel": "Auto · use default", "docDir": "doc/ or existing docs/" },
+  "project": { "repoCount_one":"{{count}} source repository","repoCount_other":"{{count}} source repositories", "label": "Documentation project", "switch": "Switch workspace", "workspaceCount_one": "{{count}} workspace", "workspaceCount_other": "{{count}} workspaces", "removeBusy": "You can remove this workspace when its current task ends", "moreSources_one": "+{{count}} source", "moreSources_other": "+{{count}} sources" },
+  "field": {
+    "sourceBranch": "Source branch", "docDir": "Documentation folder",
+    "model": "Model", "engine": "Engine", "effort": "Reasoning effort", "projectName":"Workspace name","workspacePath":"Workspace folder", "targetRepo": "Documentation repository",
+    "systemPrompt": "Document generation prompt", "qualityCheck": "Check document quality", "qualityPrompt": "Quality review prompt",
+    "scheduleEnabled": "Schedule incremental updates", "scheduleTime": "Daily local time", "cron": "Custom cron expression"
+  },
+  "engine": { "tianji": "AI Hub", "dsh": "DeepSeek Harness" },
+  "metric": {
+    "state": "Project status", "latest": "Latest run", "next": "Next scheduled run", "baselineReady": "Full baseline established", "baselineNeeded": "Complete a full baseline to enable incremental updates.",
+    "noRuns": "No runs yet", "off": "Off", "waiting": "Waiting", "scheduledWrite": "Scheduled updates write directly to your documentation folder.", "scheduleNeedsBaseline": "Incremental scheduling starts once a baseline is ready."
+  },
+  "status": {
+    "ready": "Ready", "uninitialized": "Needs baseline", "running": "Running", "draft": "Legacy draft pending", "completed": "Completed", "failed": "Failed", "cancelled": "Cancelled", "discarded": "Closed"
+  },
+  "kind": { "baseline": "Full baseline", "incremental": "Incremental update", "backfill": "Date-range backfill" },
+  "run": { "title": "Generate documentation", "hint": "Build a baseline, update from the last checkpoint, or review changes from a date range.", "blocked": "Close or retry the current run before starting another.", "baselineHint": "Analyze all source repositories to build the project documentation.", "incrementalHint": "Continue from the last checkpoint to document new code changes.", "backfillHint": "Choose a past date range to fill gaps in the current documentation." },
+  "history": { "title": "Run history", "empty": "Past runs and their results will appear here." },
+  "action": {
+    "chooseFolder": "Choose workspace folder", "useCurrentRepo": "Use current Git repository", "addWorkspace": "Add workspace", "removeWorkspace": "Remove workspace", "settings": "Project settings",
+    "baseline": "Generate full baseline", "incremental": "Update now", "backfill": "Backfill by date", "startBackfill": "Start backfill",
+    "cancel": "Cancel run", "retry": "Retry run", "discard": "Close run", "finish": "Write legacy draft", "review": "View legacy draft", "details": "View details", "back": "Back to workbench",
+    "refresh": "Refresh", "close": "Close", "save": "Save settings", "addSource": "Add repository", "removeSource": "Remove {{path}}", "clearWebhook": "Remove URL", "keepWebhook": "Keep URL"
+  },
+  "backfill": { "hint": "Include source commits from the start date through the end date. Backfill updates local documents and keeps the incremental checkpoint.", "start": "Start date", "end": "End date", "invalid": "Choose an end date on or after the start date.", "quickDates": "Quick date ranges", "recent": "Last", "days_one": "{{count}} day", "days_other": "{{count}} days", "quickHint_one": "Last {{count}} day, including today, using your local date", "quickHint_other": "Last {{count}} days, including today, using your local date" },
+  "review": {
+    "savedDraft": "Legacy draft is in a temporary folder", "openDraftDirectory": "Open draft folder", "savedDocuments": "Documents written to the documentation repository", "outputFolder": "Documentation folder", "openOutputDirectory": "Open documentation folder", "qualityKept": "The quality check failed. You can still inspect the generated files in the documentation folder.",
+    "draftTitle": "Legacy draft", "resultTitle": "Latest generation result", "runningTitle": "Run in progress", "runTitle": "Run details", "draftHint": "Review the legacy draft diff before writing it to the documentation folder.",
+    "retryHint": "Retry to resume saved batches, or close this run to start a new one.",
+    "fileCount_one": "{{count}} file", "fileCount_other": "{{count}} files", "loadingDiff": "Loading file diff…", "emptyDiff": "No line changes in this file.",
+    "binaryDiff": "This binary file has no text diff.", "added": "Added lines", "removed": "Removed lines", "layout": "Diff layout", "unified": "Unified", "split": "Side by side",
+    "before": "Before", "after": "After", "diff": "Read-only document diff", "noFiles": "This run has no documentation changes.",
+    "dateRange": "{{start}} to {{end}}", "commit": "Historical commit", "skipped_one": "{{count}} file skipped", "skipped_other": "{{count}} files skipped", "batch": "Batches {{done}} / {{total}}",
+    "notify": "Notifications · {{status}}", "evidence": "Source revisions and quality check"
+  },
+  "progress": {
+    "label": "Document generation batch progress", "batches": "Generated {{done}} / {{total}} batches · {{percent}}%", "counting": "Counting batches…", "noBatches": "No completed batches yet", "finished": "Completed", "stoppedAt": "Stopped at {{phase}}",
+    "phase": { "queued": "Waiting to start", "prepare": "Workspace preparation", "workspace": "Workspace preparation", "collect": "Source collection", "generate": "Document generation", "agent": "Document generation", "quality": "Quality review", "draft": "Draft preparation", "review": "Legacy draft pending", "publish": "Writing documents", "write": "Writing documents", "notify": "Sending notifications", "complete": "Completed" }
+  },
+  "phase": {
+    "queued": "Waiting to start", "prepare": "Preparing the workspace", "workspace": "Preparing the workspace", "collect": "Collecting source changes", "generate": "Generating documentation", "agent": "Generating documentation", "quality": "Checking draft quality", "draft": "Preparing documentation", "publish": "Writing documentation", "write": "Writing documentation", "notify": "Sending notifications"
+  },
+  "delivery": { "ok": "Succeeded", "fail": "Failed", "not-run": "Not sent", "disabled": "Off", "skipped": "Skipped", "success": "Sent", "succeeded": "Sent", "sent": "Sent", "pushed": "Pushed", "failed": "Failed", "pending": "Pending", "not_requested": "Off", "not_configured": "Off" },
+  "confirm": {
+    "remove": { "title": "Remove this workspace?", "body": "{{name}}\n{{repoPath}}\n\nScheduled updates will stop. Your local repository, documentation, drafts, and run history will be kept. Add the same repository again to restore the workspace." },
+    "finish": { "title": "Write this legacy draft to the documentation folder?", "body": "{{repoPath}}\n{{docDir}}\nThe legacy draft will be written to this local folder." },
+    "discard": { "title": "Close this run?", "body": "The run will stop waiting for a retry. Files already written to the documentation folder will be kept.", "legacyBody": "The run will stop waiting for action, and the temporary draft will be removed." }
+  },
+  "settings": {
+    "sections": "Project settings categories",
+    "section": { "repositories": "Repositories", "engine": "Engine & prompts", "schedule": "Schedule", "delivery": "Notifications" },
+    "sources": "Source repositories", "sourcesHint": "Leave a source branch blank to detect it automatically.", "docDirHint": "A path relative to the documentation repository. Generated files are written directly here.",
+    "duplicateSource": "This repository is already a source.", "required": "Enter a workspace name and documentation folder, and keep at least one source repository.",
+    "autoModelNamed": "Auto · {{name}}", "modelUnavailable": "Unavailable model · {{id}}", "noModels": "Add an AI model in Model Gallery to use AI Hub.",
+    "modelSearch": "Search models", "noMatchingModels": "No matching models", "refreshModels": "Refresh models",
+    "dshCatalogLoading": "Loading models…", "dshCatalogFailed": "Could not load the DeepSeek Harness model list", "dshCatalogEmpty": "DeepSeek Harness returned no models to select.", "manualModel": "Enter model manually",
+    "dshEffortHint": "Enter a supported reasoning effort, or leave it blank to use the DeepSeek Harness default.", "engineDefault": "Auto · engine default",
+    "promptTabs": "Prompt settings", "qualityPromptHint": "Used to check generated documents after saving. Supports {doc_dir}, {files}, {summary}, and {coverage}. Evidence lists and the review result format are added at runtime.", "qualityPromptDisabled": "You can edit and save now. Enable document quality checks to apply this prompt.",
+    "promptHint": "Used to generate engineering documents after saving. Supports variables such as {doc_dir}, {branch}, and {files}. Source evidence and the result format are added at runtime. Clear to use the built-in version.", "defaultPrompt": "Clear to use the built-in prompt", "qualityHint": "Check generated documents. Files are kept if the quality check fails.",
+    "promptBuiltIn": "Built-in version", "promptCustom": "Custom version", "promptRestore": "Restore built-in", "promptLoading": "Loading built-in prompts…",
+    "promptLoadFailed": "Could not load built-in prompts.", "promptRetry": "Retry", "promptTooLong": "Each prompt supports up to {{count}} characters. Shorten it before saving.",
+    "scheduleHint": "Runs while AI Workbench is open and updates local documents.", "cronHint": "Optional five-field cron schedule. Overrides the daily time.", "scheduleRequired": "Choose a daily time or enter a cron expression.",
+    "notifications": "Run notifications", "webhookHint": "Add webhook URLs for channels that should receive a notification when a run finishes.",
+    "webhookSaved": "URL saved", "webhookReplace": "Enter a replacement URL", "webhookRemoved": "Removed on save",
+    "webhookTest": "Test", "webhookTestLabel": "Test {{channel}} Webhook", "webhookTestHint": "Testing sends a message to the group. You can test a new URL or the saved URL directly.",
+    "webhookTestCancel": "Cancel test", "webhookTest_checking": "Sending a test message…", "webhookTest_success": "Test passed. The test message was sent.",
+    "webhookTestFailed": "Test failed. Check the URL and bot configuration.", "webhookTest_cancelled": "Test cancelled. A message already sent may still arrive."
+  },
+  "webhook": { "wecom": "WeCom", "feishu": "Feishu", "dingtalk": "DingTalk" },
+  "error": { "load": "Could not load documentation projects.", "action": "The action could not be completed.", "diff": "Could not load the file diff." },
+  "notice": { "saved": "Project settings saved.", "discarded": "Run closed.", "removed": "Workspace removed." }
+}

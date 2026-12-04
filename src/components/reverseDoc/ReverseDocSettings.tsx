@@ -1,0 +1,439 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+import { Bell, Clock3, Cpu, FileText, FolderOpen, GitBranch, Loader2, Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
+import { useGlobalStore } from "../../core/store";
+import { isPathUnder, normalizePath, projectNameFromPath } from "../../core/pathUtils";
+import { invocations } from "../../core/store/invocations";
+import type { DshModelCatalog, GitScannedRepo } from "../../core/types";
+import { useInvokeErrorTranslator } from "../../hooks/useInvokeError";
+import { resolveSceneModel } from "../../lib/aiSceneModels";
+import {
+  REVERSE_DOC_SCAN_DEPTH, reverseDoc, reverseDocPathKey, scanReverseDocParent, WEBHOOK_SERVICES,
+  type ReverseDocConfig, type ReverseDocProject, type ReverseDocPromptDefaults, type ReverseDocSource, type WebhookService,
+} from "../../lib/reverseDoc";
+import { DOCGEN_PROMPT_CHAR_CAP, normalizeDocgenPrompt, protectSecret } from "../../lib/wecomChannel";
+import ModalTitleRow from "../ModalTitleRow";
+import GroupedSelect, { type GroupedSelectGroup } from "../GroupedSelect";
+import ReverseDocRepoPicker from "./ReverseDocRepoPicker";
+import ReverseDocWebhookField from "./ReverseDocWebhookField";
+
+type WebhookEdits = Partial<Record<WebhookService, string>>;
+const SECTIONS = [
+  { id: "repositories", icon: GitBranch },
+  { id: "engine", icon: Cpu },
+  { id: "schedule", icon: Clock3 },
+  { id: "delivery", icon: Bell },
+] as const;
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return <label className="rd-field"><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>;
+}
+
+function Toggle({ label, hint, checked, disabled, onChange }: {
+  label: string;
+  hint?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <label className="rd-toggle-row">
+      <span>{label}{hint && <small>{hint}</small>}</span>
+      <span className="toggle">
+        <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+        <span className="toggle-slider" />
+      </span>
+    </label>
+  );
+}
+
+function BranchField({ path, label, accessibleLabel, value, onChange, placeholder }: {
+  path: string;
+  label: string;
+  accessibleLabel?: string;
+  value: string;
+  onChange: (branch: string) => void;
+  placeholder?: string;
+}) {
+  const listId = useId();
+  const [branches, setBranches] = useState<string[]>([]);
+  useEffect(() => {
+    let current = true;
+    setBranches([]);
+    if (path) {
+      void invocations.invokeGitListBranches(path).then((next) => {
+        if (current) setBranches([...new Set([...next.local, ...next.remote])]);
+      }, () => { /* Branch can still be entered manually. */ });
+    }
+    return () => { current = false; };
+  }, [path]);
+  return (
+    <Field label={label}>
+      <input className="input-field rd-code" aria-label={accessibleLabel} value={value} list={listId} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} />
+      <datalist id={listId}>{branches.map((branch) => <option key={branch} value={branch} />)}</datalist>
+    </Field>
+  );
+}
+
+export default function ReverseDocSettings({ initial, busy, onClose, onSaving, onSaved }: {
+  initial: ReverseDocConfig;
+  busy: boolean;
+  onClose: () => void;
+  onSaving: (busy: boolean) => void;
+  onSaved: (result: ReverseDocProject) => void;
+}) {
+  const { t } = useTranslation("reverseDoc");
+  const describeError = useInvokeErrorTranslator();
+  const models = useGlobalStore((state) => state.aiModels);
+  const bindings = useGlobalStore((state) => state.settings.aiSceneModels);
+  const pickDirectory = useGlobalStore((state) => state.invokePickDirectory);
+  const [section, setSection] = useState<(typeof SECTIONS)[number]["id"]>("repositories");
+  const [draft, setDraft] = useState(initial);
+  const [webhookEdits, setWebhookEdits] = useState<WebhookEdits>({});
+  const [picking, setPicking] = useState(false);
+  const [repoPicker, setRepoPicker] = useState<{ root: string; repos: GitScannedRepo[] } | null>(null);
+  const [error, setError] = useState("");
+  const [dshCatalog, setDshCatalog] = useState<DshModelCatalog>();
+  const [dshLoading, setDshLoading] = useState(false);
+  const [dshError, setDshError] = useState("");
+  const [refreshCatalog, setRefreshCatalog] = useState(0);
+  const [manualDshModel, setManualDshModel] = useState(false);
+  const [promptTab, setPromptTab] = useState<"system" | "quality">("system");
+  const [promptDefaults, setPromptDefaults] = useState<ReverseDocPromptDefaults>();
+  const [promptEdits, setPromptEdits] = useState<Partial<ReverseDocPromptDefaults>>({});
+  const [promptError, setPromptError] = useState("");
+  const [promptAttempt, setPromptAttempt] = useState(0);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const modelLabelId = useId();
+  const promptId = useId();
+  const notificationId = useId();
+  const autoModel = resolveSceneModel("aiHub", models, bindings);
+  const close = () => { if (!busy && !picking) onClose(); };
+  const dsh = draft.engine === "dsh";
+  const reposSection = section === "repositories";
+
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [section]);
+
+  useEffect(() => {
+    let active = true;
+    setPromptError("");
+    void reverseDoc.promptDefaults().then((defaults) => {
+      if (active) setPromptDefaults(defaults);
+    }, (raw) => {
+      if (active) setPromptError(describeError(raw) || t("settings.promptLoadFailed"));
+    });
+    return () => { active = false; };
+  }, [promptAttempt, describeError, t]);
+
+  useEffect(() => {
+    if (section !== "engine" || !dsh || dshCatalog) return;
+    let active = true;
+    setDshLoading(true);
+    setDshError("");
+    void reverseDoc.dshModels(initial.repoPath, refreshCatalog > 0).then((catalog) => {
+      if (active) setDshCatalog(catalog);
+    }, (raw) => {
+      if (active) setDshError(describeError(raw) || t("settings.dshCatalogFailed"));
+    }).finally(() => {
+      if (active) setDshLoading(false);
+    });
+    return () => { active = false; };
+  }, [section, dsh, dshCatalog, initial.repoPath, refreshCatalog, describeError, t]);
+
+  const tianjiGroups = new Map<string, GroupedSelectGroup>();
+  for (const model of models) {
+    if (!model.id) continue;
+    const provider = model.provider || "other";
+    let group = tianjiGroups.get(provider);
+    if (!group) {
+      group = { key: provider, label: provider, options: [] };
+      tianjiGroups.set(provider, group);
+    }
+    group.options.push({ value: model.id, label: model.name || model.model, hint: model.name !== model.model ? model.model : undefined });
+  }
+
+  function patch<K extends keyof ReverseDocConfig>(key: K, value: ReverseDocConfig[K]) {
+    setDraft((current) => ({ ...current, [key]: value }));
+  }
+
+  function promptValue(key: keyof ReverseDocPromptDefaults) {
+    return promptEdits[key] ?? (draft[key].trim() ? draft[key] : promptDefaults?.[key] ?? "");
+  }
+
+  function promptOverride(key: keyof ReverseDocPromptDefaults) {
+    const value = normalizeDocgenPrompt(promptEdits[key] ?? draft[key]);
+    return value === promptDefaults?.[key] ? "" : value;
+  }
+
+  const appendSource = async (path: string) => {
+    const { sources, repoPath } = await reverseDoc.inspect(path);
+    const key = reverseDocPathKey(repoPath);
+    if (draft.sources.some((source) => reverseDocPathKey(source.path) === key)) {
+      throw t("settings.duplicateSource");
+    }
+    const source: ReverseDocSource = { path: repoPath, branch: sources[0]?.branch || "" };
+    setDraft((current) => current.sources.some((item) => reverseDocPathKey(item.path) === key)
+      ? current : { ...current, sources: [...current.sources, source] });
+  };
+
+  const addSource = async () => {
+    setError("");
+    setPicking(true);
+    try {
+      const path = await pickDirectory();
+      if (!path) return;
+      const repos = await scanReverseDocParent(path);
+      if (repos === null) {
+        await appendSource(path);
+      } else if (repos.length) {
+        setRepoPicker({ root: path, repos });
+      } else {
+        setError(t("scan.empty", { path, depth: REVERSE_DOC_SCAN_DEPTH }));
+      }
+    } catch (raw) {
+      setError(describeError(raw) || t("error.action"));
+    } finally {
+      setPicking(false);
+    }
+  };
+
+  const save = async () => {
+    if (busy || picking) return;
+    const name = draft.name.trim();
+    const docDir = draft.docDir.trim();
+    if (!name || !docDir || !draft.sources.length) {
+      setSection("repositories");
+      setError(t("settings.required"));
+      return;
+    }
+    const cron = draft.cron.trim();
+    if (!draft.scheduleTime && (draft.scheduleEnabled && !cron)) {
+      setSection("schedule");
+      setError(t("settings.scheduleRequired"));
+      return;
+    }
+    const oversizedPrompt = (["systemPrompt", "qualityPrompt"] as const).find((key) =>
+      Array.from(promptValue(key)).length > DOCGEN_PROMPT_CHAR_CAP);
+    if (oversizedPrompt) {
+      setSection("engine");
+      setPromptTab(oversizedPrompt === "systemPrompt" ? "system" : "quality");
+      setError(t("settings.promptTooLong", { count: DOCGEN_PROMPT_CHAR_CAP }));
+      return;
+    }
+    onSaving(true);
+    setError("");
+    try {
+      const webhooks = { ...initial.webhooks };
+      await Promise.all(WEBHOOK_SERVICES.map(async (service) => {
+        const replacement = webhookEdits[service];
+        if (replacement !== undefined) webhooks[service] = replacement ? await protectSecret(replacement) : "";
+      }));
+      onSaved(await reverseDoc.save({
+        ...draft,
+        name, docDir, cron, webhooks,
+        scheduleTime: draft.scheduleTime || initial.scheduleTime,
+        sources: draft.sources.map((source) => ({ ...source, branch: source.branch.trim() })),
+        dshModel: draft.dshModel.trim(),
+        dshEffort: draft.dshEffort.trim(),
+        systemPrompt: promptOverride("systemPrompt"),
+        qualityPrompt: promptOverride("qualityPrompt"),
+      }));
+    } catch (raw) {
+      setError(describeError(raw) || t("error.action"));
+    } finally {
+      onSaving(false);
+    }
+  };
+
+  return <>{createPortal(
+    <div className="modal-overlay" onClick={close}>
+      <div className="modal modal-lg rd-modal rd-settings-modal" role="dialog" aria-modal="true" aria-label={t("action.settings")} onClick={(event) => event.stopPropagation()}>
+        <ModalTitleRow title={t("action.settings")} badge={<span className="rd-modal-workspace" title={initial.workspacePath || initial.repoPath}>{initial.name}</span>} onClose={close} disabled={busy || picking} />
+        <div className="rd-settings-layout">
+        <div className="rd-settings-nav" role="group" aria-label={t("settings.sections")}>
+          {SECTIONS.map(({ id, icon: Icon }) => (
+            <button className="rd-settings-tab" key={id} type="button" aria-pressed={section === id} disabled={busy || picking} onClick={() => { setSection(id); setError(""); }}>
+              <Icon size={15} />{t(`settings.section.${id}`)}
+            </button>
+          ))}
+        </div>
+        <div className="rd-settings-scroll" ref={scrollRef}>
+        <fieldset className="rd-settings-body" disabled={busy || picking}>
+          {reposSection && (
+            <>
+              <div className="rd-workspace-fields">
+                <Field label={t("field.projectName")}><input className="input-field" value={draft.name} onChange={(event) => patch("name", event.target.value)} /></Field>
+                {draft.workspacePath && <Field label={t("field.workspacePath")}><input readOnly className="input-field rd-code" value={draft.workspacePath} title={draft.workspacePath} /></Field>}
+              </div>
+              <div className="rd-documentation-fields">
+                <Field label={t("field.targetRepo")}><input readOnly className="input-field rd-code" value={draft.repoPath} title={draft.repoPath} /></Field>
+                <Field label={t("field.docDir")} hint={t("settings.docDirHint")}><input className="input-field rd-code" value={draft.docDir} placeholder="doc" onChange={(event) => patch("docDir", event.target.value)} /></Field>
+              </div>
+              <div className="rd-section-heading rd-settings-source-head">
+                <h3>{t("settings.sources")} <span className="rd-source-count">{draft.sources.length}</span></h3>
+                <button type="button" className="btn btn-secondary btn-small" onClick={() => void addSource()}>
+                  {picking ? <Loader2 className="spin" size={14} /> : <Plus size={14} />}{t("action.addSource")}
+                </button>
+              </div>
+              <div className="rd-sources">
+                <div className="rd-source-columns">
+                  <small>{t("settings.sourcesHint")}</small>
+                  <span aria-hidden="true">{t("field.sourceBranch")}</span>
+                </div>
+                {draft.sources.map((source, index) => {
+                  const name = projectNameFromPath(source.path);
+                  const displayPath = draft.workspacePath && isPathUnder(source.path, draft.workspacePath)
+                    ? normalizePath(source.path).slice(normalizePath(draft.workspacePath).length + 1)
+                    : source.path;
+                  return (
+                    <div className="rd-source" key={source.path}>
+                      <div className="rd-source-identity" title={source.path}>
+                        <FolderOpen size={15} aria-hidden />
+                        <div><b>{name}</b>{displayPath !== name && <code>{displayPath}</code>}</div>
+                      </div>
+                      <BranchField path={source.path} label={t("field.sourceBranch")} accessibleLabel={`${t("field.sourceBranch")} · ${name}`} value={source.branch} placeholder={t("defaults.autoBranch")} onChange={(branch) => patch("sources", draft.sources.map((item, at) => at === index ? { ...item, branch } : item))} />
+                      <button type="button" className="btn btn-ghost btn-small" aria-label={t("action.removeSource", { path: source.path })} title={t("action.removeSource", { path: source.path })} disabled={draft.sources.length < 2} onClick={() => patch("sources", draft.sources.filter((_, at) => at !== index))}>
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+          {section === "engine" && (
+            <div className="rd-engine-panel">
+              <div className="rd-engine-connection">
+              <div className="rd-engine-options">
+                <Field label={t("field.engine")}>
+                  <select className="input-field" aria-label={t("field.engine")} value={draft.engine} onChange={(event) => patch("engine", event.target.value === "dsh" ? "dsh" : "tianji")}>
+                    <option value="tianji">{t("engine.tianji")}</option><option value="dsh">{t("engine.dsh")}</option>
+                  </select>
+                </Field>
+                {dsh && <Field label={t("field.effort")}>
+                  {dshCatalog?.effort?.options.length ? <select className="input-field" aria-label={t("field.effort")} value={draft.dshEffort} onChange={(event) => patch("dshEffort", event.target.value)}>
+                    <option value="">{t("settings.engineDefault")}</option>
+                    {draft.dshEffort && !dshCatalog.effort.options.some((option) => option.value === draft.dshEffort) && <option value={draft.dshEffort}>{draft.dshEffort}</option>}
+                    {dshCatalog.effort.options.map((option) => <option key={option.value} value={option.value}>{option.name}</option>)}
+                  </select> : <input className="input-field rd-code" aria-label={t("field.effort")} title={t("settings.dshEffortHint")} value={draft.dshEffort} placeholder={t("settings.engineDefault")} onChange={(event) => patch("dshEffort", event.target.value)} />}
+                </Field>}
+              </div>
+                <div className="rd-engine-model">
+                  <div className="rd-engine-model-heading">
+                    <span id={modelLabelId}>{t("field.model")}</span>
+                    {dsh && <div className="rd-model-actions">
+                      <button type="button" className="rd-model-action" aria-label={t("settings.refreshModels")} title={t("settings.refreshModels")} disabled={dshLoading} onClick={() => { setDshCatalog(undefined); setRefreshCatalog((value) => value + 1); }}>
+                        <RefreshCw size={13} className={dshLoading ? "spin" : undefined} />{t("settings.refreshModels")}
+                      </button>
+                      <button type="button" className="rd-model-action" aria-expanded={manualDshModel} onClick={() => setManualDshModel((value) => !value)}>{t("settings.manualModel")}</button>
+                    </div>}
+                  </div>
+                  <GroupedSelect
+                    key={draft.engine}
+                    labelId={modelLabelId}
+                    value={dsh ? draft.dshModel : draft.modelId}
+                    groups={dsh ? (dshCatalog?.groups ?? []).map((group) => ({ key: group.group, label: group.name,
+                      options: group.options.map((option) => ({ value: option.value, label: option.name, hint: option.description })) })) : [...tianjiGroups.values()]}
+                    fallbackLabel={!dsh && autoModel ? t("settings.autoModelNamed", { name: autoModel.name || autoModel.model }) : t("defaults.autoModel")}
+                    staleLabel={dsh ? draft.dshModel : t("settings.modelUnavailable", { id: draft.modelId })}
+                    searchPlaceholder={t("settings.modelSearch")}
+                    emptyLabel={dsh && dshLoading ? t("settings.dshCatalogLoading") : t("settings.noMatchingModels")}
+                    disabled={busy || picking}
+                    onChange={(value) => patch(dsh ? "dshModel" : "modelId", value)}
+                  />
+                  {!dsh && !models.length && <p className="rd-engine-hint">{t("settings.noModels")}</p>}
+                  {dsh && <>
+                    {dshLoading && <p className="rd-engine-hint" role="status"><Loader2 size={12} className="spin" />{t("settings.dshCatalogLoading")}</p>}
+                    {dshError && <p className="rd-engine-catalog-error" role="status"><TriangleAlert size={13} /><span>{dshError}</span></p>}
+                    {dshCatalog && !dshCatalog.groups.some((group) => group.options.length) && <p className="rd-engine-hint">{t("settings.dshCatalogEmpty")}</p>}
+                    {manualDshModel && <input className="input-field rd-code" aria-label={t("settings.manualModel")} placeholder={t("settings.engineDefault")} value={draft.dshModel} onChange={(event) => patch("dshModel", event.target.value)} />}
+                  </>}
+                </div>
+              </div>
+              <div className="rd-engine-quality">
+                <Toggle label={t("field.qualityCheck")} hint={t("settings.qualityHint")} checked={draft.qualityCheck} onChange={(value) => patch("qualityCheck", value)} />
+              </div>
+              <div className="rd-prompt-editor">
+                <div className="rd-prompt-tabs" role="tablist" aria-label={t("settings.promptTabs")} onKeyDown={(event) => {
+                  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                  event.preventDefault();
+                  const next = event.key === "Home" ? "system" : event.key === "End" ? "quality" : promptTab === "system" ? "quality" : "system";
+                  setPromptTab(next);
+                  document.getElementById(`${promptId}-${next}-tab`)?.focus();
+                }}>
+                  <button type="button" id={`${promptId}-system-tab`} role="tab" tabIndex={promptTab === "system" ? 0 : -1} aria-selected={promptTab === "system"} aria-controls={`${promptId}-system`} onClick={() => setPromptTab("system")}><FileText size={13} />{t("field.systemPrompt")}</button>
+                  <button type="button" id={`${promptId}-quality-tab`} role="tab" tabIndex={promptTab === "quality" ? 0 : -1} aria-selected={promptTab === "quality"} aria-controls={`${promptId}-quality`} onClick={() => setPromptTab("quality")}><ShieldCheck size={13} />{t("field.qualityPrompt")}</button>
+                </div>
+                {promptError && <div className="rd-engine-catalog-error" role="alert">
+                  <TriangleAlert size={14} /><span>{promptError}</span>
+                  <button type="button" className="rd-model-action" onClick={() => setPromptAttempt((value) => value + 1)}>{t("settings.promptRetry")}</button>
+                </div>}
+                {(["system", "quality"] as const).map((tab) => {
+                  const key = tab === "system" ? "systemPrompt" : "qualityPrompt";
+                  const value = promptValue(key);
+                  const builtIn = !value.trim() || value.trim() === promptDefaults?.[key];
+                  return <div key={tab} id={`${promptId}-${tab}`} role="tabpanel" aria-labelledby={`${promptId}-${tab}-tab`} hidden={promptTab !== tab}>
+                    <div className="rd-prompt-toolbar">
+                      <span>{promptDefaults ? t(builtIn ? "settings.promptBuiltIn" : "settings.promptCustom") : !promptError && t("settings.promptLoading")}</span>
+                      <button type="button" className="rd-model-action" disabled={!promptDefaults || value === promptDefaults[key]} onClick={() => setPromptEdits((current) => ({ ...current, [key]: promptDefaults?.[key] }))}>
+                        <RotateCcw size={13} />{t("settings.promptRestore")}
+                      </button>
+                    </div>
+                    <textarea className="input-field" aria-label={t(`field.${key}`)} aria-describedby={`${promptId}-${tab}-hint`} rows={11} disabled={!promptDefaults} value={value} placeholder={t("settings.defaultPrompt")} onChange={(event) => setPromptEdits((current) => ({ ...current, [key]: event.target.value }))} />
+                    <div className="rd-prompt-footer">
+                      <p className="rd-engine-hint" id={`${promptId}-${tab}-hint`}>{t(tab === "system" ? "settings.promptHint" : draft.qualityCheck ? "settings.qualityPromptHint" : "settings.qualityPromptDisabled")}</p>
+                      <span className={Array.from(value).length > DOCGEN_PROMPT_CHAR_CAP ? "rd-prompt-limit" : undefined}>{Array.from(value).length.toLocaleString()} / {DOCGEN_PROMPT_CHAR_CAP.toLocaleString()}</span>
+                    </div>
+                  </div>;
+                })}
+              </div>
+            </div>
+          )}
+          {section === "schedule" && (
+            <>
+              <Toggle label={t("field.scheduleEnabled")} hint={t("settings.scheduleHint")} checked={draft.scheduleEnabled} onChange={(value) => patch("scheduleEnabled", value)} />
+              <Field label={t("field.scheduleTime")}><input className="input-field rd-code" type="time" value={draft.scheduleTime} disabled={!draft.scheduleEnabled || !!draft.cron.trim()} onChange={(event) => patch("scheduleTime", event.target.value)} /></Field>
+              <Field label={t("field.cron")} hint={t("settings.cronHint")}><input className="input-field rd-code" value={draft.cron} disabled={!draft.scheduleEnabled} placeholder="0 18 * * 1-5" onChange={(event) => patch("cron", event.target.value)} /></Field>
+            </>
+          )}
+          {section === "delivery" && (
+            <section className="rd-notifications" aria-labelledby={notificationId}>
+              <div className="rd-notifications-heading">
+                <h3 id={notificationId}>{t("settings.notifications")}</h3>
+                <p className="rd-muted">{t("settings.webhookHint")}</p>
+                <p className="rd-muted">{t("settings.webhookTestHint")}</p>
+              </div>
+              {WEBHOOK_SERVICES.map((service) => (
+                <ReverseDocWebhookField
+                  key={service}
+                  projectId={initial.id}
+                  service={service}
+                  inputId={`${notificationId}-${service}`}
+                  saved={Boolean(initial.webhooks[service])}
+                  pending={webhookEdits[service]}
+                  onChange={(value) => setWebhookEdits((current) => ({ ...current, [service]: value }))}
+                />
+              ))}
+            </section>
+          )}
+        </fieldset>
+        </div>
+        </div>
+        {error && <p className="rd-error" role="alert">{error}</p>}
+        <div className="modal-actions">
+          <button type="button" className="btn btn-secondary" onClick={close} disabled={busy || picking}>{t("action.close")}</button>
+          <button type="button" className="btn btn-primary" disabled={busy || picking} onClick={() => void save()}>
+            {busy ? <Loader2 size={14} className="spin" /> : <Save size={14} />}{t("action.save")}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  )}{repoPicker && <ReverseDocRepoPicker
+    root={repoPicker.root} repos={repoPicker.repos} existingPaths={draft.sources.map((source) => source.path)}
+    mode="sources" onAdd={appendSource} onClose={() => setRepoPicker(null)}
+  />}</>;
+}

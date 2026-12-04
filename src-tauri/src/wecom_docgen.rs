@@ -23,6 +23,10 @@ use crate::wecom_channel::{BotRuntime, WecomState};
 #[path = "docgen_workspace.rs"]
 mod workspace;
 
+pub(crate) fn validate_document_changes(workspace: &str, doc_dir: &str) -> Result<(), String> {
+    workspace::validate_changes(workspace, doc_dir)
+}
+
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(15);
 /// 每个文档更新回合（一批）的墙钟上限；短路径多时一批文件数另受 `MAX_FILES_PER_BATCH` 约束。
 /// 模型（尤其 High）偶发很慢，给足 60 分钟。
@@ -643,6 +647,8 @@ fn mapping_path() -> Option<PathBuf> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocgenReference {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project_id: String,
     pub repo: String,
     pub sha: String,
     pub source_path: String,
@@ -651,7 +657,7 @@ pub struct DocgenReference {
     pub section: String,
 }
 
-fn load_references() -> Vec<DocgenReference> {
+pub(crate) fn load_references() -> Vec<DocgenReference> {
     mapping_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -666,10 +672,13 @@ fn save_references(refs: &[DocgenReference]) -> Result<(), String> {
     std::fs::rename(&tmp, &p).map_err(|e| format!("替换文档映射失败：{e}"))
 }
 
-fn upsert_references(new: Vec<DocgenReference>) -> Result<(), String> {
+pub(crate) fn upsert_references(new: Vec<DocgenReference>) -> Result<(), String> {
+    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE_LOCK.lock().map_err(|e| e.to_string())?;
     let mut all = load_references();
     for r in new {
-        all.retain(|old| !(old.repo == r.repo && old.source_path == r.source_path && old.symbol == r.symbol));
+        all.retain(|old| !(old.project_id == r.project_id && old.repo == r.repo
+            && old.source_path == r.source_path && old.symbol == r.symbol));
         all.push(r);
     }
     // 上限避免历史映射无限增长；保留最近 2000 条。
@@ -695,7 +704,7 @@ fn extract_summary_references(summary: &str, repo: &str, sha: &str, doc_dir: &st
         if symbol.is_empty() || symbol.len() > 200 || symbol.contains(':') { continue; }
         let doc_path = doc_path.trim();
         if doc_path.is_empty() || !doc_path.starts_with(doc_dir.trim_matches('/')) { continue; }
-        out.push(DocgenReference { repo: repo.into(), sha: sha.into(), source_path: path.into(), symbol, doc_path: doc_path.to_string(), section: String::new() });
+        out.push(DocgenReference { project_id: String::new(), repo: repo.into(), sha: sha.into(), source_path: path.into(), symbol, doc_path: doc_path.to_string(), section: String::new() });
     }
     out
 }
@@ -2883,7 +2892,7 @@ pub fn build_docgen_prompt(
         tpl
     };
     let mapped = load_references().into_iter()
-        .filter(|r| r.repo == *repo)
+        .filter(|r| r.project_id.is_empty() && r.repo == *repo)
         .map(|r| format!("- `{}:{}` → `{}`（{}）", r.source_path, r.symbol, r.doc_path, &r.sha[..r.sha.len().min(8)]))
         .take(120)
         .collect::<Vec<_>>()
@@ -3097,6 +3106,7 @@ async fn update_docs_with_agent(
             cancel,
             UPDATE_TURN_TIMEOUT,
             &turn_timeout_label(),
+            None,
         )
         .await?
     };
@@ -3188,6 +3198,7 @@ async fn quality_check_with_agent(
         cancel,
         QUALITY_TURN_TIMEOUT,
         &qc_label,
+        None,
     )
     .await
 }
@@ -3228,12 +3239,37 @@ async fn dsh_turn(
     timeout_label: &str,
 ) -> Result<String, String> {
     let dsh = docgen_dsh_engine(app, bot).await?;
-    // 工作区用这一轮解析出来的仓库路径（设置页填的可能是父目录）。
-    dsh.configure_docgen(workspace.to_string(), doc_dir.to_string(), session_key == DOCGEN_QC_SESSION).await;
+    dsh_turn_scoped(&dsh, workspace, doc_dir, None, session_key == DOCGEN_QC_SESSION, system, user, cancel, timeout, timeout_label).await
+}
+
+pub(crate) async fn dsh_turn_scoped(
+    dsh: &crate::wecom_dsh::DshEngine,
+    workspace: &str,
+    doc_dir: &str,
+    evidence_dir: Option<&str>,
+    readonly: bool,
+    system: &str,
+    user: &str,
+    cancel: impl Fn() -> bool + Send + 'static,
+    timeout: Duration,
+    timeout_label: &str,
+) -> Result<String, String> {
+    let session_key = if readonly { DOCGEN_QC_SESSION } else { DOCGEN_SESSION };
+    dsh.configure_docgen_scope(workspace.into(), doc_dir.into(), readonly, evidence_dir.map(str::to_owned)).await;
     let label = timeout_label.to_string();
+    let cancelled = async {
+        while !cancel() { tokio::time::sleep(Duration::from_millis(200)).await; }
+        Err("DSH 文档回合已请求停止".to_string())
+    };
     let result = match tokio::time::timeout(
         timeout,
-        dsh_turn_inner(&dsh, session_key, system, user, cancel, timeout, timeout_label),
+        async {
+            tokio::select! {
+                biased;
+                result = cancelled => result,
+                result = dsh_turn_inner(dsh, session_key, system, user, timeout, timeout_label) => result,
+            }
+        },
     )
     .await
     {
@@ -3249,7 +3285,6 @@ async fn dsh_turn_inner(
     session_key: &str,
     system: &str,
     user: &str,
-    cancel: impl Fn() -> bool + Send + 'static,
     timeout: Duration,
     timeout_label: &str,
 ) -> Result<String, String> {
@@ -3284,10 +3319,6 @@ async fn dsh_turn_inner(
             }
         };
         match event {
-            _ if cancel() => {
-                turn.cancel();
-                return Err("DSH 文档回合已请求停止".into());
-            }
             Some(crate::wecom_dsh::DshEvent::Update(update)) => {
                 let kind = update
                     .get("sessionUpdate")
@@ -3342,7 +3373,7 @@ async fn dsh_turn_inner(
     completed_summary(acc, false)
 }
 
-async fn run_agent_collect(
+pub(crate) async fn run_agent_collect(
     app: &AppHandle,
     request_id: String,
     req: crate::agent::AgentRunRequest,
@@ -3350,14 +3381,23 @@ async fn run_agent_collect(
     cancel: impl Fn() -> bool + Send + 'static,
     timeout: Duration,
     timeout_label: &str,
+    evidence_dir: Option<&str>,
 ) -> Result<String, String> {
     let mut rx = crate::agent::subscribe_agent_bridge(&request_id);
     let deadline = tokio::time::Instant::now() + timeout;
     let cancel_id = request_id.clone();
     let collector = tauri::async_runtime::spawn(async move {
         let mut acc = String::new();
+        let mut heartbeat = tokio::time::interval(Duration::from_millis(200));
         loop {
-            match rx.recv().await {
+            let event = tokio::select! {
+                _ = heartbeat.tick() => {
+                    if cancel() { crate::cancellation::cancel_request(&cancel_id); }
+                    continue;
+                }
+                event = rx.recv() => event,
+            };
+            match event {
                 Some(crate::agent::AgentBridgeEvent::Chunk(t)) => acc.push_str(&t),
                 Some(crate::agent::AgentBridgeEvent::Done { limited }) => {
                     return completed_summary(acc, limited);
@@ -3374,10 +3414,13 @@ async fn run_agent_collect(
         }
     });
     let label = timeout_label.to_string();
-    let run = match tokio::time::timeout_at(
-        deadline,
-        crate::agent::agent_run_document(app.clone(), req, doc_dir.to_string()),
-    )
+    let run = match tokio::time::timeout_at(deadline, async {
+        if let Some(dir) = evidence_dir {
+            crate::agent::agent_run_document_evidence(app.clone(), req, doc_dir.into(), dir.into()).await
+        } else {
+            crate::agent::agent_run_document(app.clone(), req, doc_dir.into()).await
+        }
+    })
     .await
     {
         Ok(result) => result,
@@ -3792,8 +3835,9 @@ fn compose_notice(
     out
 }
 
-#[derive(Debug, Clone, Copy)]
-enum WebhookKind {
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WebhookKind {
     Wecom,
     Feishu,
     DingTalk,
@@ -3851,7 +3895,7 @@ fn clamp_markdown(kind: WebhookKind, markdown: &str) -> String {
     format!("{}{}", &markdown[..end], NOTE)
 }
 
-async fn send_webhook_kind(kind: WebhookKind, url: &str, markdown: &str) -> Result<(), String> {
+pub(crate) async fn send_webhook_kind(kind: WebhookKind, url: &str, markdown: &str) -> Result<(), String> {
     let markdown = clamp_markdown(kind, markdown);
     let url = match kind {
         WebhookKind::Wecom => normalize_webhook_url(url)?,
@@ -3888,30 +3932,44 @@ async fn send_webhook_kind(kind: WebhookKind, url: &str, markdown: &str) -> Resu
         WebhookKind::Feishu => "飞书",
         WebhookKind::DingTalk => "钉钉",
     };
+    let parsed_url = reqwest::Url::parse(&url).map_err(|_| "Webhook 地址格式无效".to_string())?;
+    if !matches!(parsed_url.scheme(), "http" | "https") || parsed_url.host_str().is_none() {
+        return Err("Webhook 地址须为完整的 HTTP(S) URL".into());
+    }
     let resp = reqwest::Client::new()
         .post(&url)
         .timeout(WEBHOOK_TIMEOUT)
         .json(&payload)
         .send()
         .await
-        .map_err(|e| format!("{label} webhook 发送失败：{e}"))?;
+        .map_err(|e| {
+            if e.is_timeout() {
+                format!("{label} Webhook 请求超时（15 秒），请检查网络和地址")
+            } else {
+                format!("{label} Webhook 发送失败：{}", e.without_url())
+            }
+        })?;
+    if !resp.status().is_success() {
+        return Err(format!("{label} Webhook 返回 HTTP {}", resp.status().as_u16()));
+    }
     let v: serde_json::Value = resp
         .json()
         .await
-        .map_err(|e| format!("{label} webhook 响应解析失败：{e}"))?;
+        .map_err(|e| format!("{label} Webhook 响应解析失败：{}", e.without_url()))?;
     match kind {
         WebhookKind::Wecom => match v.get("errcode").and_then(|c| c.as_i64()) {
-            Some(0) | None => Ok(()),
+            Some(0) => Ok(()),
             Some(code) => Err(format!(
                 "企微 webhook errcode={code} errmsg={}",
                 v.get("errmsg").and_then(|m| m.as_str()).unwrap_or("")
             )),
+            None => Err("企微 Webhook 响应缺少有效的 errcode".into()),
         },
         WebhookKind::Feishu => match v.get("code").and_then(|c| c.as_i64()).or_else(|| {
             v.get("StatusCode")
                 .and_then(|c| c.as_i64())
         }) {
-            Some(0) | None => Ok(()),
+            Some(0) => Ok(()),
             Some(code) => Err(format!(
                 "飞书 webhook code={code} msg={}",
                 v.get("msg")
@@ -3919,13 +3977,15 @@ async fn send_webhook_kind(kind: WebhookKind, url: &str, markdown: &str) -> Resu
                     .and_then(|m| m.as_str())
                     .unwrap_or("")
             )),
+            None => Err("飞书 Webhook 响应缺少有效的 code / StatusCode".into()),
         },
         WebhookKind::DingTalk => match v.get("errcode").and_then(|c| c.as_i64()) {
-            Some(0) | None => Ok(()),
+            Some(0) => Ok(()),
             Some(code) => Err(format!(
                 "钉钉 webhook errcode={code} errmsg={}",
                 v.get("errmsg").and_then(|m| m.as_str()).unwrap_or("")
             )),
+            None => Err("钉钉 Webhook 响应缺少有效的 errcode".into()),
         },
     }
 }
@@ -4292,6 +4352,60 @@ mod tests {
             "https://example.com/hook?key=x"
         );
         assert!(normalize_webhook_url("  ").is_err());
+    }
+
+    #[tokio::test]
+    async fn webhook_checks_require_http_and_channel_success() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let cases = [
+            (WebhookKind::Wecom, 200, r#"{"errcode":0}"#, true),
+            (WebhookKind::Feishu, 200, r#"{"code":0}"#, true),
+            (WebhookKind::Feishu, 200, r#"{"StatusCode":0}"#, true),
+            (WebhookKind::DingTalk, 200, r#"{"errcode":0}"#, true),
+            (WebhookKind::Wecom, 200, r#"{}"#, false),
+            (WebhookKind::Feishu, 200, r#"{"message":"ok"}"#, false),
+            (WebhookKind::DingTalk, 200, r#"{"errcode":"0"}"#, false),
+            (WebhookKind::Wecom, 401, r#"{"errcode":0}"#, false),
+            (WebhookKind::DingTalk, 500, r#"{"errcode":0}"#, false),
+            (WebhookKind::Feishu, 200, r#"{"code":19024,"msg":"签名校验失败"}"#, false),
+            (WebhookKind::Wecom, 200, "not json", false),
+        ];
+        for (kind, status, body, succeeds) in cases {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/hook?key=fixture", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0; 4096];
+                let payload = loop {
+                    let count = socket.read(&mut buffer).await.unwrap();
+                    assert!(count > 0);
+                    request.extend_from_slice(&buffer[..count]);
+                    if let Some(header_end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&request[..header_end]);
+                        let length: usize = headers.lines().find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().unwrap())
+                        }).unwrap();
+                        if request.len() >= header_end + 4 + length {
+                            break serde_json::from_slice::<serde_json::Value>(&request[header_end + 4..header_end + 4 + length]).unwrap();
+                        }
+                    }
+                };
+                let response = format!("HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                socket.write_all(response.as_bytes()).await.unwrap();
+                payload
+            });
+            let result = send_webhook_kind(kind, &url, "AI Workbench Webhook 检测").await;
+            let payload = server.await.unwrap();
+            match kind {
+                WebhookKind::Wecom => assert_eq!(payload["markdown"]["content"], "AI Workbench Webhook 检测"),
+                WebhookKind::Feishu => assert_eq!(payload["content"]["text"], "AI Workbench Webhook 检测"),
+                WebhookKind::DingTalk => assert_eq!(payload["markdown"]["text"], "AI Workbench Webhook 检测"),
+            }
+            assert_eq!(result.is_ok(), succeeds, "{kind:?} HTTP {status}: {body}, {result:?}");
+        }
     }
 
     #[test]
