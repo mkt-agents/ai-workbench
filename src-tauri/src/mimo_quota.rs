@@ -1,12 +1,12 @@
 //! 小米 MiMo 额度：
 //! - 扫码登录账号（推荐）：不存 Key（`access_token` 为空，subject = `uid:<userId>`），
-//!   用量全走开放平台 Cookie `GET platform.xiaomimimo.com/api/v1/tokenPlan/usage`
+//!   用量全走开放平台 Cookie `GET mimo.mi.com/platform/api/v1/tokenPlan/usage`
 //! - `sk-…` 按量：Bearer/api-key 查 `api.xiaomimimo.com/v1/user/balance`
 //! - `tp-…` / `ttp-…` Token Plan Key：Key 只用于验证，用量同样走 Cookie
 //!
-//! Cookie 需要 `api-platform_serviceToken` + `userId`，全量存 `quota_accounts.refresh_token`，
+//! Cookie 需要 `mimo-mi-st_serviceToken` + `userId`（兼容旧 `api-platform_*`），全量存 `quota_accounts.refresh_token`，
 //! 请求时再 normalize。serviceToken 只有 24 小时（平台 Cookie 声明），过期后隐藏 WebView 走
-//! `genLoginUrl` → `account.xiaomi.com/pass/serviceLogin?sid=api-platform`：通行证 passToken
+//! `genLoginUrl` → `account.xiaomi.com/pass/serviceLogin?sid=mimo-mi-st`：通行证 passToken
 //! 还有效时会自动 302 回 `/sts` 种新票。只打开控制台页不行——SPA 过期后只显示登录按钮，不会自己跳。
 
 use std::sync::Arc;
@@ -26,9 +26,12 @@ const PAYG_BASE: &str = "https://api.xiaomimimo.com/v1";
 const TOKEN_PLAN_CN: &str = "https://token-plan-cn.xiaomimimo.com/v1";
 const TOKEN_PLAN_SGP: &str = "https://token-plan-sgp.xiaomimimo.com/v1";
 const TOKEN_PLAN_AMS: &str = "https://token-plan-ams.xiaomimimo.com/v1";
-const PLATFORM_API: &str = "https://platform.xiaomimimo.com/api/v1";
-const PLATFORM_USAGE: &str = "https://platform.xiaomimimo.com/api/v1/tokenPlan/usage";
-const LOGIN_ENTRY: &str = "https://platform.xiaomimimo.com/api/v1/genLoginUrl?currentPath=%2Fconsole%2Fplan-manage";
+// 旧域名的 API 重定向会截断路径，登录和查询均须直接访问迁移后的平台。
+const PLATFORM_SITE: &str = "https://mimo.mi.com/platform/";
+const PLATFORM_HOST: &str = "mimo.mi.com";
+const PLATFORM_API: &str = "https://mimo.mi.com/platform/api/v1";
+const PLATFORM_USAGE: &str = "https://mimo.mi.com/platform/api/v1/tokenPlan/usage";
+const LOGIN_ENTRY: &str = "https://mimo.mi.com/platform/api/v1/genLoginUrl?currentPath=%2Fplatform%2Fconsole%2Fplan-manage";
 const PASSPORT_HOST: &str = "account.xiaomi.com";
 const WINDOW_LABEL: &str = "mimo-platform-login";
 const RENEW_LABEL: &str = "mimo-platform-renew";
@@ -294,10 +297,13 @@ fn strip_cookie_prefix(raw: &str) -> &str {
         .trim()
 }
 
-/// 抽出用量接口需要的 Cookie；缺 `api-platform_serviceToken` / `userId` 则失败。
+/// 抽出用量接口需要的 Cookie；接受迁移后的 `mimo-mi-st_*` 和旧 `api-platform_*`。
 pub fn normalize_cookie_header(raw: &str) -> Result<String, String> {
     let raw = strip_cookie_prefix(raw);
     let known = [
+        "mimo-mi-st_serviceToken",
+        "mimo-mi-st_ph",
+        "mimo-mi-st_slh",
         "api-platform_serviceToken",
         "userId",
         "api-platform_ph",
@@ -319,16 +325,16 @@ pub fn normalize_cookie_header(raw: &str) -> Result<String, String> {
             }
         }
     }
-    // 个别抓包只有 serviceToken：映射成 api-platform_serviceToken。
-    if !pairs.iter().any(|(n, _)| n == "api-platform_serviceToken") {
+    // 个别抓包只有 serviceToken：映射成当前平台的服务票据。
+    if !pairs.iter().any(|(n, _)| n == "mimo-mi-st_serviceToken" || n == "api-platform_serviceToken") {
         if let Some((_, v)) = pairs.iter().find(|(n, _)| n == "serviceToken") {
-            pairs.push(("api-platform_serviceToken".to_string(), v.clone()));
+            pairs.push(("mimo-mi-st_serviceToken".to_string(), v.clone()));
         }
     }
-    let has_token = pairs.iter().any(|(n, _)| n == "api-platform_serviceToken");
+    let has_token = pairs.iter().any(|(n, _)| n == "mimo-mi-st_serviceToken" || n == "api-platform_serviceToken");
     let has_user = pairs.iter().any(|(n, _)| n == "userId");
     if !has_token || !has_user {
-        return Err("Cookie 需包含 api-platform_serviceToken 与 userId（从开放平台用量请求里复制完整 Cookie）".to_string());
+        return Err("Cookie 需包含 mimo-mi-st_serviceToken（兼容旧版 api-platform_serviceToken）与 userId，请从开放平台用量请求里复制完整 Cookie".to_string());
     }
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(pairs
@@ -360,7 +366,9 @@ pub fn cookie_value(raw: &str, name: &str) -> Option<String> {
 }
 
 fn service_token(raw: &str) -> Option<String> {
-    cookie_value(raw, "api-platform_serviceToken").or_else(|| cookie_value(raw, "serviceToken"))
+    cookie_value(raw, "mimo-mi-st_serviceToken")
+        .or_else(|| cookie_value(raw, "api-platform_serviceToken"))
+        .or_else(|| cookie_value(raw, "serviceToken"))
 }
 
 fn session_subject(uid: &str) -> String {
@@ -404,7 +412,7 @@ async fn get_json_cookie(client: &reqwest::Client, url: &str, cookie: &str) -> R
         .get(url)
         .header("Cookie", cookie)
         .header("Accept", "application/json")
-        .header("Referer", "https://platform.xiaomimimo.com/")
+        .header("Referer", PLATFORM_SITE)
         .send()
         .await
         .map_err(|e| crate::config::friendly_http_error(e, "请求失败"))?;
@@ -802,15 +810,15 @@ fn domain_matches(host: &str, cookie_domain: &str) -> bool {
     !d.is_empty() && (h == d || h.ends_with(&format!(".{d}")))
 }
 
-fn join_platform_cookies(host: &str, cookies: &[(String, String, String)]) -> (String, Vec<String>) {
+fn join_platform_cookies(_host: &str, cookies: &[(String, String, String)]) -> (String, Vec<String>) {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for (name, value, domain) in cookies {
         if name.is_empty() || value.is_empty() {
             continue;
         }
-        if !domain_matches(host, domain)
-            && !domain.to_ascii_lowercase().contains("xiaomi")
-            && !domain.to_ascii_lowercase().contains("xiaomimimo")
+        if !domain_matches(PLATFORM_HOST, domain)
+            && !domain_matches(PASSPORT_HOST, domain)
+            && !domain_matches("platform.xiaomimimo.com", domain)
         {
             continue;
         }
@@ -1074,6 +1082,119 @@ pub async fn mimo_poll_login(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrated_platform_cookie_is_ready_and_keeps_auth_fields() {
+        let raw = "mimo-mi-st_serviceToken=current; userId=42; mimo-mi-st_ph=ph; mimo-mi-st_slh=slh; unrelated=secret";
+        let normalized = normalize_cookie_header(raw).unwrap();
+        assert!(normalized.contains("mimo-mi-st_serviceToken=current"));
+        assert!(normalized.contains("userId=42"));
+        assert!(normalized.contains("mimo-mi-st_ph=ph"));
+        assert!(normalized.contains("mimo-mi-st_slh=slh"));
+        assert!(!normalized.contains("unrelated"));
+        assert_eq!(persistable_cookie_header(raw).unwrap(), raw);
+    }
+
+    #[test]
+    fn renewed_platform_token_takes_precedence_over_legacy_cookie() {
+        let raw = "api-platform_serviceToken=stale; mimo-mi-st_serviceToken=fresh; serviceToken=generic; userId=42";
+        assert_eq!(service_token(raw).as_deref(), Some("fresh"));
+    }
+
+    #[test]
+    fn generic_cookie_token_is_mapped_to_current_platform_session() {
+        let normalized = normalize_cookie_header("serviceToken=current; userId=42").unwrap();
+        assert!(normalized.contains("mimo-mi-st_serviceToken=current"));
+        assert!(!normalized.split("; ").any(|pair| pair.starts_with("serviceToken=")));
+    }
+
+    #[test]
+    fn passport_capture_includes_migrated_platform_cookie_domain() {
+        let cookies = vec![
+            ("mimo-mi-st_serviceToken".into(), "current".into(), ".mi.com".into()),
+            ("userId".into(), "42".into(), "mimo.mi.com".into()),
+            ("passToken".into(), "passport".into(), ".xiaomi.com".into()),
+            ("api-platform_ph".into(), "legacy".into(), ".xiaomimimo.com".into()),
+        ];
+        let (header, _) = join_platform_cookies(PASSPORT_HOST, &cookies);
+        assert!(normalize_cookie_header(&header).is_ok());
+        assert!(header.contains("passToken=passport"));
+        assert!(header.contains("api-platform_ph=legacy"));
+    }
+
+    #[test]
+    fn platform_capture_rejects_domains_that_only_contain_xiaomi() {
+        let cookies = vec![
+            ("userId".into(), "42".into(), "mimo.mi.com".into()),
+            ("mimo-mi-st_serviceToken".into(), "current".into(), "mimo.mi.com".into()),
+            ("userId".into(), "wrong".into(), "xiaomi.example.com".into()),
+            ("unrelated".into(), "secret".into(), "fake-xiaomimimo.com".into()),
+        ];
+        let (header, _) = join_platform_cookies("mimo.mi.com", &cookies);
+        assert_eq!(cookie_value(&header, "userId").as_deref(), Some("42"));
+        assert!(!header.contains("unrelated"));
+    }
+
+    #[tokio::test]
+    async fn platform_cookie_request_uses_current_platform_referer() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 1024];
+            while !request.ends_with(b"\r\n\r\n") {
+                let count = stream.read(&mut buf).await.unwrap();
+                assert!(count > 0, "request ended before headers");
+                request.extend_from_slice(&buf[..count]);
+            }
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+            String::from_utf8(request).unwrap().to_ascii_lowercase()
+        });
+        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let (status, _) = get_json_cookie(
+            &client,
+            &format!("http://{addr}/platform/api/v1/tokenPlan/usage"),
+            "mimo-mi-st_serviceToken=current; userId=42",
+        ).await.unwrap();
+        assert_eq!(status, 200);
+        let request = server.await.unwrap();
+        assert!(request.contains("\r\nreferer: https://mimo.mi.com/platform/\r\n"));
+        assert!(request.contains("\r\ncookie: mimo-mi-st_servicetoken=current; userid=42\r\n"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the live Xiaomi login service"]
+    async fn live_login_entry_reaches_passport_with_platform_return_path() {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build().unwrap();
+        let response = client.get(LOGIN_ENTRY).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 302);
+        let location = Url::parse(response.headers().get("location").unwrap().to_str().unwrap()).unwrap();
+        assert_eq!(location.host_str(), Some("account.xiaomi.com"));
+        let params: std::collections::HashMap<_, _> = location.query_pairs().collect();
+        assert_eq!(params.get("sid").map(|v| v.as_ref()), Some("mimo-mi-st"));
+        let callback = Url::parse(params.get("callback").unwrap()).unwrap();
+        assert_eq!(callback.host_str(), Some("mimo.mi.com"));
+        let callback_params: std::collections::HashMap<_, _> = callback.query_pairs().collect();
+        assert_eq!(callback_params.get("followup").map(|v| v.as_ref()), Some("https://mimo.mi.com/platform/console/plan-manage"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the live MiMo quota service"]
+    async fn live_platform_quota_routes_require_auth_instead_of_redirecting() {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build().unwrap();
+        for endpoint in [PLATFORM_USAGE.to_string(), format!("{PLATFORM_API}/balance"), format!("{PLATFORM_API}/tokenPlan/detail")] {
+            let response = client.get(&endpoint).send().await.unwrap();
+            assert_eq!(response.status().as_u16(), 401, "quota endpoint {endpoint}");
+        }
+    }
 
     #[test]
     fn parse_usage_reads_month_items() {

@@ -25,7 +25,7 @@
 ### 账号资产
 
 - **Cursor**：多账号一键切换（同一时刻仅一个账号在线）
-- **账号配额**：Cursor / WorkBuddy / DeepSeek / Claude 等额度看板与签到
+- **账号配额**：Cursor / WorkBuddy / DeepSeek / Claude 等额度看板与签到；小米 MiMo 支持扫码登录与自动续期，适配迁移后的 `mimo.mi.com/platform/` 开放平台
 
 ### 工程管理
 

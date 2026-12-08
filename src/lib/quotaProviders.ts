@@ -43,7 +43,7 @@ export const QUOTA_PROVIDERS: QuotaProvider[] = [
   { id: "claude-code", name: "Claude Code", domain: "claude.ai", url: "https://claude.ai/code", keywords: ["claude code"], card: "claude" },
   { id: "claude-desktop", name: "Claude Desktop", domain: "claude.com", url: "https://claude.com/download", keywords: ["claude desktop"], card: "claude" },
   { id: "deepseek", name: "DeepSeek Harness", domain: "www.deepseek.com", url: "https://www.deepseek.com", keywords: ["deepseek"], card: "deepseek" },
-  { id: "mimo", name: "小米 MiMo", domain: "platform.xiaomimimo.com", url: "https://platform.xiaomimimo.com", keywords: ["mimo", "xiaomi mimo"], card: "mimo" },
+  { id: "mimo", name: "小米 MiMo", domain: "mimo.mi.com", url: "https://mimo.mi.com/platform/", keywords: ["mimo", "xiaomi mimo"], card: "mimo" },
   { id: "longcat", name: "LongCat", domain: "longcat.chat", url: "https://longcat.chat/platform/", keywords: [], card: "longcat" },
   { id: "trae", name: "Trae CN", domain: "trae.cn", url: "https://www.trae.cn", keywords: ["trae"], card: "trae" },
   // 纯自定义：地址由用户在卡片里填，这里不给 domain（没安装检测，也没有官网）

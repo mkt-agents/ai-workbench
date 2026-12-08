@@ -47,6 +47,8 @@ export interface ReverseDocConfig {
   scheduleEnabled: boolean;
   scheduleTime: string;
   cron: string;
+  /** After write: commit docDir and push origin. Default off. */
+  autoPush?: boolean;
   webhooks: Record<WebhookService, string>;
 }
 
@@ -70,6 +72,7 @@ export interface ReverseDocRun {
   files: string[];
   baseSha?: string | null;
   commitSha?: string | null;
+  pushStatus?: string;
   notifyStatus: string;
   completedBatches: number;
   totalBatches: number;
@@ -107,6 +110,8 @@ export const reverseDoc = {
   addGroup: (path: string, sourcePaths: string[], targetRepo: string) =>
     tauriInvoke<ReverseDocProject>("reverse_doc_add_group", { path, sourcePaths, targetRepo }),
   remove: (projectId: string) => tauriInvoke<void>("reverse_doc_remove", { projectId }),
+  resetCursors: (projectId: string) =>
+    tauriInvoke<ReverseDocProject>("reverse_doc_reset_cursors", { projectId }),
   save: (config: ReverseDocConfig) => tauriInvoke<ReverseDocProject>("reverse_doc_save", { config }),
   start: (projectId: string, request: ReverseDocRunRequest) =>
     tauriInvoke<string>("reverse_doc_start", { projectId, request }),
@@ -124,6 +129,12 @@ export function isUnfinishedRun(run: ReverseDocRun): boolean {
   return run.status !== "completed" && run.status !== "discarded";
 }
 
+export function reverseDocRunKindKey(run: Pick<ReverseDocRun, "kind" | "baselineMode">): string {
+  if (run.kind !== "baseline") return `kind.${run.kind}`;
+  if (run.baselineMode === "exhaustive") return "kind.baselineExhaustive";
+  return run.baselineMode === "atlas" ? "kind.baselineAtlas" : "kind.baseline";
+}
+
 export function reverseDocPathKey(path: string): string {
   return path.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
@@ -133,4 +144,24 @@ export function formatReverseDocDate(value: string, language: string): string {
   return Number.isNaN(date.getTime())
     ? value
     : date.toLocaleString(language, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** Format a millisecond span as 12s / 3m 05s / 1h 02m. */
+export function formatReverseDocDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const totalSeconds = Math.floor(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours <= 0) return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+  return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+}
+
+export function reverseDocRunDurationMs(run: Pick<ReverseDocRun, "startedAt" | "finishedAt">, nowMs = Date.now()): number | null {
+  const started = Date.parse(run.startedAt);
+  if (!Number.isFinite(started)) return null;
+  const ended = run.finishedAt ? Date.parse(run.finishedAt) : nowMs;
+  if (!Number.isFinite(ended) || ended < started) return null;
+  return ended - started;
 }

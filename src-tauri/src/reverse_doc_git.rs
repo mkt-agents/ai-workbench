@@ -4,9 +4,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-
 const MANAGED_WORKTREE: &str = "AI Workbench reverse documentation";
 const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DIFF_BYTES: usize = 2 * MAX_TEXT_BYTES;
@@ -204,19 +201,29 @@ fn config_one(repo: &str, key: &str) -> Result<Option<String>, String> {
         .map_err(|_| "Git 分支配置包含无效 UTF-8".into())
 }
 
-fn fetch_upstream(repo: &str, remote: &str, merge: &str) -> Result<String, String> {
-    static FETCH_ID: AtomicUsize = AtomicUsize::new(0);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let sequence = FETCH_ID.fetch_add(1, Ordering::Relaxed);
-    let reference = format!(
-        "refs/ai-workbench/reverse-doc-fetch/{}-{nanos}-{sequence}",
-        std::process::id()
-    );
-    let refspec = format!("{merge}:{reference}");
-    // Empty refmap prevents the user’s remote-tracking refs from being updated.
+fn source_label(path: &str) -> String {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_owned()
+}
+
+fn worktree_dirty(repo: &str) -> Result<bool, String> {
+    let out = checked(
+        run(repo, &["status", "--porcelain", "-z"])?,
+        "无法检查工作区是否干净",
+    )?;
+    Ok(!out.is_empty())
+}
+
+/// Fetch `merge` into the corresponding remote-tracking ref and return its tip SHA.
+fn fetch_tracking_tip(repo: &str, remote: &str, merge: &str) -> Result<String, String> {
+    let branch = merge
+        .strip_prefix("refs/heads/")
+        .ok_or_else(|| "Git 上游没有指向命名分支".to_string())?;
+    let tracking = format!("refs/remotes/{remote}/{branch}");
+    let refspec = format!("{merge}:{tracking}");
     let out = run(
         repo,
         &[
@@ -224,28 +231,58 @@ fn fetch_upstream(repo: &str, remote: &str, merge: &str) -> Result<String, Strin
             "--atomic",
             "--no-tags",
             "--no-recurse-submodules",
-            "--no-write-fetch-head",
-            "--refmap=",
             "--",
             remote,
             &refspec,
         ],
     )?;
     if !out.status.success() {
-        return Err("无法获取配置的 Git 上游分支，请检查远端连接和权限".into());
+        let message = String::from_utf8_lossy(&out.stderr);
+        let message: String = message.trim().chars().take(1000).collect();
+        return Err(if message.is_empty() {
+            "无法获取配置的 Git 上游分支，请检查远端连接和权限".into()
+        } else {
+            format!("无法获取配置的 Git 上游分支：{message}")
+        });
     }
-    let sha = resolve_commit(repo, &reference)?;
-    checked(
-        run(repo, &["update-ref", "--no-deref", "-d", &reference, &sha])?,
-        "无法清理临时 Git 引用",
-    )?;
-    Ok(sha)
+    resolve_commit(repo, &tracking)
 }
 
+/// Fast-forward HEAD to `tip` when local is an ancestor; refuse diverge / local-ahead.
+fn fast_forward_worktree(repo: &str, tip: &str) -> Result<(), String> {
+    let head = resolve_commit(repo, "HEAD")?;
+    if head == tip {
+        return Ok(());
+    }
+    if !is_ancestor(repo, &head, tip)? {
+        return Err(
+            "本地领先或已分叉，无法快进拉取（不会自动 rebase 或 reset）".into(),
+        );
+    }
+    checked(
+        run(repo, &["merge", "--ff-only", "--", tip])?,
+        "无法快进合并上游到工作区",
+    )?;
+    Ok(())
+}
+
+/// Resolve a source for prepare: require configured branch + clean tree; with upstream,
+/// fetch then `--ff-only` into the worktree so engines read the same tip as `snapshot.sha`.
 pub(crate) fn resolve_source(source: &Source) -> Result<SourceSnapshot, String> {
-    let root = repo_root(&source.path)?;
+    let (root, head_branch) = inspect(&source.path)?;
+    let label = source_label(&root);
+    if head_branch != source.branch {
+        return Err(format!(
+            "{label}：当前分支是「{head_branch}」，需要「{}」，请先切换后再跑",
+            source.branch
+        ));
+    }
+    if worktree_dirty(&root)? {
+        return Err(format!(
+            "{label}：有未提交改动，请提交或贮藏后再跑（文档仓也可先提交文档、打开「提交并推送远端」，或贮藏文档目录）"
+        ));
+    }
     let reference = branch_ref(&root, &source.branch)?;
-    let local = resolve_commit(&root, &reference)?;
     let merge = config_one(&root, &format!("branch.{}.merge", source.branch))?;
     let sha = match merge {
         Some(merge) => {
@@ -255,11 +292,22 @@ pub(crate) fn resolve_source(source: &Source) -> Result<SourceSnapshot, String> 
             branch_ref(&root, branch)?;
             let remote = config_one(&root, &format!("branch.{}.remote", source.branch))?;
             match remote.as_deref().unwrap_or("origin") {
-                "." => resolve_commit(&root, &merge)?,
-                remote => fetch_upstream(&root, remote, &merge)?,
+                "." => {
+                    let tip = resolve_commit(&root, &merge)?;
+                    fast_forward_worktree(&root, &tip)
+                        .map_err(|e| format!("{label}：{e}"))?;
+                    resolve_commit(&root, "HEAD")?
+                }
+                remote => {
+                    let tip = fetch_tracking_tip(&root, remote, &merge)
+                        .map_err(|e| format!("{label}：{e}"))?;
+                    fast_forward_worktree(&root, &tip)
+                        .map_err(|e| format!("{label}：{e}"))?;
+                    resolve_commit(&root, "HEAD")?
+                }
             }
         }
-        None => local,
+        None => resolve_commit(&root, &reference)?,
     };
     Ok(SourceSnapshot {
         path: root,
@@ -1242,6 +1290,99 @@ pub(crate) fn push_ref(repo: &str, branch: &str, sha: &str) -> Result<(), String
     }
 }
 
+fn normalize_doc_dir_arg(doc_dir: &str) -> Result<String, String> {
+    let trimmed = doc_dir.trim().trim_matches(|c| c == '/' || c == '\\');
+    if trimmed.is_empty() || !safe_path(trimmed) {
+        return Err("文档目录无效，无法提交".into());
+    }
+    Ok(trimmed.replace('\\', "/"))
+}
+
+/// Stage and commit only `doc_dir`. Returns `Ok(None)` when nothing is staged.
+pub(crate) fn commit_doc_dir(
+    repo: &str,
+    doc_dir: &str,
+    message: &str,
+) -> Result<Option<String>, String> {
+    let root = repo_root(repo)?;
+    let dir = normalize_doc_dir_arg(doc_dir)?;
+    crate::git_merge::ensure_repo_clear(&root, "提交文档").map_err(|e| e.to_string())?;
+    let add = run(&root, &["add", "--", &dir])?;
+    if !add.status.success() {
+        let message = String::from_utf8_lossy(&add.stderr);
+        let message: String = message.trim().chars().take(1000).collect();
+        return Err(format!("暂存文档目录失败：{message}"));
+    }
+    let staged = checked(
+        run(&root, &["diff", "--cached", "--name-only", "--", &dir])?,
+        "无法检查已暂存的文档",
+    )?;
+    let staged_list = String::from_utf8(staged).map_err(|_| "Git 暂存清单包含无效 UTF-8")?;
+    if staged_list.lines().all(|line| line.trim().is_empty()) {
+        return Ok(None);
+    }
+    let message = message.trim();
+    if message.is_empty() {
+        return Err("提交说明不能为空".into());
+    }
+    checked(
+        run(&root, &["commit", "-m", message, "--", &dir])?,
+        "提交文档失败",
+    )?;
+    let sha = resolve_commit(&root, "HEAD")?;
+    Ok(Some(sha))
+}
+
+/// Push the current branch to origin (sets upstream when missing).
+pub(crate) fn push_current_branch(repo: &str) -> Result<(), String> {
+    let root = repo_root(repo)?;
+    crate::git_merge::ensure_repo_clear(&root, "推送文档").map_err(|e| e.to_string())?;
+    let remotes = line(checked(run(&root, &["remote"])?, "无法读取远程仓库")?)?;
+    if remotes.trim().is_empty() {
+        return Err("没有配置远程仓库，请先添加 remote（例如 origin）".into());
+    }
+    let has_origin = remotes.lines().any(|name| name.trim() == "origin");
+    let upstream = run(
+        &root,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+    )?;
+    let out = if upstream.status.success() {
+        run(
+            &root,
+            &["push", "--no-follow-tags", "--recurse-submodules=no"],
+        )?
+    } else if has_origin {
+        run(
+            &root,
+            &[
+                "push",
+                "-u",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                "--",
+                "origin",
+                "HEAD",
+            ],
+        )?
+    } else {
+        return Err(format!(
+            "当前分支没有上游，且未找到 origin。可用远程: {}。请先设置上游后再推送。",
+            remotes.split_whitespace().collect::<Vec<_>>().join(", ")
+        ));
+    };
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let message: String = stderr.trim().chars().take(1000).collect();
+        Err(if message.is_empty() {
+            "Git 远端未接受文档提交，请检查连通性、凭据和远端分支状态".into()
+        } else {
+            format!("推送文档失败：{message}")
+        })
+    }
+}
+
 fn literal_diff(
     repo: &str,
     before: Option<&str>,
@@ -1529,7 +1670,13 @@ mod tests {
             &format!("120000,{blob},linked.rs"),
         ]);
         repo.git(&["commit", "-m", "non-regular modes"]);
-        let snapshot = resolve_source(&repo.source()).unwrap();
+        // Index-only symlink/gitlink entries leave the worktree "dirty" on Windows;
+        // this test targets baseline filtering, so pin HEAD without resolve_source.
+        let snapshot = SourceSnapshot {
+            path: repo.path().to_owned(),
+            branch: "main".into(),
+            sha: repo.git(&["rev-parse", "HEAD"]),
+        };
         repo.write("src/普通 file.rs", "not committed");
         repo.write("src/untracked.rs", "ignored");
         let evidence = baseline(&snapshot, Some("manual")).unwrap();
@@ -1643,29 +1790,83 @@ mod tests {
         );
     }
 
-    #[test]
-    fn upstream_is_pinned_without_switching_or_rewriting_local_refs() {
-        let upstream = Repo::new();
-        upstream.write("src/lib.rs", "old");
-        let old = upstream.commit("old", None);
+    fn tracked_clone(upstream: &Repo) -> (Repo, Source) {
         let repo = Repo::new();
         repo.git(&["remote", "add", "other", upstream.path()]);
         repo.git(&["fetch", "other"]);
         repo.git(&["switch", "-C", "tracked", "other/main"]);
-        let before = repo.git(&["rev-parse", "other/main"]);
-        repo.write("src/lib.rs", "dirty");
+        repo.git(&["branch", "--set-upstream-to=other/main", "tracked"]);
         let mut source = repo.source();
         source.branch = "tracked".into();
-        let (_, branch) = inspect(repo.0.join("src").to_str().unwrap()).unwrap();
-        assert_eq!(branch, "tracked");
+        (repo, source)
+    }
+
+    #[test]
+    fn resolve_source_fast_forwards_clean_worktree_to_upstream() {
+        let upstream = Repo::new();
+        upstream.write("src/lib.rs", "old");
+        let old = upstream.commit("old", None);
+        let (repo, source) = tracked_clone(&upstream);
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), old);
         upstream.write("src/lib.rs", "new");
         let new = upstream.commit("new", None);
         let snapshot = resolve_source(&source).unwrap();
         assert_eq!(snapshot.sha, new);
-        assert_eq!(repo.git(&["rev-parse", "HEAD"]), old);
-        assert_eq!(repo.git(&["rev-parse", "other/main"]), before);
-        assert_eq!(repo.git(&["status", "--porcelain"]), "M src/lib.rs");
-        assert_eq!(repo.git(&["for-each-ref", "refs/ai-workbench"]), "");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), new);
+        assert_eq!(repo.git(&["rev-parse", "other/main"]), new);
+        assert_eq!(
+            fs::read_to_string(repo.0.join("src/lib.rs")).unwrap(),
+            "new"
+        );
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn resolve_source_rejects_dirty_worktree() {
+        let upstream = Repo::new();
+        upstream.write("src/lib.rs", "old");
+        upstream.commit("old", None);
+        let (repo, source) = tracked_clone(&upstream);
+        repo.write("src/lib.rs", "dirty");
+        let err = resolve_source(&source).unwrap_err();
+        assert!(err.contains("未提交改动"), "{err}");
+        assert!(worktree_dirty(repo.path()).unwrap());
+    }
+
+    #[test]
+    fn resolve_source_rejects_diverged_history() {
+        let upstream = Repo::new();
+        upstream.write("src/lib.rs", "base");
+        let base = upstream.commit("base", None);
+        let (repo, source) = tracked_clone(&upstream);
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), base);
+        upstream.write("src/lib.rs", "upstream");
+        upstream.commit("upstream", None);
+        repo.write("src/lib.rs", "local");
+        repo.commit("local", None);
+        let err = resolve_source(&source).unwrap_err();
+        assert!(err.contains("分叉") || err.contains("领先"), "{err}");
+    }
+
+    #[test]
+    fn resolve_source_without_upstream_keeps_local_tip() {
+        let repo = Repo::new();
+        repo.write("src/lib.rs", "only");
+        let tip = repo.commit("only", None);
+        let snapshot = resolve_source(&repo.source()).unwrap();
+        assert_eq!(snapshot.sha, tip);
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
+    }
+
+    #[test]
+    fn resolve_source_rejects_wrong_branch() {
+        let repo = Repo::new();
+        repo.write("src/lib.rs", "main");
+        repo.commit("main", None);
+        repo.git(&["switch", "-c", "other"]);
+        let err = resolve_source(&repo.source()).unwrap_err();
+        assert!(err.contains("当前分支"), "{err}");
+        assert!(err.contains("main"), "{err}");
     }
 
     #[test]
@@ -1846,5 +2047,62 @@ mod tests {
         publish_ref(repo.path(), "docs", Some(&old), &new).unwrap();
         push_ref(repo.path(), "docs", &new).unwrap();
         assert_eq!(target_tip(remote.path(), "docs").unwrap(), Some(new));
+    }
+
+    #[test]
+    fn commit_doc_dir_skips_when_nothing_staged_and_ignores_outside_paths() {
+        let repo = Repo::new();
+        repo.write("doc/readme.md", "base\n");
+        repo.write("src/app.rs", "fn main() {}\n");
+        repo.commit("base", None);
+        assert!(commit_doc_dir(repo.path(), "doc", "docs: noop")
+            .unwrap()
+            .is_none());
+
+        repo.write("doc/readme.md", "updated\n");
+        repo.write("src/app.rs", "fn main() { /* dirty */ }\n");
+        let sha = commit_doc_dir(repo.path(), "doc", "docs: only docs")
+            .unwrap()
+            .expect("doc commit");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), sha);
+        let show = repo.git(&["show", "--name-only", "--pretty=format:", &sha]);
+        assert!(show.contains("doc/readme.md"));
+        assert!(!show.contains("src/app.rs"));
+        let dirty = repo.git(&["status", "--porcelain"]);
+        assert!(dirty.contains("src/app.rs"));
+    }
+
+    #[test]
+    fn push_current_branch_publishes_head_to_origin() {
+        let repo = Repo::new();
+        repo.write("doc/a.md", "one\n");
+        let first = repo.commit("first", None);
+        let remote = Repo::new();
+        // bare-like receive: use a second clone path as origin by re-init as bare
+        let bare = std::env::temp_dir().join(format!(
+            "workbench-reverse-doc-bare-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&bare).unwrap();
+        let mut init = Command::new("git");
+        init.args(["init", "--bare", "-b", "main"]).current_dir(&bare);
+        assert!(init.output().unwrap().status.success());
+        repo.git(&["remote", "add", "origin", bare.to_str().unwrap()]);
+        push_current_branch(repo.path()).unwrap();
+        let remote_head = {
+            let out = Command::new("git")
+                .args(["--git-dir", bare.to_str().unwrap(), "rev-parse", "main"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        assert_eq!(remote_head, first);
+        let _ = remote;
+        let _ = fs::remove_dir_all(&bare);
     }
 }

@@ -816,6 +816,7 @@ pub fn run() {
             reverse_doc::reverse_doc_add,
             reverse_doc::reverse_doc_add_group,
             reverse_doc::reverse_doc_remove,
+            reverse_doc::reverse_doc_reset_cursors,
             reverse_doc::reverse_doc_save,
             reverse_doc::reverse_doc_context,
             reverse_doc::reverse_doc_start,

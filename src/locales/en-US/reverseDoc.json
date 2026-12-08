@@ -24,23 +24,30 @@
     "model": "Model", "engine": "Engine", "effort": "Reasoning effort", "projectName":"Workspace name","workspacePath":"Workspace folder", "targetRepo": "Documentation repository",
     "systemPrompt": "Document generation prompt", "qualityCheck": "Check document quality", "qualityPrompt": "Quality review prompt",
     "docSkill": "Documentation skill", "gitTools": "Allow Git tools", "mcpEnabled": "Enable MCP",
-    "scheduleEnabled": "Schedule incremental updates", "scheduleTime": "Daily local time", "cron": "Custom cron expression"
+    "scheduleEnabled": "Schedule incremental updates", "scheduleTime": "Daily local time", "cron": "Custom cron expression",
+    "autoPush": "Commit and push to remote"
   },
   "engine": { "tianji": "AI Hub", "dsh": "DeepSeek Harness" },
   "metric": {
     "state": "Project status", "latest": "Latest run", "next": "Next scheduled run", "baselineReady": "Full baseline established", "baselineNeeded": "Finish an overview or exhaustive baseline before incremental updates or date-range backfill.",
+    "cursorCount_one": "{{count}} source has a checkpoint", "cursorCount_other": "{{count}} sources have checkpoints", "cursorEmpty": "No checkpoints (the next incremental run will recollect)",
     "noRuns": "No runs yet", "off": "Off", "waiting": "Waiting", "scheduledWrite": "Scheduled updates write directly to your documentation folder.", "scheduleNeedsBaseline": "Incremental scheduling starts once a baseline is ready."
   },
   "status": {
     "ready": "Ready", "uninitialized": "Needs baseline", "running": "Running", "draft": "Legacy draft pending", "completed": "Completed", "failed": "Failed", "cancelled": "Cancelled", "discarded": "Closed"
   },
   "kind": { "baseline": "Full baseline", "baselineAtlas": "Overview baseline", "baselineExhaustive": "Exhaustive baseline", "incremental": "Incremental update", "backfill": "Date-range backfill" },
-  "run": { "title": "Generate documentation", "hint": "Build a baseline, update from the last checkpoint, or review changes from a date range.", "blocked": "Close or retry the current run before starting another.", "baselineHint": "Let the engine build a project-level overview by business domain across microservices.", "baselineExhaustiveHint": "Let the engine raise coverage on its own plan — no host file batching.", "incrementalHint": "Continue from the last checkpoint; the engine explores changes and updates docs.", "backfillHint": "Choose a past date range; the engine fills documentation gaps." },
-  "history": { "title": "Run history", "empty": "Past runs and their results will appear here." },
+  "run": { "title": "Generate documentation", "baselineGroup": "Build a baseline", "updateGroup": "Update documentation", "running": "A run is in progress", "blocked": "Retry or close the current run first.", "delivering": "Sending the previous run’s notification.", "baselineHint": "Build an initial overview organized by business domain.", "baselineExhaustiveHint": "Explore source repositories in depth for broader coverage.", "incrementalHint": "Update documentation for changes since the last checkpoint.", "backfillHint": "Choose a past date range to fill documentation gaps." },
+  "history": {
+    "title": "Run history", "empty": "Past runs and their results will appear here.", "noChanges": "No changes", "filterLabel": "Filter runs by status",
+    "filters": { "all": "All", "completed": "Completed", "failed": "Failed", "unfinished": "Open" },
+    "filterEmpty": "No runs match this status."
+  },
   "action": {
     "chooseFolder": "Choose workspace folder", "useCurrentRepo": "Use current Git repository", "addWorkspace": "Add workspace", "removeWorkspace": "Remove workspace", "settings": "Project settings",
-    "baseline": "Generate overview baseline", "baselineExhaustive": "Exhaustive baseline (per file)", "incremental": "Update now", "backfill": "Backfill by date", "startBackfill": "Start backfill",
+    "baseline": "Generate overview baseline", "baselineExhaustive": "Generate exhaustive baseline", "incremental": "Update now", "backfill": "Backfill by date", "startBackfill": "Start backfill",
     "cancel": "Cancel run", "retry": "Retry run", "discard": "Close run", "finish": "Write legacy draft", "review": "View legacy draft", "details": "View details", "back": "Back to workbench",
+    "resetCursors": "Reset checkpoints",
     "refresh": "Refresh", "close": "Close", "save": "Save settings", "addSource": "Add repository", "removeSource": "Remove {{path}}", "clearWebhook": "Remove URL", "keepWebhook": "Keep URL"
   },
   "backfill": { "hint": "Include source commits from the start date through the end date. Backfill updates local documents and keeps the incremental checkpoint.", "start": "Start date", "end": "End date", "invalid": "Choose an end date on or after the start date.", "quickDates": "Quick date ranges", "recent": "Last", "days_one": "{{count}} day", "days_other": "{{count}} days", "quickHint_one": "Last {{count}} day, including today, using your local date", "quickHint_other": "Last {{count}} days, including today, using your local date" },
@@ -56,7 +63,8 @@
     "atlasSkipped": "{{count}} files left unread in overview (auto-skipped)",
     "sourceCount_one": "{{count}} microservice", "sourceCount_other": "{{count}} microservices",
     "sourceHeads_one": "Pinned revisions ({{count}} microservice)", "sourceHeads_other": "Pinned revisions ({{count}} microservices)",
-    "notify": "Notifications · {{status}}", "evidence": "Source revisions and quality check"
+    "notify": "Notifications · {{status}}", "push": "Push · {{status}}", "evidence": "Source revisions and quality check",
+    "elapsed": "Elapsed {{duration}}", "duration": "Took {{duration}}"
   },
   "progress": {
     "files": "Analyzed {{done}} / {{total}} files",
@@ -72,7 +80,8 @@
   "confirm": {
     "remove": { "title": "Remove this workspace?", "body": "{{name}}\n{{repoPath}}\n\nScheduled updates will stop. Your local repository, documentation, drafts, and run history will be kept. Add the same repository again to restore the workspace." },
     "finish": { "title": "Write this legacy draft to the documentation folder?", "body": "{{repoPath}}\n{{docDir}}\nThe legacy draft will be written to this local folder." },
-    "discard": { "title": "Close this run?", "body": "The run will stop waiting for a retry. Files already written to the documentation folder will be kept.", "legacyBody": "The run will stop waiting for action, and the temporary draft will be removed." }
+    "discard": { "title": "Close this run?", "body": "The run will stop waiting for a retry. Files already written to the documentation folder will be kept.", "legacyBody": "The run will stop waiting for action, and the temporary draft will be removed." },
+    "resetCursors": { "title": "Reset collection checkpoints?", "body": "Clears each source’s incremental checkpoint and keeps the baseline-ready flag. The next “Update now” run will recollect change hints so you can retest. Written docs and run history are unchanged." }
   },
   "settings": {
     "sections": "Project settings categories",
@@ -93,6 +102,7 @@
     "promptBuiltIn": "Built-in version", "promptCustom": "Custom version", "promptRestore": "Restore built-in", "promptLoading": "Loading built-in prompts…",
     "promptLoadFailed": "Could not load built-in prompts.", "promptRetry": "Retry", "promptTooLong": "Each prompt supports up to {{count}} characters. Shorten it before saving.",
     "scheduleHint": "Runs while AI Workbench is open and updates local documents.", "cronHint": "Optional five-field cron schedule. Overrides the daily time.", "scheduleRequired": "Choose a daily time or enter a cron expression.",
+    "autoPushHint": "When documents change, commit only the documentation folder on the current branch, then push to origin. Off by default so changes stay uncommitted. If push fails, the local commit is kept and checkpoints still advance.",
     "notifications": "Run notifications", "webhookHint": "Add webhook URLs for channels that should receive a notification when a run finishes.",
     "webhookSaved": "URL saved", "webhookReplace": "Enter a replacement URL", "webhookRemoved": "Removed on save",
     "webhookTest": "Test", "webhookTestLabel": "Test {{channel}} Webhook", "webhookTestHint": "Testing sends a message to the group. You can test a new URL or the saved URL directly.",
@@ -101,5 +111,5 @@
   },
   "webhook": { "wecom": "WeCom", "feishu": "Feishu", "dingtalk": "DingTalk" },
   "error": { "load": "Could not load documentation projects.", "action": "The action could not be completed.", "diff": "Could not load the file diff." },
-  "notice": { "saved": "Project settings saved.", "discarded": "Run closed.", "removed": "Workspace removed." }
+  "notice": { "saved": "Project settings saved.", "discarded": "Run closed.", "removed": "Workspace removed.", "cursorsReset": "Checkpoints cleared. You can run an incremental update again." }
 }

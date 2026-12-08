@@ -135,7 +135,8 @@ pub(crate) struct ProjectConfig {
     schedule_enabled: bool,
     schedule_time: String,
     cron: String,
-    #[serde(default, skip_serializing)]
+    /// After a successful write with file changes: commit docDir and push origin.
+    #[serde(default)]
     auto_push: bool,
     webhooks: Webhooks,
 }
@@ -302,6 +303,9 @@ struct Run {
     scene_brief: Option<model::SceneBrief>,
     #[serde(default)]
     engine_driven: bool,
+    /// Incremental started while project cursors were empty (after reset).
+    #[serde(default)]
+    started_without_cursors: bool,
 }
 
 impl Run {
@@ -373,6 +377,11 @@ impl Project {
 
     fn restore_to_workbench(&mut self) {
         self.removed = false;
+    }
+
+    fn reset_cursors(&mut self) {
+        self.cursors.clear();
+        self.cursor_branches.clear();
     }
 
     fn view(self) -> ProjectView {
@@ -679,7 +688,6 @@ fn normalize_config(mut config: ProjectConfig) -> Result<ProjectConfig, String> 
     }
     config.doc_dir = normalize_doc_dir(&root, &config.doc_dir)?;
     config.target_branch.clear();
-    config.auto_push = false;
     if config.sources.is_empty() {
         let (_, branch) = git::inspect(&root)?;
         config.sources.push(Source { path: root, branch });
@@ -1100,6 +1108,26 @@ pub(crate) async fn reverse_doc_remove(app: AppHandle, project_id: String) -> Re
     change(&app, &project_id, Project::remove_from_workbench)
 }
 
+/// Clear incremental collection checkpoints so the next incremental run
+/// treats sources as having no prior tip. Baseline readiness is kept.
+#[tauri::command]
+pub(crate) async fn reverse_doc_reset_cursors(
+    app: AppHandle,
+    project_id: String,
+) -> Result<ProjectView, String> {
+    let _guard = acquire(&app, &project_id)?;
+    change(&app, &project_id, |project| {
+        if project.removed {
+            return Err("工作区已移除，请重新添加后再重置采集点".into());
+        }
+        if project.runs.iter().any(Run::unfinished) {
+            return Err("请先处理当前运行，再重置采集点".into());
+        }
+        project.reset_cursors();
+        Ok(project.clone().view())
+    })
+}
+
 #[tauri::command]
 pub(crate) async fn reverse_doc_save(
     app: AppHandle,
@@ -1269,6 +1297,7 @@ fn new_run(config: ProjectConfig, request: Request) -> Run {
         notification_body: String::new(),
         scene_brief: None,
         engine_driven: true,
+        started_without_cursors: false,
     }
 }
 
@@ -2374,6 +2403,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
         )?;
         let prep_run = run.clone();
         let flag = guard.flag.clone();
+        let without_cursors = run.request.kind == Kind::Incremental && saved.cursors.is_empty();
         let inputs = tokio::task::spawn_blocking(move || prepare(&saved, &prep_run, &flag))
             .await
             .map_err(|e| e.to_string())??;
@@ -2393,6 +2423,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
             run.scene_brief = Some(inputs.brief);
             run.engine_driven = true;
             run.view.engine_driven = true;
+            run.started_without_cursors = without_cursors;
             run.prepared = true;
             run.batch_plan_version = BATCH_PLAN_VERSION;
             Ok(run.clone())
@@ -2412,10 +2443,12 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
         .clone()
         .ok_or_else(|| "缺少场景说明，请丢弃后重新开始".to_string())?;
     if !brief.has_work && run.request.kind != Kind::Baseline {
-        let checked = run.clone();
-        tokio::task::spawn_blocking(move || keep_cursors(&checked))
-            .await
-            .map_err(|e| e.to_string())??;
+        if !hold_empty_cursors(&run) {
+            let checked = run.clone();
+            tokio::task::spawn_blocking(move || keep_cursors(&checked))
+                .await
+                .map_err(|e| e.to_string())??;
+        }
         guard.terminal(|| complete_without_changes(app, id, run_id, &run))?;
         finalize_cleanup(app, id, run_id, run).await;
         return Ok(());
@@ -2602,10 +2635,12 @@ async fn run_job_legacy_batches(
         .map_err(|e| e.to_string())??;
     cancelled(guard)?;
     if run.batches.is_empty() && run.request.kind != Kind::Baseline {
-        let checked = run.clone();
-        tokio::task::spawn_blocking(move || keep_cursors(&checked))
-            .await
-            .map_err(|e| e.to_string())??;
+        if !hold_empty_cursors(&run) {
+            let checked = run.clone();
+            tokio::task::spawn_blocking(move || keep_cursors(&checked))
+                .await
+                .map_err(|e| e.to_string())??;
+        }
         guard.terminal(|| complete_without_changes(app, id, run_id, &run))?;
         finalize_cleanup(app, id, run_id, run).await;
         return Ok(());
@@ -2713,20 +2748,35 @@ fn keep_cursors(run: &Run) -> Result<(), String> {
     Ok(())
 }
 
-fn finish(app: &AppHandle, id: &str, run_id: &str, detail: &str) -> Result<(), String> {
+/// After reset, an empty-file incremental must not refill checkpoints.
+fn hold_empty_cursors(run: &Run) -> bool {
+    run.request.kind == Kind::Incremental
+        && run.started_without_cursors
+        && run.view.files.is_empty()
+}
+
+fn finish(
+    app: &AppHandle,
+    id: &str,
+    run_id: &str,
+    detail: &str,
+    advance: bool,
+) -> Result<(), String> {
     change(app, id, |project| {
         let run = project.run(run_id)?.clone();
-        advance_cursors(
-            &mut project.cursors,
-            run.request.kind,
-            &run.view.source_heads,
-        );
-        if run.request.kind != Kind::Backfill {
-            project.cursor_branches.extend(
-                run.snapshots
-                    .iter()
-                    .map(|s| (s.path.clone(), s.branch.clone())),
+        if advance {
+            advance_cursors(
+                &mut project.cursors,
+                run.request.kind,
+                &run.view.source_heads,
             );
+            if run.request.kind != Kind::Backfill {
+                project.cursor_branches.extend(
+                    run.snapshots
+                        .iter()
+                        .map(|s| (s.path.clone(), s.branch.clone())),
+                );
+            }
         }
         if run.request.kind == Kind::Baseline {
             project.baseline_ready = true;
@@ -2736,7 +2786,10 @@ fn finish(app: &AppHandle, id: &str, run_id: &str, detail: &str) -> Result<(), S
         if run.notification_body.is_empty() {
             run.notification_body = notification_body(run);
         }
-        run.view.push_status = "not-run".into();
+        // Preserve ok/fail set by auto-push; default remains not-run from new_run.
+        if run.view.push_status.is_empty() {
+            run.view.push_status = "not-run".into();
+        }
         if needs_notification {
             run.view.notify_status = "pending".into();
         } else {
@@ -2760,12 +2813,15 @@ fn complete_without_changes(
     run_id: &str,
     run: &Run,
 ) -> Result<(), String> {
+    let hold = hold_empty_cursors(run);
     let detail = if run.request.kind == Kind::Backfill {
-        "该日期范围没有需要补录的源码变更"
+        "该日期范围没有需要补录的源码变更".to_owned()
+    } else if hold {
+        "文档无需改动；采集点保持为空，可再次增量。若要强制重写请用全量基线".to_owned()
     } else {
-        "已检查源码版本，本轮没有需要更新文档的变更"
+        "已检查源码版本，本轮没有需要更新文档的变更".to_owned()
     };
-    finish(app, id, run_id, detail)
+    finish(app, id, run_id, &detail, !hold)
 }
 
 async fn publish(guard: &JobGuard, run_id: &str) -> Result<(), String> {
@@ -2801,11 +2857,27 @@ async fn publish(guard: &JobGuard, run_id: &str) -> Result<(), String> {
 async fn complete_direct(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     let (app, id) = (&guard.app, &guard.id);
     let run = project(app, id)?.run(run_id)?.clone();
+    let publish = if run.config.auto_push && !run.view.files.is_empty() {
+        update_phase(app, id, run_id, "publish", "正在提交并推送文档")?;
+        Some(publish_written_docs(&run).await?)
+    } else {
+        None
+    };
+    if let Some(publish) = &publish {
+        edit_run(app, id, run_id, |run| {
+            run.view.commit_sha = publish.commit_sha.clone();
+            run.view.push_status = publish.push_status.clone();
+            Ok(())
+        })?;
+    }
+    let hold = hold_empty_cursors(&run);
     let model_workspace = PathBuf::from(&run.config.repo_path);
     let own_app = app.clone();
     let result_run = run.clone();
     tokio::task::spawn_blocking(move || {
-        keep_cursors(&result_run)?;
+        if !hold {
+            keep_cursors(&result_run)?;
+        }
         if let Ok(_lock) = own_app.state::<Runtime>().references.lock() {
             model::persist_references(
                 &result_run.config.id,
@@ -2819,19 +2891,67 @@ async fn complete_direct(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     })
     .await
     .map_err(|e| e.to_string())??;
-    let detail = if run.view.files.is_empty() {
-        "已检查源码，文档无需改动"
+    let detail = if hold {
+        "文档无需改动；采集点保持为空，可再次增量。若要强制重写请用全量基线".to_owned()
+    } else if run.view.files.is_empty() {
+        "已检查源码，文档无需改动".to_owned()
+    } else if let Some(publish) = &publish {
+        publish.detail.clone()
     } else {
-        "文档已直接写入所选文档仓库"
+        "文档已直接写入所选文档仓库".to_owned()
     };
-    if run.config.webhooks.configured() {
-        finish(app, id, run_id, detail)?;
+    // Only notify when files actually changed. Summaries alone can still claim
+    // "文档补充" after a no-op write; sending that made the group notice look
+    // like a successful update while git stayed clean.
+    let should_notify = run.config.webhooks.configured() && !run.view.files.is_empty();
+    if should_notify {
+        finish(app, id, run_id, &detail, true)?;
         deliver(guard, run_id, &run).await;
     } else {
-        guard.terminal(|| finish(app, id, run_id, detail))?;
+        guard.terminal(|| finish(app, id, run_id, &detail, !hold))?;
     }
     finalize_cleanup(app, id, run_id, run).await;
     Ok(())
+}
+
+struct PublishOutcome {
+    commit_sha: Option<String>,
+    push_status: String,
+    detail: String,
+}
+
+async fn publish_written_docs(run: &Run) -> Result<PublishOutcome, String> {
+    let repo = run.config.repo_path.clone();
+    let doc_dir = run.config.doc_dir.clone();
+    let file_count = run.view.files.len();
+    tokio::task::spawn_blocking(move || {
+        let branch = git::inspect(&repo)
+            .map(|(_, branch)| branch)
+            .unwrap_or_else(|_| "HEAD".into());
+        let message = format!("docs: 自动同步逆向文档（{branch}，{file_count} 篇文档）");
+        let commit_sha = git::commit_doc_dir(&repo, &doc_dir, &message)?;
+        let Some(commit_sha) = commit_sha else {
+            return Ok(PublishOutcome {
+                commit_sha: None,
+                push_status: "not-run".into(),
+                detail: "文档已写入所选文档仓库（无新的暂存变更，未提交）".into(),
+            });
+        };
+        match git::push_current_branch(&repo) {
+            Ok(()) => Ok(PublishOutcome {
+                commit_sha: Some(commit_sha),
+                push_status: "ok".into(),
+                detail: format!("文档已提交并推送远端（{file_count} 篇）"),
+            }),
+            Err(error) => Ok(PublishOutcome {
+                commit_sha: Some(commit_sha),
+                push_status: "fail".into(),
+                detail: format!("文档已提交，推送远端失败：{error}"),
+            }),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn notification_body(run: &Run) -> String {
@@ -3324,5 +3444,48 @@ mod tests {
         assert_eq!(actual, cursors);
         advance_cursors(&mut actual, Kind::Incremental, &heads);
         assert_eq!(actual, heads);
+    }
+
+    #[test]
+    fn reset_cursors_clears_checkpoints_but_keeps_baseline() {
+        let mut project = Project::new(fixture_config("reset-cursors"));
+        project.baseline_ready = true;
+        project
+            .cursors
+            .insert("D:/repo/a".into(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
+        project
+            .cursor_branches
+            .insert("D:/repo/a".into(), "release".into());
+        project.reset_cursors();
+        assert!(project.baseline_ready);
+        assert!(project.cursors.is_empty());
+        assert!(project.cursor_branches.is_empty());
+    }
+
+    #[test]
+    fn empty_cursor_incremental_without_files_holds_checkpoints() {
+        let mut run = new_run(
+            fixture_config("hold"),
+            Request {
+                kind: Kind::Incremental,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        );
+        run.started_without_cursors = true;
+        assert!(hold_empty_cursors(&run));
+        run.view.files.push("doc/a.md".into());
+        assert!(!hold_empty_cursors(&run));
+        run.view.files.clear();
+        run.started_without_cursors = false;
+        assert!(!hold_empty_cursors(&run));
+        let mut cursors = BTreeMap::new();
+        advance_cursors(
+            &mut cursors,
+            Kind::Incremental,
+            &BTreeMap::from([("source".into(), "tip".into())]),
+        );
+        assert_eq!(cursors["source"], "tip");
     }
 }

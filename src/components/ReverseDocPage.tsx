@@ -3,15 +3,16 @@ import { listen } from "@tauri-apps/api/event";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
-  ArrowUpRight, BookOpen, CalendarDays, Check, ChevronRight, Clock3, Cpu, FileText, GitBranch, History,
-  FolderGit2, FolderOpen, Loader2, Play, Plus, Settings2, Trash2, TriangleAlert,
+  BookOpen, CalendarDays, Check, ChevronRight, Clock3, Cpu, FileText, GitBranch, History,
+  FolderGit2, FolderOpen, Layers, Loader2, Play, Plus, RotateCcw, Settings2, Trash2, TriangleAlert,
 } from "lucide-react";
 import { useGlobalStore } from "../core/store";
 import { projectNameFromPath } from "../core/pathUtils";
 import type { GitScannedRepo } from "../core/types";
 import { useInvokeErrorTranslator } from "../hooks/useInvokeError";
 import {
-  REVERSE_DOC_SCAN_DEPTH, REVERSE_DOC_UPDATED, formatReverseDocDate, isUnfinishedRun, reverseDoc, reverseDocPathKey, scanReverseDocParent,
+  REVERSE_DOC_SCAN_DEPTH, REVERSE_DOC_UPDATED, formatReverseDocDate, formatReverseDocDuration, isUnfinishedRun,
+  reverseDoc, reverseDocPathKey, reverseDocRunDurationMs, reverseDocRunKindKey, scanReverseDocParent,
   type ReverseDocProject, type ReverseDocRun, type ReverseDocRunAction, type ReverseDocRunRequest,
 } from "../lib/reverseDoc";
 import { useConfirm } from "./ConfirmModal";
@@ -23,10 +24,61 @@ import { localDateKey, shiftDateKey } from "./workTodo/utils";
 
 type View = "workbench" | "review" | "settings" | "backfill";
 const BACKFILL_QUICK_DAYS = [1, 3, 7, 14, 30] as const;
+const HISTORY_FILTERS = ["all", "completed", "failed", "unfinished"] as const;
+type HistoryFilter = (typeof HISTORY_FILTERS)[number];
 
 function RunStatus({ run }: { run: ReverseDocRun }) {
   const { t } = useTranslation("reverseDoc");
   return <span className="rd-status" data-status={run.status}>{t(`status.${run.status}`)}</span>;
+}
+
+function RunDetails({ run, projectId, busy, actionsBlocked, error, onClose, onAction }: {
+  run: ReverseDocRun;
+  projectId: string;
+  busy: boolean;
+  actionsBlocked: boolean;
+  error: string;
+  onClose: () => void;
+  onAction: (action: ReverseDocRunAction) => void;
+}) {
+  const { t } = useTranslation("reverseDoc");
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!busy && dialog && !dialog.contains(document.activeElement)) {
+      dialog.focus({ preventScroll: true });
+    }
+  }, [busy, run.status]);
+
+  return createPortal(
+    <div className="modal-overlay rd-review-overlay" onClick={() => { if (!busy) onClose(); }}>
+      <div className="modal rd-modal rd-review-dialog" ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true"
+        aria-label={t("review.runTitle")} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => {
+          if (event.key !== "Tab") return;
+          const dialog = event.currentTarget;
+          const controls = Array.from(dialog.querySelectorAll<HTMLElement>("button, summary, [tabindex='0']"))
+            .filter((element) => !element.matches(":disabled") && element.getClientRects().length > 0);
+          const first = controls[0];
+          const last = controls[controls.length - 1];
+          if (!first) {
+            event.preventDefault();
+          } else if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+          }
+        }}>
+        <ModalTitleRow title={t("review.runTitle")} badge={<RunStatus run={run} />} onClose={onClose} disabled={busy} />
+        <div className="rd-review-dialog-body">
+          {error && <p className="rd-error" role="alert">{error}</p>}
+          <ReverseDocRunReview projectId={projectId} run={run} busy={busy} actionsBlocked={actionsBlocked} onAction={onAction} />
+        </div>
+      </div>
+    </div>, document.body,
+  );
 }
 
 function BackfillDialog({ busy, error, onClose, onStart }: {
@@ -99,6 +151,7 @@ export default function ReverseDocPage() {
   const [projects, setProjects] = useState<ReverseDocProject[] | null>(null);
   const [view, setView] = useState<View>("workbench");
   const [reviewId, setReviewId] = useState("");
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -109,6 +162,8 @@ export default function ReverseDocPage() {
   const mounted = useRef(false);
   const actionPending = useRef(false);
   const confirmPending = useRef(false);
+  const reviewTrigger = useRef<HTMLButtonElement | null>(null);
+  const historyHeading = useRef<HTMLHeadingElement>(null);
 
   const refresh = useCallback(async () => {
     const request = ++activeFetch.current;
@@ -156,15 +211,18 @@ export default function ReverseDocPage() {
   const lastRun = project?.runs[0];
   const latestCompleted = project?.runs.find((run) => run.status === "completed");
   const reviewingRun = project?.runs.find((run) => run.id === reviewId);
-  const shownRun = view === "review" ? reviewingRun : activeRun ?? (latestCompleted?.directWrite ? latestCompleted : undefined);
+  const filteredRuns = (project?.runs ?? []).filter((run) => historyFilter === "all"
+    || (historyFilter === "unfinished" ? isUnfinishedRun(run) : run.status === historyFilter));
   const deliveryPending = latestCompleted?.notifyStatus === "pending";
   const workspaceBusy = busy || confirming;
   const blocked = workspaceBusy || deliveryPending;
+  const tasksBusy = blocked || !!activeRun;
   const cannotRemove = blocked || activeRun?.status === "running";
 
   const selectWorkspace = (id: string | undefined) => {
     setSettings({ reverseDocProjectId: id });
     setReviewId("");
+    setHistoryFilter("all");
     setView("workbench");
     setActionError("");
     setNotice("");
@@ -241,8 +299,32 @@ export default function ReverseDocPage() {
     }
   };
 
+  const resetCursors = async () => {
+    if (!project || blocked || actionPending.current || confirmPending.current) return;
+    if (!Object.keys(project.cursors).length) return;
+    confirmPending.current = true;
+    setConfirming(true);
+    try {
+      const accepted = await confirm({
+        title: t("confirm.resetCursors.title"),
+        message: t("confirm.resetCursors.body"),
+        confirmText: t("action.resetCursors"),
+        icon: "warning",
+        size: "md",
+      });
+      if (!accepted) return;
+      await perform(async () => {
+        const updated = await reverseDoc.resetCursors(project.config.id);
+        setProjects((current) => current?.map((item) => (item.config.id === updated.config.id ? updated : item)) ?? [updated]);
+      }, t("notice.cursorsReset"));
+    } finally {
+      confirmPending.current = false;
+      setConfirming(false);
+    }
+  };
+
   const start = async (request: ReverseDocRunRequest) => {
-    if (!project || activeRun) return;
+    if (!project || tasksBusy) return;
     await perform(async () => {
       await reverseDoc.start(project.config.id, request);
       setView("workbench");
@@ -273,30 +355,32 @@ export default function ReverseDocPage() {
     }
     await perform(async () => {
       await reverseDoc[action](id, run.id);
-      if (action === "discard") setView("workbench");
+      if (action === "discard" && view === "review") closePanel();
     }, action === "discard" ? t("notice.discarded") : undefined);
   };
 
-  const openRun = (run: ReverseDocRun) => {
+  const openRun = (run: ReverseDocRun, trigger: HTMLButtonElement) => {
+    reviewTrigger.current = trigger;
     setReviewId(run.id);
     setView("review");
     setActionError("");
     setNotice("");
-    requestAnimationFrame(() => {
-      const panel = document.getElementById("rd-run-review");
-      panel?.focus({ preventScroll: true });
-      panel?.scrollIntoView({ block: "nearest" });
-    });
   };
 
   const closePanel = () => {
     setView("workbench");
     setActionError("");
+    if (view === "review") {
+      setReviewId("");
+      const trigger = reviewTrigger.current;
+      reviewTrigger.current = null;
+      requestAnimationFrame(() => (trigger?.isConnected ? trigger : historyHeading.current)?.focus({ preventScroll: true }));
+    }
   };
 
   const currentState = activeRun?.status ?? (project?.baselineReady ? "ready" : "uninitialized");
   const shownError = actionError || loadError;
-  const showErrorInDialog = view === "backfill" && !!actionError;
+  const showErrorInDialog = (view === "backfill" || (view === "review" && reviewingRun)) && !!actionError && !loadError;
   const config = project?.config;
   const resolvedModelId = config?.engine === "dsh" ? config.dshModel : config?.modelId;
   const modelName = config?.engine === "tianji" && resolvedModelId
@@ -386,19 +470,33 @@ export default function ReverseDocPage() {
               <div className="rd-metric-label"><GitBranch size={15} />{t("metric.state")}</div>
               <div className="rd-metric-value">{t(project.baselineReady ? "metric.baselineReady" : "status.uninitialized")}</div>
               {!project.baselineReady && <p>{t("metric.baselineNeeded")}</p>}
+              {project.baselineReady && (
+                <>
+                  <p>{Object.keys(project.cursors).length
+                    ? t("metric.cursorCount", { count: Object.keys(project.cursors).length })
+                    : t("metric.cursorEmpty")}</p>
+                  {!!Object.keys(project.cursors).length && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-small rd-reset-cursors"
+                      disabled={blocked || !!activeRun}
+                      onClick={() => void resetCursors()}
+                    >
+                      <RotateCcw size={13} />{t("action.resetCursors")}
+                    </button>
+                  )}
+                </>
+              )}
             </section>
             <section className="rd-metric" aria-label={t("metric.latest")}>
               <div className="rd-metric-label"><FileText size={15} />{t("metric.latest")}</div>
               {lastRun ? (
                 <>
-                  <div className="rd-metric-value rd-result"><b>{t(
-                    lastRun.kind === "baseline" && lastRun.baselineMode === "exhaustive"
-                      ? "kind.baselineExhaustive"
-                      : lastRun.kind === "baseline"
-                        ? "kind.baselineAtlas"
-                        : `kind.${lastRun.kind}`,
-                  )}</b>{lastRun !== activeRun && <RunStatus run={lastRun} />}</div>
+                  <div className="rd-metric-value rd-result"><b>{t(reverseDocRunKindKey(lastRun))}</b><RunStatus run={lastRun} /></div>
                   <p>{formatReverseDocDate(lastRun.finishedAt || lastRun.startedAt, language)}</p>
+                  {lastRun !== activeRun && <button type="button" className="btn btn-secondary btn-small rd-metric-action" aria-haspopup="dialog" onClick={(event) => openRun(lastRun, event.currentTarget)}>
+                    {t("action.details")}<ChevronRight size={13} />
+                  </button>}
                 </>
               ) : <div className="rd-metric-value">{t("metric.noRuns")}</div>}
             </section>
@@ -409,23 +507,25 @@ export default function ReverseDocPage() {
             </section>
           </div>
 
-          {view !== "review" && shownRun && (
+          {activeRun && (
             <ReverseDocRunReview
-              key={shownRun.id}
+              key={`summary:${activeRun.id}`}
               projectId={config.id}
-              run={shownRun}
+              run={activeRun}
               busy={blocked}
-              compact={shownRun.status === "completed"}
-              onAction={(action) => void changeRun(action, shownRun)}
+              compact
+              onDetails={(trigger) => openRun(activeRun, trigger)}
+              onAction={(action) => void changeRun(action, activeRun)}
             />
           )}
           {view === "review" && reviewingRun && (
-            <ReverseDocRunReview
-              key={reviewingRun.id}
+            <RunDetails
+              key={`details:${reviewingRun.id}`}
               projectId={config.id}
               run={reviewingRun}
-              busy={blocked}
-              actionsBlocked={!!activeRun && reviewingRun.id !== activeRun.id}
+              busy={workspaceBusy}
+              actionsBlocked={deliveryPending || (!!activeRun && reviewingRun.id !== activeRun.id)}
+              error={actionError}
               onAction={(action) => void changeRun(action, reviewingRun)}
               onClose={closePanel}
             />
@@ -434,53 +534,72 @@ export default function ReverseDocPage() {
           <section className="card rd-run-section" aria-labelledby="rd-run-title">
             <div className="rd-section-heading">
               <h3 id="rd-run-title">{t("run.title")}</h3>
-              {activeRun && <p>{t("run.blocked")}</p>}
+              {activeRun ? <p>{t(activeRun.status === "running" ? "run.running" : "run.blocked")}</p>
+                : deliveryPending ? <p>{t("run.delivering")}</p> : null}
             </div>
-            <div className="rd-tasks">
-                <button type="button" className="rd-task" data-featured={!project.baselineReady} aria-label={t("action.baseline")} disabled={blocked || !!activeRun} onClick={() => void start({ kind: "baseline", baselineMode: "atlas" })}>
-                  <span className="rd-task-top"><BookOpen size={18} /><ArrowUpRight size={15} /></span>
-                  <b>{t("action.baseline")}</b><span className="rd-task-description">{t("run.baselineHint")}</span>
+            <div className="rd-task-groups">
+              <section className="rd-task-group" aria-labelledby="rd-baseline-tasks">
+                <h4 id="rd-baseline-tasks">{t("run.baselineGroup")}</h4>
+                <button type="button" className="rd-task" data-featured={!project.baselineReady} aria-label={t("action.baseline")} disabled={tasksBusy} onClick={() => void start({ kind: "baseline", baselineMode: "atlas" })}>
+                  <span className="rd-task-icon"><BookOpen size={17} /></span>
+                  <span className="rd-task-copy"><b>{t("action.baseline")}</b><span className="rd-task-description">{t("run.baselineHint")}</span></span>
+                  <ChevronRight size={15} className="rd-task-chevron" />
                 </button>
-                <button type="button" className="rd-task" aria-label={t("action.baselineExhaustive")} disabled={blocked || !!activeRun} onClick={() => void start({ kind: "baseline", baselineMode: "exhaustive" })}>
-                  <span className="rd-task-top"><BookOpen size={18} /><ArrowUpRight size={15} /></span>
-                  <b>{t("action.baselineExhaustive")}</b><span className="rd-task-description">{t("run.baselineExhaustiveHint")}</span>
+                <button type="button" className="rd-task" aria-label={t("action.baselineExhaustive")} disabled={tasksBusy} onClick={() => void start({ kind: "baseline", baselineMode: "exhaustive" })}>
+                  <span className="rd-task-icon"><Layers size={17} /></span>
+                  <span className="rd-task-copy"><b>{t("action.baselineExhaustive")}</b><span className="rd-task-description">{t("run.baselineExhaustiveHint")}</span></span>
+                  <ChevronRight size={15} className="rd-task-chevron" />
                 </button>
-                <button type="button" className="rd-task" data-featured={project.baselineReady} aria-label={t("action.incremental")} title={project.baselineReady ? undefined : t("metric.baselineNeeded")} disabled={blocked || !!activeRun || !project.baselineReady} onClick={() => void start({ kind: "incremental" })}>
-                  <span className="rd-task-top"><Play size={18} /><ArrowUpRight size={15} /></span>
-                  <b>{t("action.incremental")}</b><span className="rd-task-description">{t("run.incrementalHint")}</span>
+              </section>
+              <section className="rd-task-group" aria-labelledby="rd-update-tasks">
+                <h4 id="rd-update-tasks">{t("run.updateGroup")}</h4>
+                <button type="button" className="rd-task" data-featured={project.baselineReady} aria-label={t("action.incremental")} title={project.baselineReady ? undefined : t("metric.baselineNeeded")} disabled={tasksBusy || !project.baselineReady} onClick={() => void start({ kind: "incremental" })}>
+                  <span className="rd-task-icon"><Play size={17} /></span>
+                  <span className="rd-task-copy"><b>{t("action.incremental")}</b><span className="rd-task-description">{t("run.incrementalHint")}</span></span>
+                  <ChevronRight size={15} className="rd-task-chevron" />
                 </button>
-                <button type="button" className="rd-task" aria-label={t("action.backfill")} title={project.baselineReady ? undefined : t("metric.baselineNeeded")} disabled={blocked || !!activeRun || !project.baselineReady} onClick={() => { setActionError(""); setView("backfill"); }}>
-                  <span className="rd-task-top"><CalendarDays size={18} /><ArrowUpRight size={15} /></span>
-                  <b>{t("action.backfill")}</b><span className="rd-task-description">{t("run.backfillHint")}</span>
+                <button type="button" className="rd-task" aria-haspopup="dialog" aria-label={t("action.backfill")} title={project.baselineReady ? undefined : t("metric.baselineNeeded")} disabled={tasksBusy || !project.baselineReady} onClick={() => { setActionError(""); setView("backfill"); }}>
+                  <span className="rd-task-icon"><CalendarDays size={17} /></span>
+                  <span className="rd-task-copy"><b>{t("action.backfill")}</b><span className="rd-task-description">{t("run.backfillHint")}</span></span>
+                  <ChevronRight size={15} className="rd-task-chevron" />
                 </button>
+              </section>
             </div>
           </section>
 
           <section className="card rd-history" aria-labelledby="rd-history-title">
             <div className="rd-section-heading">
-              <h3 id="rd-history-title"><History size={16} />{t("history.title")}</h3>
+              <h3 id="rd-history-title" ref={historyHeading} tabIndex={-1}><History size={16} />{t("history.title")}</h3>
+              {project.runs.length > 0 && <div className="rd-history-filters" role="group" aria-label={t("history.filterLabel")}>
+                {HISTORY_FILTERS.map((filter) => <button key={filter} type="button" className="rd-history-filter"
+                  aria-pressed={historyFilter === filter} onClick={() => setHistoryFilter(filter)}>
+                  {t(`history.filters.${filter}`)}
+                </button>)}
+              </div>}
             </div>
-            {project.runs.length ? (
-              <ul className="rd-history-list">
-                {project.runs.map((run) => (
-                  <li key={run.id}>
-                    <span className="rd-history-kind"><FileText size={15} /><b>{t(
-                      run.kind === "baseline" && run.baselineMode === "exhaustive"
-                        ? "kind.baselineExhaustive"
-                        : run.kind === "baseline"
-                          ? "kind.baselineAtlas"
-                          : `kind.${run.kind}`,
-                    )}</b></span>
-                    <RunStatus run={run} />
-                    <time dateTime={run.finishedAt || run.startedAt}>{formatReverseDocDate(run.finishedAt || run.startedAt, language)}</time>
-                    <span className="rd-history-count">{t("review.fileCount", { count: run.files.length })}</span>
-                    <button type="button" className="btn btn-ghost btn-small" disabled={blocked} onClick={() => openRun(run)}>
-                      {run.status === "draft" ? t("action.review") : t("action.details")}<ChevronRight size={14} />
-                    </button>
-                  </li>
-                ))}
+            {filteredRuns.length ? (
+              <ul key={`${config.id}:${historyFilter}`} className="rd-history-list">
+                {filteredRuns.map((run) => {
+                  const durationMs = run.finishedAt ? reverseDocRunDurationMs(run) : null;
+                  const duration = durationMs != null ? formatReverseDocDuration(durationMs) : "";
+                  const kind = t(reverseDocRunKindKey(run));
+                  const timestamp = run.finishedAt || run.startedAt;
+                  return (
+                    <li key={run.id}>
+                      <button type="button" className="rd-history-row" aria-haspopup="dialog" onClick={(event) => openRun(run, event.currentTarget)}>
+                        <span className="rd-history-kind"><FileText size={15} /><b>{kind}</b></span>
+                        <RunStatus run={run} />
+                        <time dateTime={timestamp}>{formatReverseDocDate(timestamp, language)}</time>
+                        <span className="rd-history-duration">{duration && t("review.duration", { duration })}</span>
+                        <span className="rd-history-count">{run.status === "completed" && run.files.length === 0
+                          ? t("history.noChanges") : t("review.fileCount", { count: run.files.length })}</span>
+                        <ChevronRight size={15} className="rd-history-chevron" aria-hidden="true" />
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
-            ) : <div className="rd-history-empty"><History size={22} /><p>{t("history.empty")}</p></div>}
+            ) : <div className="rd-history-empty"><History size={22} /><p>{t(project.runs.length ? "history.filterEmpty" : "history.empty")}</p></div>}
           </section>
           {view === "settings" && (
             <ReverseDocSettings

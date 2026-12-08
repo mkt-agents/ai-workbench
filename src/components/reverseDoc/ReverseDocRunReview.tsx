@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, Check, Columns2, FileDiff, FolderOpen, Loader2, RefreshCw, Rows2, Square, X } from "lucide-react";
+import { Check, ChevronRight, Columns2, FileDiff, FolderOpen, Loader2, RefreshCw, Rows2, Square, X } from "lucide-react";
 import { invocations } from "../../core/store/invocations";
 import { useInvokeErrorTranslator } from "../../hooks/useInvokeError";
-import { formatReverseDocDate, reverseDoc, type ReverseDocRun, type ReverseDocRunAction } from "../../lib/reverseDoc";
+import {
+  formatReverseDocDate, formatReverseDocDuration, reverseDoc, reverseDocRunDurationMs, reverseDocRunKindKey,
+  type ReverseDocRun, type ReverseDocRunAction,
+} from "../../lib/reverseDoc";
 import { useDiffView, type DiffMode } from "../git/useDiffView";
 
 type DiffState = { text: string; error: string } | null;
@@ -107,14 +110,14 @@ function FileDiffPanel({ projectId, runId, path }: { projectId: string; runId: s
   );
 }
 
-export default function ReverseDocRunReview({ projectId, run, busy, actionsBlocked = false, compact = false, onAction, onClose }: {
+export default function ReverseDocRunReview({ projectId, run, busy, actionsBlocked = false, compact = false, onAction, onDetails }: {
   projectId: string;
   run: ReverseDocRun;
   busy: boolean;
   actionsBlocked?: boolean;
   compact?: boolean;
   onAction: (action: ReverseDocRunAction) => void;
-  onClose?: () => void;
+  onDetails?: (trigger: HTMLButtonElement) => void;
 }) {
   const { t, i18n } = useTranslation("reverseDoc");
   const describeError = useInvokeErrorTranslator();
@@ -164,22 +167,26 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
     && totalBatches > completedBatches
     ? formatEta(((nowMs - startedMs) / completedBatches) * (totalBatches - completedBatches), t)
     : null;
+  const durationMs = reverseDocRunDurationMs(run, nowMs);
+  const durationLabel = durationMs != null ? formatReverseDocDuration(durationMs) : "";
   const failureParts = (canRetry || run.status === "failed") ? splitBatchFailureDetail(run.detail || "") : null;
-  const showDelivery = run.status === "completed" && !!run.notifyStatus && run.notifyStatus !== "not-run";
+  const showNotify = run.status === "completed" && !!run.notifyStatus && run.notifyStatus !== "not-run";
+  const showPush = run.status === "completed" && !!run.pushStatus && run.pushStatus !== "not-run";
+  const showDelivery = showNotify || showPush;
   const deliveryPending = run.status === "completed" && run.notifyStatus === "pending";
   const runActionsDisabled = busy || actionsBlocked || deliveryPending;
-  const label = compact ? t("review.resultTitle") : isDraft ? t("review.draftTitle") : running ? t("review.runningTitle") : t("review.runTitle");
+  const label = isDraft ? t("review.draftTitle") : running ? t("review.runningTitle") : t("review.runTitle");
   const sourceHeads = Object.entries(run.sourceHeads ?? {});
   const qualityFailed = run.status === "failed" && run.phase === "quality";
   const showSkipped = run.skippedFiles > 0 && !engineDriven;
   const savedDraft = !direct && (isDraft || canRetry) && run.files.length > 0;
   const directory = run.outputDirectory || resolvedDirectory;
-  const showDirectory = savedDraft || (direct && (!running || run.files.length > 0));
+  const showDirectory = !compact && (savedDraft || (direct && (!running || run.files.length > 0)));
   useEffect(() => {
-    if (!running || completedBatches <= 0 || totalBatches <= completedBatches) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    if (!running) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
     return () => window.clearInterval(timer);
-  }, [running, completedBatches, totalBatches]);
+  }, [running]);
   useEffect(() => {
     let current = true;
     setResolvedDirectory(null);
@@ -208,29 +215,28 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
   };
 
   return (
-    <section className="card rd-review" id="rd-run-review" tabIndex={-1} aria-label={label} data-status={run.status}>
-      <div className="rd-section-heading">
-        <div className="rd-review-heading">
-          {onClose && <button type="button" className="btn btn-ghost btn-small" onClick={onClose} disabled={busy}><ArrowLeft size={14} />{t("action.back")}</button>}
-          <h3><FileDiff size={17} />{label}</h3>
-          <span className="rd-status" data-status={run.status}>{t(`status.${run.status}`)}</span>
+    <section className={compact ? "card rd-review rd-review-summary" : "rd-review"} aria-label={label} data-status={run.status}>
+      {(compact || (running && run.phase !== "publish") || canDismiss) && (
+        <div className="rd-section-heading">
+          {compact && <div className="rd-review-heading">
+            <h3><FileDiff size={17} />{label}</h3>
+            <span className="rd-status" data-status={run.status}>{t(`status.${run.status}`)}</span>
+          </div>}
+          <div className="rd-actions">
+            {onDetails && <button type="button" className="btn btn-secondary btn-small" aria-haspopup="dialog" onClick={(event) => onDetails(event.currentTarget)}>{t("action.details")}<ChevronRight size={14} /></button>}
+            {running && run.phase !== "publish" && <button type="button" className="btn btn-secondary" disabled={runActionsDisabled} onClick={() => onAction("cancel")}><Square size={13} />{t("action.cancel")}</button>}
+            {canDismiss && <button type="button" className="btn btn-secondary" disabled={runActionsDisabled} onClick={() => onAction("discard")}><X size={14} />{t("action.discard")}</button>}
+            {canRetry && <button type="button" className="btn btn-primary" disabled={runActionsDisabled} onClick={() => onAction("retry")}><RefreshCw size={14} />{t("action.retry")}</button>}
+            {isDraft && <button type="button" className="btn btn-primary" disabled={runActionsDisabled} onClick={() => onAction("finish")}><Check size={15} />{t("action.finish")}</button>}
+          </div>
         </div>
-        <div className="rd-actions">
-          {running && run.phase !== "publish" && <button type="button" className="btn btn-secondary" disabled={runActionsDisabled} onClick={() => onAction("cancel")}><Square size={13} />{t("action.cancel")}</button>}
-          {canDismiss && <button type="button" className="btn btn-secondary" disabled={runActionsDisabled} onClick={() => onAction("discard")}><X size={14} />{t("action.discard")}</button>}
-          {canRetry && <button type="button" className="btn btn-primary" disabled={runActionsDisabled} onClick={() => onAction("retry")}><RefreshCw size={14} />{t("action.retry")}</button>}
-          {isDraft && <button type="button" className="btn btn-primary" disabled={runActionsDisabled} onClick={() => onAction("finish")}><Check size={15} />{t("action.finish")}</button>}
-        </div>
-      </div>
+      )}
       <div className="rd-review-meta">
-        <b>{t(
-          run.kind === "baseline" && run.baselineMode === "exhaustive"
-            ? "kind.baselineExhaustive"
-            : run.kind === "baseline" && (run.baselineMode === "atlas" || !run.baselineMode)
-              ? "kind.baselineAtlas"
-              : `kind.${run.kind}`,
-        )}</b>
+        <b>{t(reverseDocRunKindKey(run))}</b>
         <time dateTime={run.startedAt}>{formatReverseDocDate(run.startedAt, language)}</time>
+        {!!durationLabel && (
+          <span>{t(running ? "review.elapsed" : "review.duration", { duration: durationLabel })}</span>
+        )}
         {!!run.startDate && !!run.endDate && <span>{t("review.dateRange", { start: run.startDate, end: run.endDate })}</span>}
         {!direct && !!run.commitSha && <span>{t("review.commit")} <code title={run.commitSha}>{run.commitSha.slice(0, 8)}</code></span>}
         {showSkipped && (
@@ -245,7 +251,7 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
           <span>{t("review.sourceCount", { count: sourceHeads.length })}</span>
         )}
       </div>
-      {!compact && run.status !== "discarded" && (
+      {(!compact || running) && run.status !== "discarded" && (
         <div className="rd-run-progress" data-status={run.status} data-engine={engineDriven || undefined}>
           <div className="rd-run-progress-heading" role="status">
             <span className="rd-run-progress-phase">{running && <Loader2 size={13} className="spin" />}{progressLabel}</span>
@@ -264,8 +270,8 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
         <div className="rd-run-detail-block" data-status={run.status}>
           <p className="rd-run-detail" data-status={run.status}>{failureParts.headline}</p>
           {failureParts.reason && <p className="rd-run-detail" data-status={run.status}>{failureParts.reason}</p>}
-          {failureParts.meta && <p className="rd-run-detail-meta">{failureParts.meta}</p>}
-          {failureParts.files && (
+          {!compact && failureParts.meta && <p className="rd-run-detail-meta">{failureParts.meta}</p>}
+          {!compact && failureParts.files && (
             <details className="rd-batch-files">
               <summary>{t("review.batchFiles", { count: failureParts.files.split("、").filter(Boolean).length })}</summary>
               <p className="rd-run-detail-meta">{failureParts.files}</p>
@@ -286,8 +292,8 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
           {openingDirectory ? <Loader2 size={13} className="spin" /> : <FolderOpen size={13} />}{t(savedDraft ? "review.openDraftDirectory" : "review.openOutputDirectory")}
         </button>
       </div>}
-      {isDraft && <p className="rd-muted">{t("review.draftHint")}</p>}
-      {canRetry && <p className="rd-muted">{t("review.retryHint")}</p>}
+      {!compact && isDraft && <p className="rd-muted">{t("review.draftHint")}</p>}
+      {!compact && canRetry && <p className="rd-muted">{t("review.retryHint")}</p>}
       {!compact && (run.quality || sourceHeads.length > 0) && (
         <details key={qualityFailed ? "quality-failed" : "evidence"} className="rd-evidence" open={qualityFailed || undefined}>
           <summary>
@@ -310,7 +316,8 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
       )}
       {showDelivery && (
         <div className="rd-review-meta">
-          {!!run.notifyStatus && <span>{t("review.notify", { status: t(`delivery.${run.notifyStatus}`, { defaultValue: run.notifyStatus }) })}</span>}
+          {showPush && <span>{t("review.push", { status: t(`delivery.${run.pushStatus}`, { defaultValue: run.pushStatus }) })}</span>}
+          {showNotify && <span>{t("review.notify", { status: t(`delivery.${run.notifyStatus}`, { defaultValue: run.notifyStatus }) })}</span>}
         </div>
       )}
       {file ? (

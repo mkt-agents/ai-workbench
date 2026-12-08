@@ -37,6 +37,20 @@ const STDERR_TAIL_LINES: usize = 24;
 /// 企微会话在 DSH 侧的标题前缀标签。与 dsh-im 的中文通道标签逐字一致
 /// （`企业微信 · `，`·` 是 U+00B7），它按这个前缀识别通道并在侧边栏画企微图标。
 const CHANNEL_TITLE_LABEL: &str = "企业微信";
+/// Reverse-doc ACP sessions must not look like WeCom chats in the Harness UI.
+const REVERSE_DOC_TITLE_LABEL: &str = "逆向工程";
+
+fn title_label_for_tag(tag: &str) -> &'static str {
+    if tag.starts_with("reverse-doc") {
+        REVERSE_DOC_TITLE_LABEL
+    } else {
+        CHANNEL_TITLE_LABEL
+    }
+}
+
+fn is_reverse_doc_tag(tag: &str) -> bool {
+    tag.starts_with("reverse-doc")
+}
 
 /// 渠道权限档位 → DSH 沙箱 mode + 审批 policy。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +210,8 @@ struct Runtime {
 struct RuntimeShared {
     rpc: Arc<RpcShared>,
     stderr: StdMutex<Vec<String>>,
+    /// Host is intentionally tearing down (phase change / job end), not a crash.
+    retiring: AtomicBool,
 }
 
 impl RuntimeShared {
@@ -875,23 +891,28 @@ impl DshEngine {
         if action == "new" {
             self.persist_sessions().await;
         }
-        // DSH UI 的「按工作区」分组只认 workspace.json 里的 sessionIds 白名单；
-        // ACP 只传 cwd，这里补登记。**每轮都补**：DSH 界面运行中会用内存态覆盖该
-        // 文件，命中即返回（AlreadyRegistered 不写日志，免得刷屏）。
-        let outcome = crate::dsh_workspace_registry::register_session(&workspace, &id);
-        if outcome != crate::dsh_workspace_registry::RegisterOutcome::AlreadyRegistered {
-            crate::wecom_log::write(
-                "dsh-workspace",
-                &format!(
-                    "session={} outcome={}{}",
-                    id,
-                    outcome.token(),
-                    outcome
-                        .detail()
-                        .map(|detail| format!(" detail={detail}"))
-                        .unwrap_or_default()
-                ),
-            );
+        // Reverse-doc ACP is host-owned and short-lived; registering it into
+        // workspace.json makes Harness show phantom "stopped" chats next to
+        // the interactive web sessions. Skip the workspace whitelist for those tags.
+        if !is_reverse_doc_tag(&self.tag) {
+            // DSH UI 的「按工作区」分组只认 workspace.json 里的 sessionIds 白名单；
+            // ACP 只传 cwd，这里补登记。**每轮都补**：DSH 界面运行中会用内存态覆盖该
+            // 文件，命中即返回（AlreadyRegistered 不写日志，免得刷屏）。
+            let outcome = crate::dsh_workspace_registry::register_session(&workspace, &id);
+            if outcome != crate::dsh_workspace_registry::RegisterOutcome::AlreadyRegistered {
+                crate::wecom_log::write(
+                    "dsh-workspace",
+                    &format!(
+                        "session={} outcome={}{}",
+                        id,
+                        outcome.token(),
+                        outcome
+                            .detail()
+                            .map(|detail| format!(" detail={detail}"))
+                            .unwrap_or_default()
+                    ),
+                );
+            }
         }
         // JSON escaping prevents control characters in an opaque session id forging log lines.
         crate::wecom_log::write(
@@ -1008,6 +1029,7 @@ impl DshEngine {
             g.runtime.take()
         };
         if let Some(mut rt) = runtime {
+            rt.shared.retiring.store(true, Ordering::SeqCst);
             rt.shared.rpc.alive.store(false, Ordering::SeqCst);
             let _ = rt.child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(5), rt.child.wait()).await;
@@ -1056,6 +1078,7 @@ impl DshEngine {
         let shared = Arc::new(RuntimeShared {
             rpc: Arc::new(RpcShared::new()),
             stderr: StdMutex::new(Vec::new()),
+            retiring: AtomicBool::new(false),
         });
         let (tx, rx) = mpsc::unbounded_channel::<Value>();
 
@@ -1128,6 +1151,7 @@ impl DshEngine {
             g.active.clear();
             g.applied.clear();
             if let Some(mut rt) = g.runtime.take() {
+                rt.shared.retiring.store(true, Ordering::SeqCst);
                 rt.shared.rpc.alive.store(false, Ordering::SeqCst);
                 let _ = rt.child.start_kill();
             }
@@ -1646,9 +1670,10 @@ fn prepare_launch(tag: &str, tier: Tier, workspace: &str, docgen: Option<&(Strin
     let cli = dsh_commands::dsh_cli(&path_value)?;
     let patch = write_permission_patch(tag, tier, &workspace)?;
     // 会话标题前缀：ACP 面没有改名接口，只能由自带插件在 DSH 写完 session/title 后
-    // 再补一条同源标题，让 DSH 桌面端的 dsh-im 按「企业微信 · 」识别出企微通道并画图标。
+    // 再补一条同源标题。企微通道用「企业微信 · 」让 dsh-im 画图标；逆向工程用
+    // 「逆向工程 · 」，避免在 Harness 里被当成企微会话。
     // 这是纯展示增强，写不进去只降级为「没有前缀」，不能连累引擎启动。
-    if let Err(err) = install_channel_title_prefix(&patch, tag) {
+    if let Err(err) = install_channel_title_prefix(&patch, tag, title_label_for_tag(tag)) {
         eprintln!("[wecom-dsh] 会话标题前缀未启用：{err}");
     }
     if let Some((doc_dir, readonly)) = docgen {
@@ -1796,6 +1821,8 @@ pub fn is_transient_turn_error(raw: &str) -> bool {
         || lower.contains("session/resume")
         || lower.contains("resume 失败")
         || lower.contains("resume失败")
+        || lower.contains("宿主回收")
+        || (lower.contains("本轮结束") && lower.contains("文档任务引擎"))
     {
         return false;
     }
@@ -1828,8 +1855,12 @@ pub fn friendly_turn_error(raw: &str) -> String {
         || raw.starts_with("上一轮还在处理")
         || raw.starts_with("DSH 会话鉴权失败")
         || raw.starts_with("DSH 会话已失效")
+        || raw.starts_with("文档任务引擎已由宿主回收")
     {
         return raw.to_string();
+    }
+    if lower.contains("宿主回收") || (lower.contains("文档任务引擎") && lower.contains("本轮结束")) {
+        return "文档任务引擎已由宿主回收，本轮结束".into();
     }
     if lower.contains("no api key")
         || lower.contains("missing_credential")
@@ -2131,13 +2162,13 @@ fn docgen_patch_yaml(guard: &std::path::Path, ready: &std::path::Path, workspace
 }
 
 /// 落盘插件并把 insert 行追加进覆盖层。失败由调用方降级成「没有前缀」，不阻断启动。
-fn install_channel_title_prefix(patch: &std::path::Path, tag: &str) -> Result<(), String> {
+fn install_channel_title_prefix(patch: &std::path::Path, tag: &str, label: &str) -> Result<(), String> {
     let plugin = patch.with_file_name(channel_title_prefix_file_name(tag));
     std::fs::write(&plugin, include_str!("channel_title_prefix.mjs"))
         .map_err(|e| format!("写入会话标题前缀插件失败：{e}"))?;
     append_patch_rows(
         patch,
-        &channel_title_prefix_patch_yaml(&plugin, CHANNEL_TITLE_LABEL)?,
+        &channel_title_prefix_patch_yaml(&plugin, label)?,
     )
 }
 
@@ -2312,8 +2343,13 @@ fn spawn_stdout_reader(
             }
         }
         shared.rpc.alive.store(false, Ordering::SeqCst);
-        // 进程没了（被杀 / 崩溃 / 被重启）：把在跑的回合立即判失败，
-        // 否则只能等 900 秒看门狗，企微那边从头到尾一片空白。
+        // 进程没了：把在跑的回合立即收束，否则只能等看门狗。
+        // 宿主主动回收（切质检 / 任务结束）与崩溃/重启用不同文案，避免 Harness 像「异常中止」。
+        let message = if shared.retiring.load(Ordering::SeqCst) {
+            "文档任务引擎已由宿主回收，本轮结束"
+        } else {
+            "DSH 进程已退出（可能被重启），本轮已中断"
+        };
         let sessions: Vec<String> = shared
             .rpc
             .turns
@@ -2324,7 +2360,7 @@ fn spawn_stdout_reader(
             route(
                 &shared.rpc.turns,
                 &session,
-                DshEvent::Done(Err("DSH 进程已退出（可能被重启），本轮已中断".into())),
+                DshEvent::Done(Err(message.into())),
             );
         }
     });
@@ -2650,6 +2686,7 @@ mod tests {
         let shared = Arc::new(RuntimeShared {
             rpc: Arc::new(RpcShared::new()),
             stderr: StdMutex::new(Vec::new()),
+            retiring: AtomicBool::new(false),
         });
         let (writer, mut rx) = mpsc::unbounded_channel::<Value>();
         let calls = Arc::new(StdMutex::new(Vec::new()));
@@ -3098,7 +3135,11 @@ mod tests {
 
     #[tokio::test]
     async fn outer_selection_timeout_clears_pending_rpc() {
-        let shared = Arc::new(RuntimeShared { rpc: Arc::new(RpcShared::new()), stderr: StdMutex::new(Vec::new()) });
+        let shared = Arc::new(RuntimeShared {
+            rpc: Arc::new(RpcShared::new()),
+            stderr: StdMutex::new(Vec::new()),
+            retiring: AtomicBool::new(false),
+        });
         let (writer, mut receiver) = mpsc::unbounded_channel();
         let mut call = Box::pin(apply_selection_rpc(&shared, &writer, "history", "model", "high"));
         tokio::select! {
@@ -3151,6 +3192,7 @@ mod tests {
             shared: Arc::new(RuntimeShared {
                 rpc: shared.rpc.clone(),
                 stderr: StdMutex::new(Vec::new()),
+                retiring: AtomicBool::new(false),
             }),
             version: "test".into(),
             cli_version: "test".into(),
@@ -3797,6 +3839,34 @@ mod tests {
         assert_eq!(
             channel_title_prefix_file_name("docgen-42"),
             "channel-title-prefix-docgen-42.mjs"
+        );
+    }
+
+    #[test]
+    fn reverse_doc_sessions_use_dedicated_title_label() {
+        assert_eq!(title_label_for_tag("reverse-doc-workspace"), REVERSE_DOC_TITLE_LABEL);
+        assert_eq!(title_label_for_tag("reverse-doc-catalog"), REVERSE_DOC_TITLE_LABEL);
+        assert_eq!(title_label_for_tag("docgen-42"), CHANNEL_TITLE_LABEL);
+        assert_eq!(title_label_for_tag(""), CHANNEL_TITLE_LABEL);
+        assert!(is_reverse_doc_tag("reverse-doc-workspace"));
+        assert!(!is_reverse_doc_tag("docgen-1"));
+    }
+
+    #[test]
+    fn reverse_doc_title_prefix_patch_keeps_label() {
+        let plugin = std::path::Path::new(r"D:\data\com.ai-workbench.app\wecom-dsh\channel-title-prefix-reverse-doc.mjs");
+        let body = channel_title_prefix_patch_yaml(plugin, REVERSE_DOC_TITLE_LABEL).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&body).expect("patch 应是合法 YAML");
+        let entry = &parsed.as_sequence().unwrap()[0]["insert"][0];
+        assert_eq!(entry["config"]["label"].as_str(), Some("逆向工程"));
+    }
+
+    #[test]
+    fn host_retire_message_is_not_retried() {
+        assert!(!is_transient_turn_error("文档任务引擎已由宿主回收，本轮结束"));
+        assert_eq!(
+            friendly_turn_error("文档任务引擎已由宿主回收，本轮结束"),
+            "文档任务引擎已由宿主回收，本轮结束"
         );
     }
 

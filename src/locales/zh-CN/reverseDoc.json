@@ -22,23 +22,30 @@
     "model": "模型", "engine": "引擎", "effort": "思考强度", "projectName":"工作区名称","workspacePath":"工作区目录", "targetRepo": "文档仓库",
     "systemPrompt": "文档生成提示词", "qualityCheck": "检查文档质量", "qualityPrompt": "质量检查提示词",
     "docSkill": "文档技能", "gitTools": "允许 Git 工具", "mcpEnabled": "启用 MCP",
-    "scheduleEnabled": "定时增量更新", "scheduleTime": "每日时间（本机）", "cron": "自定义 Cron 表达式"
+    "scheduleEnabled": "定时增量更新", "scheduleTime": "每日时间（本机）", "cron": "自定义 Cron 表达式",
+    "autoPush": "提交并推送远端"
   },
   "engine": { "tianji": "天玑", "dsh": "DeepSeek Harness" },
   "metric": {
     "state": "项目状态", "latest": "最近运行", "next": "下次定时运行", "baselineReady": "已建立全量基线", "baselineNeeded": "请先完成概览或完整基线，再做增量更新或按日期回填。",
+    "cursorCount_one": "{{count}} 个来源已有采集点", "cursorCount_other": "{{count}} 个来源已有采集点", "cursorEmpty": "尚无采集点（下次增量会重新收集）",
     "noRuns": "尚未运行", "off": "未开启", "waiting": "等待安排", "scheduledWrite": "定时更新会直接写入文档目录。", "scheduleNeedsBaseline": "建立基线后开始定时增量更新。"
   },
   "status": {
     "ready": "就绪", "uninitialized": "待建基线", "running": "运行中", "draft": "旧草稿待处理", "completed": "已完成", "failed": "失败", "cancelled": "已取消", "discarded": "已结束"
   },
   "kind": { "baseline": "全量基线", "baselineAtlas": "概览基线", "baselineExhaustive": "完整基线", "incremental": "增量更新", "backfill": "日期回填" },
-  "run": { "title": "生成文档", "hint": "建立基线、从上次记录增量更新，或按日期回填源码变更。", "blocked": "处理完当前运行后，可以发起新任务。", "baselineHint": "交给引擎按业务域做项目级概览：多仓视为同一项目的微服务。", "baselineExhaustiveHint": "交给引擎尽量提高覆盖；由引擎自行规划探索，不再按文件分批。", "incrementalHint": "从上次采集点继续，由引擎自行探索变更并更新文档。", "backfillHint": "选择历史时间区间，由引擎自行补齐文档遗漏。" },
-  "history": { "title": "运行历史", "empty": "生成文档后，运行记录和结果会显示在这里。" },
+  "run": { "title": "生成文档", "baselineGroup": "建立基线", "updateGroup": "更新文档", "running": "当前任务运行中", "blocked": "请先重试或结束当前任务。", "delivering": "正在发送上一轮的通知。", "baselineHint": "按业务域梳理项目概览，适合首次建档。", "baselineExhaustiveHint": "深入梳理来源仓库，提高文档覆盖范围。", "incrementalHint": "从上次采集点继续更新变更涉及的文档。", "backfillHint": "选择历史日期范围，补齐相关文档。" },
+  "history": {
+    "title": "运行历史", "empty": "生成文档后，运行记录和结果会显示在这里。", "noChanges": "无文档变更", "filterLabel": "按运行状态筛选",
+    "filters": { "all": "全部", "completed": "已完成", "failed": "失败", "unfinished": "未结束" },
+    "filterEmpty": "这个状态下没有运行记录。"
+  },
   "action": {
     "chooseFolder": "选择工作区文件夹", "useCurrentRepo": "使用当前 Git 仓库", "addWorkspace": "添加工作区", "removeWorkspace": "移除工作区", "settings": "项目设置",
-    "baseline": "生成概览基线", "baselineExhaustive": "完整基线（逐文件）", "incremental": "立即增量更新", "backfill": "按日期回填", "startBackfill": "开始回填",
+    "baseline": "生成概览基线", "baselineExhaustive": "生成完整基线", "incremental": "立即增量更新", "backfill": "按日期回填", "startBackfill": "开始回填",
     "cancel": "取消运行", "retry": "重试运行", "discard": "结束本次运行", "finish": "写入旧草稿", "review": "查看旧草稿", "details": "查看详情", "back": "返回工作台",
+    "resetCursors": "重置采集点",
     "refresh": "刷新", "close": "关闭", "save": "保存设置", "addSource": "添加来源仓库", "removeSource": "移除 {{path}}", "clearWebhook": "移除地址", "keepWebhook": "保留地址"
   },
   "backfill": { "hint": "收集开始日期至结束日期（含首尾）的源码提交。回填会更新本地文档，保留现有增量起点。", "start": "开始日期", "end": "结束日期", "invalid": "请选择不早于开始日期的结束日期。", "quickDates": "快捷日期", "recent": "最近", "days": "{{count}}天", "quickHint": "最近 {{count}} 天，包含今天，按本机日期计算" },
@@ -54,7 +61,8 @@
     "atlasSkipped": "概览未深读 {{count}} 个文件（已自动跳过）",
     "sourceCount": "{{count}} 个微服务",
     "sourceHeads": "固定提交（{{count}} 个微服务）",
-    "notify": "通知 · {{status}}", "evidence": "源码版本与质量检查"
+    "notify": "通知 · {{status}}", "push": "推送 · {{status}}", "evidence": "源码版本与质量检查",
+    "elapsed": "已用时 {{duration}}", "duration": "耗时 {{duration}}"
   },
   "progress": {
     "files": "已分析 {{done}} / {{total}} 个文件",
@@ -70,7 +78,8 @@
   "confirm": {
     "remove": { "title": "移除工作区？", "body": "{{name}}\n{{repoPath}}\n\n移除后会停止定时更新。本地仓库、文档、草稿和运行记录会保留。重新添加同一仓库即可恢复工作区。" },
     "finish": { "title": "将旧草稿写入文档目录？", "body": "{{repoPath}}\n{{docDir}}\n旧草稿会写入这个本地目录。" },
-    "discard": { "title": "结束本次运行？", "body": "本次运行将停止等待重试。已写入文档目录的文件会保留。", "legacyBody": "本次运行将停止等待处理，临时草稿会被清理。" }
+    "discard": { "title": "结束本次运行？", "body": "本次运行将停止等待重试。已写入文档目录的文件会保留。", "legacyBody": "本次运行将停止等待处理，临时草稿会被清理。" },
+    "resetCursors": { "title": "重置采集点？", "body": "会清除各来源仓的增量采集点，保留「已建立基线」状态。下次「立即增量更新」会重新收集变更线索，便于反复测试。已写入的文档和运行历史不受影响。" }
   },
   "settings": {
     "sections": "项目设置分类",
@@ -91,6 +100,7 @@
     "promptBuiltIn": "内置版本", "promptCustom": "自定义版本", "promptRestore": "还原内置", "promptLoading": "正在读取内置提示词…",
     "promptLoadFailed": "读取内置提示词失败。", "promptRetry": "重试", "promptTooLong": "每段提示词最多 {{count}} 个字符，请缩短后保存。",
     "scheduleHint": "AI Workbench 打开时自动运行，并更新本地文档。", "cronHint": "可选的五段式 Cron 表达式，填写后优先于每日时间。", "scheduleRequired": "请选择每日时间或填写 Cron 表达式。",
+    "autoPushHint": "有文档变更时，在文档仓当前分支只提交文档目录，再 push 到 origin。默认关，改动留在工作区。推送失败时本地提交仍保留，采集点照常推进。",
     "notifications": "运行通知", "webhookHint": "填写需要接收运行完成通知的群 Webhook 地址。",
     "webhookSaved": "地址已保存", "webhookReplace": "输入新地址替换", "webhookRemoved": "保存后移除",
     "webhookTest": "检测", "webhookTestLabel": "检测{{channel}} Webhook", "webhookTestHint": "检测会向对应群发送一条测试消息。可直接检测新地址或已保存的地址。",
@@ -99,5 +109,5 @@
   },
   "webhook": { "wecom": "企业微信", "feishu": "飞书", "dingtalk": "钉钉" },
   "error": { "load": "读取文档项目失败。", "action": "操作未能完成。", "diff": "读取文件差异失败。" },
-  "notice": { "saved": "项目设置已保存。", "discarded": "已结束本次运行。", "removed": "工作区已移除。" }
+  "notice": { "saved": "项目设置已保存。", "discarded": "已结束本次运行。", "removed": "工作区已移除。", "cursorsReset": "采集点已重置，可再次执行增量更新。" }
 }

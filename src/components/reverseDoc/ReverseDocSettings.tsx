@@ -423,24 +423,32 @@ export default function ReverseDocSettings({ initial, busy, onClose, onSaving, o
             </>
           )}
           {section === "delivery" && (
-            <section className="rd-notifications" aria-labelledby={notificationId}>
-              <div className="rd-notifications-heading">
-                <h3 id={notificationId}>{t("settings.notifications")}</h3>
-                <p className="rd-muted">{t("settings.webhookHint")}</p>
-                <p className="rd-muted">{t("settings.webhookTestHint")}</p>
-              </div>
-              {WEBHOOK_SERVICES.map((service) => (
-                <ReverseDocWebhookField
-                  key={service}
-                  projectId={initial.id}
-                  service={service}
-                  inputId={`${notificationId}-${service}`}
-                  saved={Boolean(initial.webhooks[service])}
-                  pending={webhookEdits[service]}
-                  onChange={(value) => setWebhookEdits((current) => ({ ...current, [service]: value }))}
-                />
-              ))}
-            </section>
+            <>
+              <Toggle
+                label={t("field.autoPush")}
+                hint={t("settings.autoPushHint")}
+                checked={Boolean(draft.autoPush)}
+                onChange={(value) => patch("autoPush", value)}
+              />
+              <section className="rd-notifications" aria-labelledby={notificationId}>
+                <div className="rd-notifications-heading">
+                  <h3 id={notificationId}>{t("settings.notifications")}</h3>
+                  <p className="rd-muted">{t("settings.webhookHint")}</p>
+                  <p className="rd-muted">{t("settings.webhookTestHint")}</p>
+                </div>
+                {WEBHOOK_SERVICES.map((service) => (
+                  <ReverseDocWebhookField
+                    key={service}
+                    projectId={initial.id}
+                    service={service}
+                    inputId={`${notificationId}-${service}`}
+                    saved={Boolean(initial.webhooks[service])}
+                    pending={webhookEdits[service]}
+                    onChange={(value) => setWebhookEdits((current) => ({ ...current, [service]: value }))}
+                  />
+                ))}
+              </section>
+            </>
           )}
         </fieldset>
         </div>
