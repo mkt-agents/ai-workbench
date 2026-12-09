@@ -963,11 +963,10 @@ fn batch_prompt(
 产品与业务主题必须按业务域归入子目录，禁止以仓库名作为一级业务分类。构建、运行、依赖和配置等纯工程主题先确认现有文档正文与对应微服务匹配。`pom.xml`、`package.json` 等同名文件不能证明仓库归属，不得覆盖其他微服务的构建说明。工程主题无明确已有分类时，才可放到 `{engineering_directory}/` 作为兜底。
 保留现有文档的位置。新增模块文档必须放在分类子目录，`{doc_dir}/` 根目录只允许新增总览或导航 `README.md` 或 `index.md`。
 文档的重要事实附 `源码路径@完整SHA:L起始-L结束`（单行可用 `源码路径@完整SHA:L行号`）。
-完成后，使用以下四节；源码路径使用证据清单中的路径（跨仓时含微服务目录前缀），文档路径相对文档仓根目录，不使用证据文件名：
+完成后按以下结构输出。源码路径使用证据清单中的路径（跨仓时含微服务目录前缀），文档路径相对文档仓根目录，不使用证据文件名。
 ## 功能点
 - 列出本批实际落盘的文档变化。
-## 业务更新
-- 面向业务和产品读者，列出固定证据确认的功能、流程或业务规则变化，说明影响对象和实际变化。基线建档仅说明确认的现有能力。仅涉及构建、配置、维护或文档的批次，明确写技术或文档变化，勿描述为新增业务功能。每条简洁独立，省略文件路径、提交号和代码细节。
+{feature_rules}
 ## 代码引用
 - `源码路径@完整SHA:L起始-L结束` → `文档路径`
 ## 覆盖
@@ -976,9 +975,32 @@ fn batch_prompt(
 每个证据条目必须有一条覆盖。若覆盖条目指向文档且可读当前源码，至少提供一条指向该文档的引用。摘要中的源码引用应复制文档正文中实际写入的引用，或使用正文引用已完整覆盖的行号范围。摘要不能代替文件落盘。
 已有映射供查阅（可能陈旧）：
 {mappings}"#,
+        feature_rules = business_notice_rules(kind),
         sha = batch.source.sha,
         date = batch.date
     ))
+}
+
+fn business_notice_rules(kind: &str) -> String {
+    let scope = match kind {
+        "baseline" | "baseline-atlas" => {
+            "这是基线建档。覆盖本轮有源码证据的主要业务域，每项类型用「已有」，说明用户今天能用的具体功能或规则。"
+        }
+        "backfill" => {
+            "这是历史回填。只列日期区间内有证据的功能或规则变化，并用当前固定源码核实其现状；已下线的能力明确标「下线」。类型可选「新增、优化、规则调整、修复、下线」。"
+        }
+        _ => {
+            "这是增量更新。对比本轮起点和固定提交，只列证据确认的功能、流程或规则变化。缺少对比证据时不要把已有能力写成本次变化。类型可选「新增、优化、规则调整、修复、下线」。"
+        }
+    };
+    let heading = crate::reverse_doc_notice::FEATURE_HEADING;
+    format!(
+        r#"## {heading}
+直接写给业务和产品读者。{scope}
+按业务重要性排序，一个具体功能或规则一条。每条独占一行，使用 `- 类型｜功能名｜现在能做什么或具体改了什么｜涉及谁及在什么场景下有何影响` 的四栏格式。最多 10 条，每条约 100 字以内。
+写清操作、适用条件或结果，使用读者认识的业务词。文档标题、内部模块名、构建维护、源码路径、提交号和上线推测都不属于此节。
+证据支持多少就列多少；只有文档维护或没有可确认的功能时，在本节写「无」。"#
+    )
 }
 
 fn quality_prompt(
@@ -1243,9 +1265,10 @@ fn scene_user_prompt(brief: &SceneBrief, skill_name: &str) -> String {
             lines.push(format!("- `{hint}`"));
         }
     }
-    lines.push(
-        "完成后用中文给出：## 功能点、## 业务更新、## 代码引用、## 覆盖（摘要即可）。".into(),
-    );
+    lines.push(format!(
+        "完成后用中文按以下结构输出。\n\n## 功能点\n- 列出实际新增或更新的文档及维护内容。\n\n{}\n\n## 代码引用\n- 列出支撑文档结论的源码引用。\n\n## 覆盖\n- 概括本轮已覆盖和待核实的范围。",
+        business_notice_rules(&brief.kind),
+    ));
     lines.join("\n")
 }
 
@@ -1817,6 +1840,30 @@ pub(crate) fn persist_references(
 mod tests {
     use super::*;
 
+    #[test]
+    fn scene_generation_requests_feature_details_with_the_right_scope() {
+        for (kind, scope) in [
+            ("baseline-atlas", "每项类型用「已有」"),
+            ("baseline", "每项类型用「已有」"),
+            ("incremental", "对比本轮起点和固定提交"),
+            ("backfill", "只列日期区间内有证据的功能或规则变化"),
+        ] {
+            let brief = SceneBrief {
+                kind: kind.into(),
+                ..Default::default()
+            };
+            let prompt = scene_user_prompt(&brief, "reverse-doc");
+            assert!(
+                prompt.contains("## 群通知功能清单") && prompt.contains(scope),
+                "{kind}"
+            );
+            assert!(
+                prompt.contains("功能名｜现在能做什么或具体改了什么｜涉及谁"),
+                "{kind}"
+            );
+        }
+    }
+
     struct Workspace(PathBuf);
 
     impl Workspace {
@@ -1893,7 +1940,7 @@ mod tests {
             "abc123",
             "evidence/index.json",
             "sourceRanges",
-            "## 业务更新",
+            "## 群通知功能清单",
             "## 代码引用",
             "## 覆盖",
         ] {

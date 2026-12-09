@@ -5,6 +5,7 @@ const NOTICE_CHARS: usize = 2_200;
 const NOTICE_BYTES: usize = 4_096;
 const MAX_ITEMS: usize = 10;
 const ITEM_CHARS: usize = 150;
+pub(crate) const FEATURE_HEADING: &str = "群通知功能清单";
 
 pub(crate) fn compose(
     workspace: &str,
@@ -38,47 +39,141 @@ pub(crate) fn compose(
         _ => {}
     }
 
-    let (business, mut docs) = summary_items(summaries);
+    let (business, mut docs) = summary_items(summaries, kind == "baseline");
     let fallback = business.is_empty() && docs.is_empty();
     if fallback {
         docs = document_titles(changed_files);
     }
     let quality = quality_note(quality);
-    if business.is_empty() && docs.is_empty() {
-        if changed_files.is_empty() {
-            notice.push_str("\n\n本次没有文档变更。");
-        } else {
-            notice.push_str(&format!("\n\n本次更新了 {} 份文档。", changed_files.len()));
+    if !changed_files.is_empty() {
+        notice.push_str(&format!("\n\n本次更新 {} 份文档", changed_files.len()));
+        if business.is_empty() {
+            let status = if kind == "baseline" {
+                "，暂未提取到可确认的功能条目"
+            } else {
+                "，未识别到功能或规则变化"
+            };
+            notice.push_str(status);
         }
-    } else {
-        let business_max = MAX_ITEMS - docs.len().min(4);
-        let business_heading = match kind {
-            "baseline" => "功能与规则梳理",
-            "backfill" => "历史功能与规则变化",
-            _ => "本次功能与规则变化",
-        };
-        let business_count = append_section(
-            &mut notice,
-            business_heading,
-            &business,
-            business_max,
-            quality,
-        );
-        let docs_heading = if fallback {
-            "本次更新的文档"
-        } else {
-            "文档补充与维护说明"
-        };
-        append_section(
-            &mut notice,
-            docs_heading,
-            &docs,
-            MAX_ITEMS - business_count,
-            quality,
-        );
+        notice.push('。');
+    } else if business.is_empty() && docs.is_empty() {
+        notice.push_str("\n\n本次没有文档变更。");
     }
+
+    let business_heading = match kind {
+        "baseline" => "项目已有功能",
+        "backfill" => "历史功能与规则变化",
+        _ => "本次功能与规则变化",
+    };
+    let business_count =
+        append_section(&mut notice, business_heading, &business, MAX_ITEMS, quality);
+    let docs_heading = if fallback {
+        "本次更新的文档"
+    } else {
+        "文档补充与维护说明"
+    };
+    let docs_limit = if business_count == 0 {
+        MAX_ITEMS
+    } else {
+        (MAX_ITEMS - business_count).min(3)
+    };
+    append_section(&mut notice, docs_heading, &docs, docs_limit, quality);
     notice.push_str(quality);
     notice
+}
+
+fn business_feature(item: &str, baseline: bool) -> Option<String> {
+    let mut fields = item
+        .splitn(4, ['｜', '|'])
+        .map(|field| plain_text(field.trim()));
+    let (kind, name, change, impact) = (
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+    );
+    let allowed = if baseline {
+        kind == "已有"
+    } else {
+        matches!(
+            kind.as_str(),
+            "新增" | "优化" | "规则调整" | "修复" | "下线"
+        )
+    };
+    if !allowed || name.is_empty() || change.is_empty() || impact.is_empty() {
+        return None;
+    }
+    let pause = if change.ends_with(['。', '！', '？', '.', '!', '?']) {
+        ""
+    } else {
+        "。"
+    };
+    Some(format!("【{kind}】{name} · {change}{pause}{impact}"))
+}
+
+fn summary_heading(line: &str) -> &str {
+    line.strip_prefix("## ")
+        .map(|heading| heading.trim().trim_end_matches([':', '：']).trim())
+        .unwrap_or_default()
+}
+
+fn summary_items(summaries: &[String], baseline: bool) -> (Vec<String>, Vec<String>) {
+    let mut seen = HashSet::new();
+    let mut business = Vec::new();
+    let mut docs = Vec::new();
+    for summary in summaries {
+        let structured = summary
+            .lines()
+            .any(|line| summary_heading(line.trim()) == FEATURE_HEADING);
+        let mut section = "";
+        for line in summary.lines().map(str::trim) {
+            if line.starts_with('#') {
+                section = summary_heading(line);
+                continue;
+            }
+            let Some(item) = list_item(line) else {
+                continue;
+            };
+            if section == FEATURE_HEADING {
+                if let Some(feature) = business_feature(item, baseline) {
+                    if business.len() < MAX_ITEMS && seen.insert(dedupe_key(&feature)) {
+                        business.push(feature);
+                    }
+                }
+                continue;
+            }
+            let relevant = if structured {
+                section == "功能点"
+            } else {
+                matches!(section, "业务更新" | "功能点" | "业务摘要" | "功能清单")
+            };
+            if !relevant || process_line(item) {
+                continue;
+            }
+            let operation = leading_document_operation(item);
+            let cleaned = match operation {
+                Some((verb, rest)) => plain_text(&format!("{verb}文档{rest}")),
+                None => plain_text(item),
+            };
+            let is_business = !structured
+                && operation.is_none()
+                && !document_update(item, &cleaned)
+                && business_change(&cleaned);
+            let target = if is_business {
+                &mut business
+            } else {
+                &mut docs
+            };
+            if target.len() < MAX_ITEMS && !cleaned.is_empty() && seen.insert(dedupe_key(&cleaned))
+            {
+                target.push(cleaned);
+            }
+        }
+        if business.len() >= MAX_ITEMS && docs.len() >= MAX_ITEMS {
+            break;
+        }
+    }
+    (business, docs)
 }
 
 fn iso_date(value: &str) -> bool {
@@ -109,57 +204,6 @@ fn quality_note(quality: &str) -> &'static str {
     } else {
         "\n\n质量检查：未完成"
     }
-}
-
-fn summary_items(summaries: &[String]) -> (Vec<String>, Vec<String>) {
-    let mut seen = HashSet::new();
-    let mut business = Vec::new();
-    let mut docs = Vec::new();
-    for summary in summaries {
-        let mut in_business = false;
-        for line in summary.lines() {
-            let line = line.trim();
-            if line.starts_with('#') {
-                in_business = line.strip_prefix("## ").is_some_and(|heading| {
-                    matches!(
-                        heading.trim().trim_end_matches([':', '：']),
-                        "业务更新" | "功能点" | "业务摘要" | "功能清单"
-                    )
-                });
-                continue;
-            }
-            if !in_business {
-                continue;
-            }
-            let Some(item) = list_item(line) else {
-                continue;
-            };
-            if process_line(item) {
-                continue;
-            }
-            let operation = leading_document_operation(item);
-            let cleaned = match operation {
-                Some((verb, rest)) => plain_text(&format!("{verb}文档{rest}")),
-                None => plain_text(item),
-            };
-            let is_document = operation.is_some() || document_update(item, &cleaned);
-            let item = cleaned;
-            if item.is_empty() || !seen.insert(dedupe_key(&item)) {
-                continue;
-            }
-            if !is_document && business_change(&item) {
-                if business.len() < MAX_ITEMS {
-                    business.push(item);
-                }
-            } else if docs.len() < MAX_ITEMS {
-                docs.push(item);
-            }
-        }
-        if business.len() >= MAX_ITEMS && docs.len() >= MAX_ITEMS {
-            break;
-        }
-    }
-    (business, docs)
 }
 
 fn list_item(line: &str) -> Option<&str> {
@@ -510,6 +554,74 @@ fn markdown_link(value: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baseline_lists_existing_capabilities_before_document_titles() {
+        let summary = "## 功能点\n- 工程文档导航\n- 天玑与模型服务\n## 群通知功能清单\n- 已有｜任务恢复｜中断后可从最近的检查点继续任务｜适合分多步完成的长任务\n- 已有｜文档更新｜可从上次采集点更新受影响的文档｜维护者可以持续补齐文档\n- 新增｜消息导出｜导出群聊消息｜供运营复盘\n## 代码引用\n- src/internal.rs";
+        let notice = compose("工作台", "baseline", None, None, &[summary.into()], &[], "");
+        let (features, docs) = notice.split_once("**文档补充与维护说明**").unwrap();
+        assert!(features.contains("**项目已有功能**"), "{notice}");
+        assert!(
+            features.contains(
+                "【已有】任务恢复 · 中断后可从最近的检查点继续任务。适合分多步完成的长任务"
+            ),
+            "{notice}"
+        );
+        assert!(
+            features.contains(
+                "【已有】文档更新 · 可从上次采集点更新受影响的文档。维护者可以持续补齐文档"
+            ),
+            "{notice}"
+        );
+        assert!(
+            docs.contains("工程文档导航") && !notice.contains("消息导出"),
+            "{notice}"
+        );
+    }
+
+    #[test]
+    fn incremental_lists_actual_changes_and_reports_when_only_docs_changed() {
+        let summary = "## 群通知功能清单\n- 新增 | 发票导出 | 可按月份导出电子发票 | 财务月末对账\n- 优化｜商机去重｜关闭后保留已选的重复间隔。｜坐席再次开启时无需重复设置。\n- 新增｜模糊描述｜进行了优化｜\n- 已有｜账号登录｜已有登录入口｜员工登录\n## 功能点\n- 补充导出说明";
+        let notice = compose(
+            "业务",
+            "incremental",
+            None,
+            None,
+            &[summary.into()],
+            &[],
+            "",
+        );
+        assert!(notice.contains("**本次功能与规则变化**"), "{notice}");
+        assert!(
+            notice.contains("【新增】发票导出 · 可按月份导出电子发票。财务月末对账"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains(
+                "【优化】商机去重 · 关闭后保留已选的重复间隔。坐席再次开启时无需重复设置。"
+            ),
+            "{notice}"
+        );
+        assert!(
+            !notice.contains("账号登录") && !notice.contains("模糊描述"),
+            "{notice}"
+        );
+
+        let notice = compose(
+            "业务",
+            "incremental",
+            None,
+            None,
+            &["## 群通知功能清单\n无\n## 功能点\n- 新增业务文档导航".into()],
+            &["docs/README.md".into()],
+            "",
+        );
+        assert!(
+            notice.contains("本次更新 1 份文档，未识别到功能或规则变化。"),
+            "{notice}"
+        );
+        assert!(!notice.contains("**本次功能与规则变化**"), "{notice}");
+    }
 
     #[test]
     fn backfill_uses_verified_business_sections_and_redacts_technical_details() {
