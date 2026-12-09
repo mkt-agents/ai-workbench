@@ -21,6 +21,7 @@ import {
   Puzzle,
   Rocket,
   ListTodo,
+  Sparkles,
   Terminal,
 } from "lucide-react";
 
@@ -37,7 +38,7 @@ export type Tab =
   | "cloudflared"
   /** 智能互联 → IM 机器人（企业微信 / 后续微信等通道） */
   | "im-bots"
-  /** @deprecated 已并入模型广场「提示词」Tab；hash / navigate-tab 仍可认，App 会重定向。 */
+  /** AI 工作台 → 提示词库。沿用 snippets id 与本机提示词数据。 */
   | "snippets"
   | "drafts"
   | "devtools"
@@ -86,6 +87,7 @@ export const NAV_NODES: NavNode[] = [
       { id: "desktop-apps", labelKey: "desktopApps", icon: <AppWindow size={16} /> },
       { id: "drafts", labelKey: "drafts", icon: <ListTodo size={16} /> },
       { id: "ai-models", labelKey: "modelConfig", icon: <Cpu size={16} /> },
+      { id: "snippets", labelKey: "snippets", icon: <Sparkles size={16} /> },
     ],
   },
   {

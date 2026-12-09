@@ -110,7 +110,7 @@ ai-workbench/
 │   ├── components/               # UI 组件层（全部无类型拆分，单文件单组件）
 │   │   ├── AIAssistant.tsx       # 模型广场（CRUD + 连接测试 + 批量操作 + 分组；图标见 src/assets/ai-providers/）
 │   │   ├── DeepSeekHarness.tsx   # DSH iframe 托管 + 启动/停止/端口配置
-│   │   ├── SnippetsManager.tsx   # 代码片段 CRUD + JSON 导入导出 + 类型筛选
+│   │   ├── SnippetsManager.tsx   # AI 工作台 → 提示词库，独立 snippets 路由 + CRUD / 参数替换 / JSON 导入导出
 │   │   ├── AccountQuotaPanel.tsx # 账号额度看板（多服务商；样式见同名 .css）
 │   │   ├── AiHubApp.tsx       # 天玑主窗口（hash 路由 #/ai-hub）
 │   │   ├── AiHubBubble.tsx    # 天玑桌面悬浮气泡（#/ai-hub-bubble）
@@ -581,7 +581,7 @@ openGroups: Set<string>       // 分组展开状态
 |------|------|----------|
 | `DeepSeekHarness` | iframe 托管 DSH | 启动/停止/端口/认证补丁状态 |
 | `AIAssistant` | 模型广场 | CRUD + 连接测试 + 同步 DSH + 批量操作 + 分组；`--page-max-width` + 340 网格；品牌图 `src/assets/ai-providers/` + 最长输出自动预填 |
-| `SnippetsManager` | 提示词管理 | `{{param}}` 编辑 + JSON 导入导出 + 场景标签 + 卡片拖拽排序（「手动排序」，顺序存 localStorage `snippets-order`）；类型统一为 prompt |
+| `SnippetsManager` | 提示词库（AI 工作台独立页） | `#snippets` 直接打开，旧 `#ai-prompt` 同样兼容；`{{param}}` 编辑 + JSON 导入导出 + 场景标签 + 卡片拖拽排序（「手动排序」，顺序存 localStorage `snippets-order`）；类型统一为 prompt；模型广场只保留列表 / 对比 |
 | `AccountQuotaPanel` | 账号额度看板 | 多服务商授权额度；工具条固定、卡片区 `.aq-board` 独立滚动；品牌图 `providerLogos.ts`；网络失败文案走 `friendly_http_error` |
 | `QuotaProviderRail` | 额度页右侧栏 | 单一「服务商与账号」列表：服务商行（未安装 / 折叠时账号数胶囊、悬停换眼睛 / `+` 添加）下挂已连接账号，有账号的服务商点行可折叠（localStorage `aq-rail-folded`）；顺序 = `QUOTA_PROVIDERS` 数组序、有账号提前，收起态同序；安装检测 = 注册表显示名 + 商店包名（`scan_store_packages`） |
 | `AiHubApp` | 天玑主窗口（`#/ai-hub`） | 流式 + 多轮 + 上下文 chip + 片段选择器 + Profile；会话上限 `MAX_AI_HUB_SESSIONS = 50`（淘汰会提示丢了哪条）、拖拽附件、Esc 分层 |

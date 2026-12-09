@@ -210,7 +210,6 @@
     "viewTabs": "模型页视图",
     "viewList": "模型列表",
     "viewCompare": "模型对比",
-    "viewPrompts": "提示词",
     "sceneBindings": "场景绑定",
     "sceneBindingsHint": "为不同 AI 入口指定默认模型；未绑定则使用全局默认。各入口仍可临时切换。",
     "sceneUseDefault": "使用全局默认",

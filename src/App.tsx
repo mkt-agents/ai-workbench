@@ -19,7 +19,8 @@ import HostsManager from "./components/HostsManager";
 import AccountQuotaPanel from "./components/AccountQuotaPanel";
 import PluginBrowser from "./components/PluginBrowser";
 import CursorManager from "./components/CursorManager";
-import AIAssistant, { openModelsPromptsTab } from "./components/AIAssistant";
+import AIAssistant from "./components/AIAssistant";
+import SnippetsManager from "./components/SnippetsManager";
 import DeepSeekHarness from "./components/DeepSeekHarness";
 import VersionSwitcher from "./components/VersionSwitcher";
 import CloudflaredManager from "./components/CloudflaredManager";
@@ -87,10 +88,7 @@ const MAIN_ROUTES: readonly MainRoute[] = [
 
 function resolveMainRoute(target: string): MainRoute | undefined {
   if (target === "tianji-assistant") return TIANJI_SETTINGS_ROUTE;
-  if (target === "snippets" || target === "ai-prompt") {
-    openModelsPromptsTab();
-    return "ai-models";
-  }
+  if (target === "ai-prompt") return "snippets";
   return MAIN_ROUTES.find((route) => route === target);
 }
 
@@ -655,6 +653,7 @@ function App() {
               {activeTab === "cursor-accounts" && <CursorManager />}
               {activeTab === "account-quota" && <AccountQuotaPanel />}
               {activeTab === "ai-models" && <AIAssistant />}
+              {activeTab === "snippets" && <SnippetsManager />}
               {dshMounted && (
                 <div
                   className={activeTab === "ai-chat" ? "page-panel is-active" : "page-panel"}

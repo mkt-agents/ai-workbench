@@ -84,7 +84,7 @@ function sortSnippets(list: Snippet[], mode: SortMode, order: string[]): Snippet
   });
 }
 
-export default function SnippetsManager({ embedded = false }: { embedded?: boolean }) {
+export default function SnippetsManager() {
   const { t } = useTranslation("snippets");
   const { t: tc } = useTranslation("common");
   // Prompt scenario labels live in the ai namespace (prompts.scenarios.*)
@@ -441,7 +441,7 @@ export default function SnippetsManager({ embedded = false }: { embedded?: boole
   };
 
   return (
-    <div className={`snippets-page${embedded ? " is-embedded" : ""}`}>
+    <div className="snippets-page">
       <div className="snippets-toolbar">
         <div className="snippets-search">
           <Search size={13} className="snippets-search-icon" />
