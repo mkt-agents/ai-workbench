@@ -9,7 +9,7 @@ import type { DshModelCatalog, GitScannedRepo } from "../../core/types";
 import { useInvokeErrorTranslator } from "../../hooks/useInvokeError";
 import { resolveSceneModel } from "../../lib/aiSceneModels";
 import {
-  REVERSE_DOC_SCAN_DEPTH, reverseDoc, reverseDocPathKey, scanReverseDocParent, WEBHOOK_SERVICES,
+  REVERSE_DOC_SCAN_DEPTH, formatReverseDocDshModel, reverseDoc, reverseDocPathKey, scanReverseDocParent, WEBHOOK_SERVICES,
   type ReverseDocConfig, type ReverseDocProject, type ReverseDocPromptDefaults, type ReverseDocSource, type WebhookService,
 } from "../../lib/reverseDoc";
 import { DOCGEN_PROMPT_CHAR_CAP, normalizeDocgenPrompt, protectSecret } from "../../lib/wecomChannel";
@@ -25,6 +25,7 @@ const SECTIONS = [
   { id: "schedule", icon: Clock3 },
   { id: "delivery", icon: Bell },
 ] as const;
+export type ReverseDocSettingsSection = (typeof SECTIONS)[number]["id"];
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return <label className="rd-field"><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>;
@@ -76,8 +77,9 @@ function BranchField({ path, label, accessibleLabel, value, onChange, placeholde
   );
 }
 
-export default function ReverseDocSettings({ initial, busy, onClose, onSaving, onSaved }: {
+export default function ReverseDocSettings({ initial, initialSection, busy, onClose, onSaving, onSaved }: {
   initial: ReverseDocConfig;
+  initialSection: ReverseDocSettingsSection;
   busy: boolean;
   onClose: () => void;
   onSaving: (busy: boolean) => void;
@@ -88,7 +90,7 @@ export default function ReverseDocSettings({ initial, busy, onClose, onSaving, o
   const models = useGlobalStore((state) => state.aiModels);
   const bindings = useGlobalStore((state) => state.settings.aiSceneModels);
   const pickDirectory = useGlobalStore((state) => state.invokePickDirectory);
-  const [section, setSection] = useState<(typeof SECTIONS)[number]["id"]>("repositories");
+  const [section, setSection] = useState(initialSection);
   const [draft, setDraft] = useState(initial);
   const [webhookEdits, setWebhookEdits] = useState<WebhookEdits>({});
   const [picking, setPicking] = useState(false);
@@ -105,6 +107,7 @@ export default function ReverseDocSettings({ initial, busy, onClose, onSaving, o
   const [promptError, setPromptError] = useState("");
   const [promptAttempt, setPromptAttempt] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const activeTabRef = useRef<HTMLButtonElement>(null);
   const modelLabelId = useId();
   const promptId = useId();
   const notificationId = useId();
@@ -112,6 +115,11 @@ export default function ReverseDocSettings({ initial, busy, onClose, onSaving, o
   const close = () => { if (!busy && !picking) onClose(); };
   const dsh = draft.engine === "dsh";
   const reposSection = section === "repositories";
+
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    activeTabRef.current?.focus({ preventScroll: true });
+  }, []);
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
@@ -255,7 +263,7 @@ export default function ReverseDocSettings({ initial, busy, onClose, onSaving, o
         <div className="rd-settings-layout">
         <div className="rd-settings-nav" role="group" aria-label={t("settings.sections")}>
           {SECTIONS.map(({ id, icon: Icon }) => (
-            <button className="rd-settings-tab" key={id} type="button" aria-pressed={section === id} disabled={busy || picking} onClick={() => { setSection(id); setError(""); }}>
+            <button className="rd-settings-tab" key={id} ref={section === id ? activeTabRef : undefined} type="button" aria-pressed={section === id} disabled={busy || picking} onClick={() => { setSection(id); setError(""); }}>
               <Icon size={15} />{t(`settings.section.${id}`)}
             </button>
           ))}
@@ -340,7 +348,7 @@ export default function ReverseDocSettings({ initial, busy, onClose, onSaving, o
                       groups={dsh ? (dshCatalog?.groups ?? []).map((group) => ({ key: group.group, label: group.name,
                         options: group.options.map((option) => ({ value: option.value, label: option.name, hint: option.description })) })) : [...tianjiGroups.values()]}
                       fallbackLabel={!dsh && autoModel ? t("settings.autoModelNamed", { name: autoModel.name || autoModel.model }) : t("defaults.autoModel")}
-                      staleLabel={dsh ? draft.dshModel : t("settings.modelUnavailable", { id: draft.modelId })}
+                      staleLabel={dsh ? formatReverseDocDshModel(draft.dshModel) : t("settings.modelUnavailable", { id: draft.modelId })}
                       searchPlaceholder={t("settings.modelSearch")}
                       emptyLabel={dsh && dshLoading ? t("settings.dshCatalogLoading") : t("settings.noMatchingModels")}
                       disabled={busy || picking}

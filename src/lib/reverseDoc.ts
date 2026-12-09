@@ -139,6 +139,21 @@ export function reverseDocPathKey(path: string): string {
   return path.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
+export function formatReverseDocDshModel(value: string): string {
+  if (value.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (Array.isArray(parsed) && parsed.length === 2 && parsed.every((part) => typeof part === "string" && part.trim())) {
+        const [provider, model] = parsed;
+        return `${model} · ${provider}`;
+      }
+    } catch {
+      // Keep manual and legacy model identifiers readable as entered.
+    }
+  }
+  return value;
+}
+
 export function formatReverseDocDate(value: string, language: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime())

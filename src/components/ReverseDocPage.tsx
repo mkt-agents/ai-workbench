@@ -1,24 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
-  BookOpen, CalendarDays, Check, ChevronRight, Clock3, Cpu, FileText, GitBranch, History,
+  BookOpen, CalendarDays, Check, ChevronRight, Clock3, Cpu, FileText, History,
   FolderGit2, FolderOpen, Layers, Loader2, Play, Plus, RotateCcw, Settings2, Trash2, TriangleAlert,
 } from "lucide-react";
 import { useGlobalStore } from "../core/store";
 import { projectNameFromPath } from "../core/pathUtils";
 import type { GitScannedRepo } from "../core/types";
 import { useInvokeErrorTranslator } from "../hooks/useInvokeError";
+import { resolveSceneModel } from "../lib/aiSceneModels";
 import {
-  REVERSE_DOC_SCAN_DEPTH, REVERSE_DOC_UPDATED, formatReverseDocDate, formatReverseDocDuration, isUnfinishedRun,
+  REVERSE_DOC_SCAN_DEPTH, REVERSE_DOC_UPDATED, formatReverseDocDate, formatReverseDocDshModel, formatReverseDocDuration, isUnfinishedRun,
   reverseDoc, reverseDocPathKey, reverseDocRunDurationMs, reverseDocRunKindKey, scanReverseDocParent,
   type ReverseDocProject, type ReverseDocRun, type ReverseDocRunAction, type ReverseDocRunRequest,
 } from "../lib/reverseDoc";
 import { useConfirm } from "./ConfirmModal";
 import ModalTitleRow from "./ModalTitleRow";
 import ReverseDocRunReview from "./reverseDoc/ReverseDocRunReview";
-import ReverseDocSettings from "./reverseDoc/ReverseDocSettings";
+import ReverseDocSettings, { type ReverseDocSettingsSection } from "./reverseDoc/ReverseDocSettings";
 import ReverseDocRepoPicker from "./reverseDoc/ReverseDocRepoPicker";
 import { localDateKey, shiftDateKey } from "./workTodo/utils";
 
@@ -30,6 +31,27 @@ type HistoryFilter = (typeof HISTORY_FILTERS)[number];
 function RunStatus({ run }: { run: ReverseDocRun }) {
   const { t } = useTranslation("reverseDoc");
   return <span className="rd-status" data-status={run.status}>{t(`status.${run.status}`)}</span>;
+}
+
+function WorkspaceOverviewItem({ icon, label, value, detail, title, disabled, onOpen }: {
+  icon: ReactNode;
+  label: string;
+  value: ReactNode;
+  detail?: string;
+  title?: string;
+  disabled?: boolean;
+  onOpen?: MouseEventHandler<HTMLButtonElement>;
+}) {
+  const content = <>
+    <span className="rd-overview-label">{icon}{label}</span>
+    <span className="rd-overview-value">{value}</span>
+    {detail && <span className="rd-overview-detail">{detail}</span>}
+  </>;
+  return onOpen ? (
+    <button type="button" className="rd-overview-item" title={title} aria-haspopup="dialog" disabled={disabled} onClick={onOpen}>
+      {content}<ChevronRight size={14} className="rd-overview-chevron" aria-hidden="true" />
+    </button>
+  ) : <div className="rd-overview-item">{content}</div>;
 }
 
 function RunDetails({ run, projectId, busy, actionsBlocked, error, onClose, onAction }: {
@@ -148,8 +170,10 @@ export default function ReverseDocPage() {
   const setSettings = useGlobalStore((state) => state.setSettings);
   const pickDirectory = useGlobalStore((state) => state.invokePickDirectory);
   const aiModels = useGlobalStore((state) => state.aiModels);
+  const sceneBindings = useGlobalStore((state) => state.settings.aiSceneModels);
   const [projects, setProjects] = useState<ReverseDocProject[] | null>(null);
   const [view, setView] = useState<View>("workbench");
+  const [settingsSection, setSettingsSection] = useState<ReverseDocSettingsSection>("repositories");
   const [reviewId, setReviewId] = useState("");
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
   const [busy, setBusy] = useState(false);
@@ -162,7 +186,7 @@ export default function ReverseDocPage() {
   const mounted = useRef(false);
   const actionPending = useRef(false);
   const confirmPending = useRef(false);
-  const reviewTrigger = useRef<HTMLButtonElement | null>(null);
+  const panelTrigger = useRef<HTMLButtonElement | null>(null);
   const historyHeading = useRef<HTMLHeadingElement>(null);
 
   const refresh = useCallback(async () => {
@@ -361,20 +385,27 @@ export default function ReverseDocPage() {
   };
 
   const openRun = (run: ReverseDocRun, trigger: HTMLButtonElement) => {
-    reviewTrigger.current = trigger;
+    panelTrigger.current = trigger;
     setReviewId(run.id);
     setView("review");
     setActionError("");
     setNotice("");
   };
 
+  const openSettings = (section: ReverseDocSettingsSection, trigger: HTMLButtonElement) => {
+    panelTrigger.current = trigger;
+    setSettingsSection(section);
+    setActionError("");
+    setView("settings");
+  };
+
   const closePanel = () => {
     setView("workbench");
     setActionError("");
-    if (view === "review") {
-      setReviewId("");
-      const trigger = reviewTrigger.current;
-      reviewTrigger.current = null;
+    if (view === "review") setReviewId("");
+    if (view === "review" || view === "settings") {
+      const trigger = panelTrigger.current;
+      panelTrigger.current = null;
       requestAnimationFrame(() => (trigger?.isConnected ? trigger : historyHeading.current)?.focus({ preventScroll: true }));
     }
   };
@@ -382,10 +413,14 @@ export default function ReverseDocPage() {
   const shownError = actionError || loadError;
   const showErrorInDialog = (view === "backfill" || (view === "review" && reviewingRun)) && !!actionError && !loadError;
   const config = project?.config;
-  const resolvedModelId = config?.engine === "dsh" ? config.dshModel : config?.modelId;
-  const modelName = config?.engine === "tianji" && resolvedModelId
-    ? aiModels.find((model) => model.id === resolvedModelId)?.name || resolvedModelId
-    : resolvedModelId;
+  const cursorCount = Object.keys(project?.cursors ?? {}).length;
+  const tianjiModel = config?.modelId
+    ? aiModels.find((model) => model.id === config.modelId)
+    : resolveSceneModel("aiHub", aiModels, sceneBindings);
+  const modelName = config?.engine === "dsh"
+    ? formatReverseDocDshModel(config.dshModel) || t("settings.engineDefault")
+    : tianjiModel?.name || tianjiModel?.model || (config?.modelId
+      ? t("settings.modelUnavailable", { id: config.modelId }) : t("defaults.autoModel"));
 
   return (
     <div className="page-scrollable rd-page">
@@ -437,13 +472,16 @@ export default function ReverseDocPage() {
               <label className="rd-workspace-picker">
                 <span>{t("project.switch")}</span>
                 <select className="input-field rd-project-select" aria-label={t("project.switch")} value={config.id} disabled={workspaceBusy} onChange={(event) => selectWorkspace(event.target.value)}>
-                  {projects.map(({ config: item }) => <option key={item.id} value={item.id}>{item.name} · {item.workspacePath || item.repoPath}</option>)}
+                  {projects.map(({ config: item }) => <option key={item.id} value={item.id}>
+                    {projects.some(({ config: other }) => other.id !== item.id && other.name === item.name)
+                      ? `${item.name} · ${item.workspacePath || item.repoPath}` : item.name}
+                  </option>)}
                 </select>
                 <span className="rd-workspace-count">{t("project.workspaceCount", { count: projects.length })}</span>
               </label>
               <div className="rd-actions rd-project-controls">
                 <button type="button" className="btn btn-secondary btn-small" disabled={workspaceBusy} onClick={() => void chooseProject()}><Plus size={14} />{t("action.addWorkspace")}</button>
-                <button type="button" className="btn btn-secondary btn-small" disabled={workspaceBusy} onClick={() => { setActionError(""); setView("settings"); }}><Settings2 size={14} />{t("action.settings")}</button>
+                <button type="button" className="btn btn-secondary btn-small" aria-haspopup="dialog" disabled={workspaceBusy} onClick={(event) => openSettings("repositories", event.currentTarget)}><Settings2 size={14} />{t("action.settings")}</button>
                 <button type="button" className="btn btn-ghost btn-small rd-remove-workspace" aria-label={t("action.removeWorkspace")} disabled={cannotRemove} title={cannotRemove && !workspaceBusy ? t("project.removeBusy") : t("action.removeWorkspace")} onClick={() => void removeWorkspace()}><Trash2 size={14} /></button>
               </div>
             </div>
@@ -453,56 +491,40 @@ export default function ReverseDocPage() {
                 <h2>{config.name}</h2>
                 <code className="rd-path" title={config.workspacePath || config.repoPath}>{config.workspacePath || config.repoPath}</code>
               </div>
-              <span className="rd-project-meta">{t("project.repoCount", { count: config.sources.length })}</span>
-            </div>
-            <dl className="rd-context">
-              <div><dt><FolderGit2 size={13} />{t("field.targetRepo")}</dt><dd title={config.repoPath}>{projectNameFromPath(config.repoPath)}</dd></div>
-              <div><dt><FolderOpen size={13} />{t("field.docDir")}</dt><dd><code>{config.docDir.replace(/\/+$/, "")}/</code></dd></div>
-              <div><dt><Cpu size={13} />{t(`engine.${config.engine}`)}</dt><dd title={modelName || t("defaults.autoModel")}>{modelName || t("defaults.autoModel")}</dd></div>
-            </dl>
-          </section>
-
-          <div className="card rd-overview">
-            <section className="rd-metric" aria-label={t("metric.state")}>
-              <div className="rd-metric-label"><GitBranch size={15} />{t("metric.state")}</div>
-              <div className="rd-metric-value">{t(project.baselineReady ? "metric.baselineReady" : "status.uninitialized")}</div>
-              {!project.baselineReady && <p>{t("metric.baselineNeeded")}</p>}
-              {project.baselineReady && (
-                <>
-                  <p>{Object.keys(project.cursors).length
-                    ? t("metric.cursorCount", { count: Object.keys(project.cursors).length })
-                    : t("metric.cursorEmpty")}</p>
-                  {!!Object.keys(project.cursors).length && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-small rd-reset-cursors"
-                      disabled={blocked || !!activeRun}
-                      onClick={() => void resetCursors()}
-                    >
+              <div className="rd-baseline-summary">
+                <div className="rd-baseline-status">
+                  <span className="rd-status" data-status={project.baselineReady ? "ready" : "uninitialized"}>
+                    {t(project.baselineReady ? "metric.baselineReady" : "status.uninitialized")}
+                  </span>
+                  {project.baselineReady && cursorCount > 0 && (
+                    <button type="button" className="btn btn-ghost btn-small rd-reset-cursors" aria-haspopup="dialog" disabled={blocked || !!activeRun} onClick={() => void resetCursors()}>
                       <RotateCcw size={13} />{t("action.resetCursors")}
                     </button>
                   )}
-                </>
-              )}
-            </section>
-            <section className="rd-metric" aria-label={t(activeRun ? "metric.previous" : "metric.latest")}>
-              <div className="rd-metric-label"><FileText size={15} />{t(activeRun ? "metric.previous" : "metric.latest")}</div>
-              {lastRun ? (
-                <>
-                  <div className="rd-metric-value rd-result"><b>{t(reverseDocRunKindKey(lastRun))}</b><RunStatus run={lastRun} /></div>
-                  <p>{formatReverseDocDate(lastRun.finishedAt || lastRun.startedAt, language)}</p>
-                  <button type="button" className="btn btn-secondary btn-small rd-metric-action" aria-haspopup="dialog" onClick={(event) => openRun(lastRun, event.currentTarget)}>
-                    {t("action.details")}<ChevronRight size={13} />
-                  </button>
-                </>
-              ) : <div className="rd-metric-value">{t(activeRun ? "metric.noPreviousRuns" : "metric.noRuns")}</div>}
-            </section>
-            <section className="rd-metric" aria-label={t("metric.next")}>
-              <div className="rd-metric-label"><Clock3 size={15} />{t("metric.next")}</div>
-              <div className="rd-metric-value">{!config.scheduleEnabled ? t("metric.off") : project.nextRunAt ? formatReverseDocDate(project.nextRunAt, language) : t("metric.waiting")}</div>
-              {config.scheduleEnabled && <p>{t(project.baselineReady ? "metric.scheduledWrite" : "metric.scheduleNeedsBaseline")}</p>}
-            </section>
-          </div>
+                </div>
+                <p className="rd-baseline-detail">
+                  {t("project.repoCount", { count: config.sources.length })}
+                  {project.baselineReady && ` · ${cursorCount ? t("metric.cursorCount", { count: cursorCount }) : t("metric.noCheckpoints")}`}
+                </p>
+              </div>
+            </div>
+            <div className="rd-overview">
+              <WorkspaceOverviewItem icon={<FolderOpen size={14} />} label={t("field.targetRepo")}
+                value={<b>{projectNameFromPath(config.repoPath)}</b>} detail={`${config.docDir.replace(/\/+$/, "")}/`}
+                title={config.repoPath} disabled={workspaceBusy} onOpen={(event) => openSettings("repositories", event.currentTarget)} />
+              <WorkspaceOverviewItem icon={<Cpu size={14} />} label={t("field.model")} value={<b>{modelName}</b>}
+                detail={t(`engine.${config.engine}`)} title={modelName} disabled={workspaceBusy} onOpen={(event) => openSettings("engine", event.currentTarget)} />
+              <WorkspaceOverviewItem icon={<FileText size={14} />} label={t(activeRun ? "metric.previous" : "metric.latest")}
+                value={lastRun ? <><b>{t(reverseDocRunKindKey(lastRun))}</b><RunStatus run={lastRun} /></> : <b>{t(activeRun ? "metric.noPreviousRuns" : "metric.noRuns")}</b>}
+                detail={lastRun && formatReverseDocDate(lastRun.finishedAt || lastRun.startedAt, language)}
+                onOpen={lastRun && ((event) => openRun(lastRun, event.currentTarget))} />
+              <WorkspaceOverviewItem icon={<Clock3 size={14} />} label={t("metric.next")}
+                value={<b>{!config.scheduleEnabled ? t("metric.off") : project.nextRunAt ? formatReverseDocDate(project.nextRunAt, language) : t("metric.waiting")}</b>}
+                detail={!config.scheduleEnabled ? t("metric.configureSchedule")
+                  : project.baselineReady ? t("metric.scheduledWrite") : t("metric.scheduleNeedsBaseline")}
+                disabled={workspaceBusy} onOpen={(event) => openSettings("schedule", event.currentTarget)} />
+            </div>
+          </section>
 
           {activeRun && (
             <ReverseDocRunReview
@@ -602,6 +624,7 @@ export default function ReverseDocPage() {
             <ReverseDocSettings
               key={config.id}
               initial={config}
+              initialSection={settingsSection}
               busy={busy}
               onClose={closePanel}
               onSaving={setBusy}

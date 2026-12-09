@@ -27,9 +27,9 @@
   },
   "engine": { "tianji": "天玑", "dsh": "DeepSeek Harness" },
   "metric": {
-    "state": "项目状态", "latest": "最近运行", "previous": "上次运行", "noPreviousRuns": "暂无历史运行", "next": "下次定时运行", "baselineReady": "已建立全量基线", "baselineNeeded": "请先完成概览或完整基线，再做增量更新或按日期回填。",
-    "cursorCount_one": "{{count}} 个来源已有采集点", "cursorCount_other": "{{count}} 个来源已有采集点", "cursorEmpty": "尚无采集点（下次增量会重新收集）",
-    "noRuns": "尚未运行", "off": "未开启", "waiting": "等待安排", "scheduledWrite": "定时更新会直接写入文档目录。", "scheduleNeedsBaseline": "建立基线后开始定时增量更新。"
+    "latest": "最近运行", "previous": "上次运行", "noPreviousRuns": "暂无历史运行", "next": "下次定时运行", "baselineReady": "已建立基线", "baselineNeeded": "请先完成概览或完整基线，再做增量更新或按日期回填。",
+    "cursorCount_one": "{{count}} 个来源已有采集点", "cursorCount_other": "{{count}} 个来源已有采集点", "noCheckpoints": "尚无采集点",
+    "noRuns": "尚未运行", "off": "未开启", "waiting": "等待安排", "configureSchedule": "配置定时更新", "scheduledWrite": "直接写入文档目录", "scheduleNeedsBaseline": "建立基线后开始定时更新"
   },
   "status": {
     "ready": "就绪", "uninitialized": "待建基线", "running": "运行中", "draft": "旧草稿待处理", "completed": "已完成", "failed": "失败", "cancelled": "已取消", "discarded": "已结束"

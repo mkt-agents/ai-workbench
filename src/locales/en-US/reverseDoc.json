@@ -29,9 +29,9 @@
   },
   "engine": { "tianji": "AI Hub", "dsh": "DeepSeek Harness" },
   "metric": {
-    "state": "Project status", "latest": "Latest run", "previous": "Previous run", "noPreviousRuns": "No previous runs", "next": "Next scheduled run", "baselineReady": "Full baseline established", "baselineNeeded": "Finish an overview or exhaustive baseline before incremental updates or date-range backfill.",
-    "cursorCount_one": "{{count}} source has a checkpoint", "cursorCount_other": "{{count}} sources have checkpoints", "cursorEmpty": "No checkpoints (the next incremental run will recollect)",
-    "noRuns": "No runs yet", "off": "Off", "waiting": "Waiting", "scheduledWrite": "Scheduled updates write directly to your documentation folder.", "scheduleNeedsBaseline": "Incremental scheduling starts once a baseline is ready."
+    "latest": "Latest run", "previous": "Previous run", "noPreviousRuns": "No previous runs", "next": "Next scheduled run", "baselineReady": "Baseline established", "baselineNeeded": "Finish an overview or exhaustive baseline before incremental updates or date-range backfill.",
+    "cursorCount_one": "{{count}} source has a checkpoint", "cursorCount_other": "{{count}} sources have checkpoints", "noCheckpoints": "No checkpoints yet",
+    "noRuns": "No runs yet", "off": "Off", "waiting": "Waiting", "configureSchedule": "Configure scheduled updates", "scheduledWrite": "Writes to the docs folder", "scheduleNeedsBaseline": "Starts after baseline setup"
   },
   "status": {
     "ready": "Ready", "uninitialized": "Needs baseline", "running": "Running", "draft": "Legacy draft pending", "completed": "Completed", "failed": "Failed", "cancelled": "Cancelled", "discarded": "Closed"
