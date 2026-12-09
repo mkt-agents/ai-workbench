@@ -107,18 +107,14 @@
 }
 
 :is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
-  :is(.sidebar-nav-item, .settings-nav-item).active {
+  .settings-nav-item.active {
   background: var(--glass-control-sheen) color-mix(in srgb, var(--accent) 12%, var(--chrome-bg));
   border-radius: var(--radius-full);
   box-shadow: var(--glass-control-edge), var(--shadow-xs);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .sidebar-nav-item.active::before {
-  content: none;
-}
-
 :is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
-  :is(.sidebar-nav-item, .settings-nav-item, .btn-primary, .btn-secondary):active:not(:disabled) {
+  :is(.settings-nav-item, .btn-primary, .btn-secondary):active:not(:disabled) {
   box-shadow: var(--glass-control-edge), inset 0 0 0 1px var(--glass-rim-active);
 }
 
@@ -189,24 +185,6 @@
 [data-theme="dark"] select,
 .dark select {
   color-scheme: dark;
-}
-
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .sidebar-group-header {
-  color: var(--text-3);
-  opacity: 1;
-  font-size: 10.5px;
-  letter-spacing: 0.02em;
-  transition: color 0.12s ease;
-}
-
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .sidebar-group-header:hover {
-  color: var(--text-2);
-  opacity: 1;
-  background: transparent;
-}
-
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .sidebar-group-header.has-active {
-  color: var(--text-2);
 }
 
 :is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .account-item,

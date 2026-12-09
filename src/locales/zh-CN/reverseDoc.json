@@ -27,7 +27,7 @@
   },
   "engine": { "tianji": "天玑", "dsh": "DeepSeek Harness" },
   "metric": {
-    "state": "项目状态", "latest": "最近运行", "next": "下次定时运行", "baselineReady": "已建立全量基线", "baselineNeeded": "请先完成概览或完整基线，再做增量更新或按日期回填。",
+    "state": "项目状态", "latest": "最近运行", "previous": "上次运行", "noPreviousRuns": "暂无历史运行", "next": "下次定时运行", "baselineReady": "已建立全量基线", "baselineNeeded": "请先完成概览或完整基线，再做增量更新或按日期回填。",
     "cursorCount_one": "{{count}} 个来源已有采集点", "cursorCount_other": "{{count}} 个来源已有采集点", "cursorEmpty": "尚无采集点（下次增量会重新收集）",
     "noRuns": "尚未运行", "off": "未开启", "waiting": "等待安排", "scheduledWrite": "定时更新会直接写入文档目录。", "scheduleNeedsBaseline": "建立基线后开始定时增量更新。"
   },

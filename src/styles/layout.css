@@ -262,13 +262,14 @@
   flex: 1;
   padding: var(--space-2) 6px;
   overflow-y: auto;
+  overflow-x: hidden;
   min-height: 0;
 }
 
 .sidebar-nav-footer {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   flex-shrink: 0;
   padding: 6px;
   border-top: 1px solid var(--border-subtle);
@@ -319,7 +320,7 @@
 .sidebar-nav-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   width: 100%;
   padding: 0 9px;
   height: 30px;
@@ -342,6 +343,14 @@
   flex-shrink: 0;
   color: var(--text-2);
   transition: transform 0.26s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.15s ease;
+}
+
+.sidebar .nav-icon {
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  transition: var(--transition-colors-fast);
 }
 
 .nav-label {
@@ -399,9 +408,8 @@
   opacity: 1;
 }
 
-/* 导航自身有 6px 内边距，项再留 8px，图标在 44px 轨道里已经居中
-   （6 + 8 + 16 + 8 + 6 = 44）。不要在折叠时改 justify，否则图标会先跳到宽栏中央；
-   折叠态内边距再收 1px（9 → 8），跟随 --sidebar-w-collapsed。 */
+/* 44px 图标轨道：导航左右各 6px，按钮内各 8px，中间为 16px 图标。
+   不改 justify-content，避免侧栏宽度过渡时图标横向漂移。 */
 .sidebar.collapsed .nav-label {
   opacity: 0;
 }
@@ -410,9 +418,8 @@
   padding: 0 8px;
 }
 
-.sidebar.collapsed .sidebar-nav-item,
-.sidebar.collapsed .sidebar-group-item {
-  padding-left: 8px;
+.sidebar.collapsed .sidebar-nav-item {
+  padding-inline: var(--space-2);
 }
 
 /* Active nav item: left accent tick */
@@ -423,29 +430,34 @@
   top: 50%;
   transform: translateY(-50%) scaleY(0);
   width: 2px;
-  height: 12px;
+  height: var(--space-3);
   background: var(--accent);
   border-radius: 0 2px 2px 0;
   transition: transform var(--transition-fast);
 }
 
 .sidebar-nav-item:hover {
-  background: var(--bg-hover);
+  background: var(--overlay-1);
   color: var(--text-0);
 }
 
 .sidebar-nav-item.active {
-  background: var(--accent-dim);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--accent);
   font-weight: 600;
+}
+
+.sidebar-nav-item:focus-visible,
+.sidebar-group-header:focus-visible,
+.sidebar-collapse-btn:focus-visible {
+  outline-offset: -2px;
 }
 
 .sidebar-nav-item:is(:hover, .active) .nav-icon { color: inherit; }
 .sidebar-nav-item.active::before { transform: translateY(-50%) scaleY(1); }
 
 .sidebar-group {
-  margin-bottom: 10px;
-  transition: margin-bottom 0.26s cubic-bezier(0.4, 0, 0.2, 1);
+  margin-bottom: var(--space-2);
 }
 
 .sidebar.collapsed .sidebar-group {
@@ -453,7 +465,7 @@
 }
 
 .sidebar-group:last-child {
-  margin-bottom: 4px;
+  margin-bottom: 0;
 }
 
 .sidebar-group-collapsed {
@@ -466,21 +478,38 @@
 .sidebar-group-header {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   width: 100%;
   padding: 0 9px;
-  height: 22px;
+  height: 20px;
   background: none;
   border: none;
   border-radius: var(--radius-md);
-  color: var(--text-3);
+  color: var(--text-2);
   font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.02em;
   overflow: hidden;
-  transition: height 0.26s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.14s ease, color var(--transition-fast), background var(--transition-fast);
+  transition: var(--transition-colors-fast);
   text-align: left;
   white-space: nowrap;
+}
+
+.sidebar-group-header::after {
+  content: '';
+  flex-shrink: 0;
+  width: 5px;
+  height: 5px;
+  margin-right: 2px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  opacity: 0.6;
+  transform: rotate(-45deg);
+  transition: transform var(--transition-fast), opacity var(--transition-fast);
+}
+
+.sidebar-group-header[aria-expanded="true"]::after {
+  transform: translateY(-1px) rotate(45deg);
 }
 
 .sidebar.collapsed .sidebar-group-header {
@@ -491,26 +520,33 @@
 }
 
 .sidebar-group-header:hover {
-  background: transparent;
+  background: var(--overlay-1);
   color: var(--text-1);
 }
 
-.sidebar-group-header.has-active {
-  color: var(--text-2);
+.sidebar-group-header:hover::after,
+.sidebar-group-header:focus-visible::after {
+  opacity: 1;
 }
 
-.sidebar-group-item { padding-left: 12px; }
-.sidebar-group-item .nav-icon { opacity: 0.7; transform: scale(0.9); }
+.sidebar-group-header.has-active {
+  color: var(--text-1);
+}
+
 .sidebar-group-item { font-size: 12px; }
 
 .sidebar.collapsed .sidebar-group-item {
-  padding-left: 9px;
   font-size: 12.5px;
 }
 
-.sidebar.collapsed .sidebar-group-item .nav-icon {
-  opacity: 1;
-  transform: none;
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .sidebar-nav-item::before,
+  .sidebar-group-header::after,
+  .sidebar .nav-label,
+  .sidebar-logo-text {
+    transition: none;
+  }
 }
 
 .main-content {

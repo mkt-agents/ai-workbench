@@ -208,7 +208,8 @@ export default function ReverseDocPage() {
 
   const project = projects?.find(({ config }) => config.id === selectedId) ?? projects?.[0];
   const activeRun = project?.runs.find(isUnfinishedRun);
-  const lastRun = project?.runs[0];
+  // The active run has its own progress card; the overview shows a different run.
+  const lastRun = project?.runs.find((run) => run.id !== activeRun?.id);
   const latestCompleted = project?.runs.find((run) => run.status === "completed");
   const reviewingRun = project?.runs.find((run) => run.id === reviewId);
   const filteredRuns = (project?.runs ?? []).filter((run) => historyFilter === "all"
@@ -378,7 +379,6 @@ export default function ReverseDocPage() {
     }
   };
 
-  const currentState = activeRun?.status ?? (project?.baselineReady ? "ready" : "uninitialized");
   const shownError = actionError || loadError;
   const showErrorInDialog = (view === "backfill" || (view === "review" && reviewingRun)) && !!actionError && !loadError;
   const config = project?.config;
@@ -453,10 +453,7 @@ export default function ReverseDocPage() {
                 <h2>{config.name}</h2>
                 <code className="rd-path" title={config.workspacePath || config.repoPath}>{config.workspacePath || config.repoPath}</code>
               </div>
-              <div className="rd-project-state">
-                <span className="rd-status" data-status={currentState}>{t(`status.${currentState}`)}</span>
-                <span>{t("project.repoCount", { count: config.sources.length })}</span>
-              </div>
+              <span className="rd-project-meta">{t("project.repoCount", { count: config.sources.length })}</span>
             </div>
             <dl className="rd-context">
               <div><dt><FolderGit2 size={13} />{t("field.targetRepo")}</dt><dd title={config.repoPath}>{projectNameFromPath(config.repoPath)}</dd></div>
@@ -488,17 +485,17 @@ export default function ReverseDocPage() {
                 </>
               )}
             </section>
-            <section className="rd-metric" aria-label={t("metric.latest")}>
-              <div className="rd-metric-label"><FileText size={15} />{t("metric.latest")}</div>
+            <section className="rd-metric" aria-label={t(activeRun ? "metric.previous" : "metric.latest")}>
+              <div className="rd-metric-label"><FileText size={15} />{t(activeRun ? "metric.previous" : "metric.latest")}</div>
               {lastRun ? (
                 <>
                   <div className="rd-metric-value rd-result"><b>{t(reverseDocRunKindKey(lastRun))}</b><RunStatus run={lastRun} /></div>
                   <p>{formatReverseDocDate(lastRun.finishedAt || lastRun.startedAt, language)}</p>
-                  {lastRun !== activeRun && <button type="button" className="btn btn-secondary btn-small rd-metric-action" aria-haspopup="dialog" onClick={(event) => openRun(lastRun, event.currentTarget)}>
+                  <button type="button" className="btn btn-secondary btn-small rd-metric-action" aria-haspopup="dialog" onClick={(event) => openRun(lastRun, event.currentTarget)}>
                     {t("action.details")}<ChevronRight size={13} />
-                  </button>}
+                  </button>
                 </>
-              ) : <div className="rd-metric-value">{t("metric.noRuns")}</div>}
+              ) : <div className="rd-metric-value">{t(activeRun ? "metric.noPreviousRuns" : "metric.noRuns")}</div>}
             </section>
             <section className="rd-metric" aria-label={t("metric.next")}>
               <div className="rd-metric-label"><Clock3 size={15} />{t("metric.next")}</div>
@@ -534,7 +531,7 @@ export default function ReverseDocPage() {
           <section className="card rd-run-section" aria-labelledby="rd-run-title">
             <div className="rd-section-heading">
               <h3 id="rd-run-title">{t("run.title")}</h3>
-              {activeRun ? <p>{t(activeRun.status === "running" ? "run.running" : "run.blocked")}</p>
+              {activeRun ? (activeRun.status !== "running" && <p>{t("run.blocked")}</p>)
                 : deliveryPending ? <p>{t("run.delivering")}</p> : null}
             </div>
             <div className="rd-task-groups">
