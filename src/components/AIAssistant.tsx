@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -2029,10 +2030,10 @@ function AIAssistant() {
                           <span className="ai-action-label">{t("models.selectAll")}</span>
                         </label>
                       )}
-                      <select
+                      <Select
                         className="input-field models-pick"
                         value={statusFilter}
-                        onChange={(e) => setStatusFilter(e.target.value)}
+                        onValueChange={value => setStatusFilter(value)}
                         aria-label={t("models.filterByState")}
                         title={t("models.filterByState")}
                       >
@@ -2046,11 +2047,11 @@ function AIAssistant() {
                         <option value="passed">
                           {t("models.filterPassed", { count: testStateCounts.passed })}
                         </option>
-                      </select>
-                      <select
+                      </Select>
+                      <Select
                         className="input-field models-pick"
                         value={sortBy}
-                        onChange={(e) => setSortBy(e.target.value)}
+                        onValueChange={value => setSortBy(value)}
                         aria-label={t("models.sortBy")}
                         title={t("models.sortBy")}
                       >
@@ -2058,7 +2059,7 @@ function AIAssistant() {
                         <option value="name">{t("models.sortName")}</option>
                         <option value="provider">{t("models.sortProvider")}</option>
                         <option value="recentTest">{t("models.sortRecentTest")}</option>
-                      </select>
+                      </Select>
                       <button
                         type="button"
                         className={`btn btn-secondary btn-small btn-icon${groupByProvider ? " is-active" : ""}`}
@@ -2177,10 +2178,10 @@ function AIAssistant() {
                             {t(AI_SCENE_I18N_KEY[scene])}
                           </span>
                         </span>
-                        <select
+                        <Select
                           className="input-field models-scene-select"
                           value={aiSceneModels[scene] || ""}
-                          onChange={(e) => setSceneModel(scene, e.target.value)}
+                          onValueChange={value => setSceneModel(scene, value)}
                         >
                           <option value="">{t("models.sceneUseDefault")}</option>
                           {aiModels.map((m) => (
@@ -2189,7 +2190,7 @@ function AIAssistant() {
                               {m.isDefault ? ` (${t("models.default")})` : ""}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       </label>
                     );
                   })}
@@ -2329,10 +2330,10 @@ function AIAssistant() {
                       </div>
                       <div className="input-group">
                         <label className="input-label">{t("models.provider")}</label>
-                        <select
+                        <Select
                           className="input-field"
                           value={formData.provider}
-                          onChange={(e) => handleProviderChange(e.target.value)}
+                          onValueChange={value => handleProviderChange(value)}
                           disabled={modalBusy}
                         >
                           {AI_PROVIDERS.map((p) => (
@@ -2340,20 +2341,20 @@ function AIAssistant() {
                               {p.label}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
                       {isMimo && (
                         <div className="input-group ai-form-span">
                           <label className="input-label">{t("models.mimoAuth")}</label>
-                          <select
+                          <Select
                             className="input-field"
                             value={formData.authType}
-                            onChange={(e) => handleAuthTypeChange(e.target.value as AuthType)}
+                            onValueChange={value => handleAuthTypeChange(value as AuthType)}
                             disabled={modalBusy}
                           >
                             <option value="api">{t("models.mimoAuthApi")}</option>
                             <option value="token_plan">{t("models.mimoAuthTokenPlan")}</option>
-                          </select>
+                          </Select>
                         </div>
                       )}
                     </div>

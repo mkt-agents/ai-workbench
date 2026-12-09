@@ -1,3 +1,4 @@
+import Select from "../Select";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -319,16 +320,16 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
                 <div className="rd-engine-connection">
                   <div className="rd-engine-options">
                     <Field label={t("field.engine")}>
-                      <select className="input-field" aria-label={t("field.engine")} value={draft.engine} onChange={(event) => patch("engine", event.target.value === "dsh" ? "dsh" : "tianji")}>
+                      <Select className="input-field" aria-label={t("field.engine")} value={draft.engine} onValueChange={value => patch("engine", value === "dsh" ? "dsh" : "tianji")}>
                         <option value="tianji">{t("engine.tianji")}</option><option value="dsh">{t("engine.dsh")}</option>
-                      </select>
+                      </Select>
                     </Field>
                     {dsh && <Field label={t("field.effort")}>
-                      {dshCatalog?.effort?.options.length ? <select className="input-field" aria-label={t("field.effort")} value={draft.dshEffort} onChange={(event) => patch("dshEffort", event.target.value)}>
+                      {dshCatalog?.effort?.options.length ? <Select className="input-field" aria-label={t("field.effort")} value={draft.dshEffort} onValueChange={value => patch("dshEffort", value)}>
                         <option value="">{t("settings.engineDefault")}</option>
                         {draft.dshEffort && !dshCatalog.effort.options.some((option) => option.value === draft.dshEffort) && <option value={draft.dshEffort}>{draft.dshEffort}</option>}
                         {dshCatalog.effort.options.map((option) => <option key={option.value} value={option.value}>{option.name}</option>)}
-                      </select> : <input className="input-field rd-code" aria-label={t("field.effort")} title={t("settings.dshEffortHint")} value={draft.dshEffort} placeholder={t("settings.engineDefault")} onChange={(event) => patch("dshEffort", event.target.value)} />}
+                      </Select> : <input className="input-field rd-code" aria-label={t("field.effort")} title={t("settings.dshEffortHint")} value={draft.dshEffort} placeholder={t("settings.engineDefault")} onChange={(event) => patch("dshEffort", event.target.value)} />}
                     </Field>}
                   </div>
                   <div className="rd-engine-model">

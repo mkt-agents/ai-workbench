@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Download, ListChecks, Loader2, MoreHorizontal, Plus, Search, Sparkles, Star, Trash2, Upload, X } from "lucide-react";
@@ -62,7 +63,7 @@ export default function SnippetsManager() {
     const key = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229 || importing) return;
       const target = document.activeElement;
-      if (event.key === "/" && !editing && !target?.matches("input, textarea, select, [contenteditable=true]")) {
+      if (event.key === "/" && !editing && !target?.matches("input, textarea, select, .mp-trigger, .mp-menu, [contenteditable=true]")) {
         event.preventDefault(); search.current?.focus();
       }
     };
@@ -221,10 +222,10 @@ export default function SnippetsManager() {
     <div className="pl-filters"><div className="pl-view-switch" role="group" aria-label={t("library.scope")}>
       <button type="button" aria-pressed={view.scope === "all"} onClick={() => changeView({ scope: "all" })}>{t("library.all")}</button>
       <button type="button" aria-pressed={view.scope === "favorites"} onClick={() => changeView({ scope: "favorites" })}><Star size={12} />{t("library.favorites")}</button></div>
-      <select className="input-field" value={view.tag} aria-label={t("library.filterTags")} onChange={event => changeView({ tag: event.target.value })}><option value="">{t("library.allTags")}</option>{allTags.map(tag => <option key={tag}>{tag}</option>)}</select>
-      <select className="input-field" value={view.sort} aria-label={t("sortLabel")} onChange={event => {
-        const sort = event.target.value as PromptSort; changeView({ sort }); try { localStorage.setItem("snippets-sort", sort); } catch { /* Preferences are optional. */ }
-      }}><option value="useCount">{t("sortUseCount")}</option><option value="recent">{t("library.sortRecent")}</option><option value="updated">{t("library.sortModified")}</option><option value="manual">{t("sortManual")}</option></select>
+      <Select className="input-field" value={view.tag} aria-label={t("library.filterTags")} onValueChange={value => changeView({ tag: value })}><option value="">{t("library.allTags")}</option>{allTags.map(tag => <option key={tag}>{tag}</option>)}</Select>
+      <Select className="input-field" value={view.sort} aria-label={t("sortLabel")} onValueChange={value => {
+        const sort = value as PromptSort; changeView({ sort }); try { localStorage.setItem("snippets-sort", sort); } catch { /* Preferences are optional. */ }
+      }}><option value="useCount">{t("sortUseCount")}</option><option value="recent">{t("library.sortRecent")}</option><option value="updated">{t("library.sortModified")}</option><option value="manual">{t("sortManual")}</option></Select>
       {(view.query || view.tag || view.scope !== "all") && <button type="button" className="btn btn-ghost btn-small" onClick={clearFilters}>{t("clearSearch")}</button>}
       <span className="pl-filter-count">{t("countLabel", { shown: prompts.length, total: snippets.length })}</span>
     </div>

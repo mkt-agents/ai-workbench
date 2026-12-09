@@ -1,3 +1,4 @@
+import Select from "./Select";
 /**
  * Regression report panel — the right-hand detail of the "报告" sub-tab.
  * Two modes via a discriminated prop: a single repo, or a whole folder merged
@@ -10,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { listen } from "@tauri-apps/api/event"
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   ClipboardList,
@@ -51,7 +53,7 @@ type Props = { repoPath: string } | { folderName: string; repoPaths: string[] }
 
 type Mode = "uncommitted" | "base" | "commits" | "since"
 type GroupMode = "module" | "commit"
-type Tab = "overview" | "files" | "commits" | "api" | "ai"
+type Tab = "overview" | "files" | "ai"
 
 /** A merged single/folder view, so the render path is shared. */
 type View = {
@@ -67,7 +69,7 @@ type View = {
 
 /** The panel renders a bounded list; the full set still counts towards the totals. */
 const MAX_VISIBLE_FILES = 150
-const MODEL_KEY = "workbench-commit-model"
+const MODEL_KEY = "workbench-report-model"
 const SYSTEM_KEY = "workbench-report-ai-system"
 /** Pasted requirement/acceptance text — the only non-code input of the AI step. */
 const REQUIREMENT_KEY = "workbench-report-requirement"
@@ -200,13 +202,13 @@ export default function TestReportPanel(props: Props) {
 
   const [onlyUntested, setOnlyUntested] = useState(false)
   const [groupMode, setGroupMode] = useState<GroupMode>("module")
-  const [selectedModelId, setSelectedModelId] = useState<string>(() => readStoredString(MODEL_KEY))
+  const [selectedModelId, setSelectedModelId] = useState<string>(() => readStoredString(MODEL_KEY, readStoredString("workbench-commit-model")))
   const [activeTab, setActiveTab] = useState<Tab>("overview")
   const [fileFilter, setFileFilter] = useState<FileFilter>(EMPTY_FILTER)
   const [expandAll, setExpandAll] = useState(true)
   const [customSystem, setCustomSystem] = useState(() => readStoredString(SYSTEM_KEY))
   const [requirement, setRequirement] = useState(() => readStoredString(REQUIREMENT_KEY))
-  const [promptOpen, setPromptOpen] = useState(true)
+  const [promptOpen, setPromptOpen] = useState(false)
   const [requirementOpen, setRequirementOpen] = useState(() => readStoredString(REQUIREMENT_KEY).trim().length > 0)
 
   // Bumped whenever the panel target changes, so a slow collect/AI that lands
@@ -217,6 +219,7 @@ export default function TestReportPanel(props: Props) {
   const report = view?.report ?? null
   const viewingId = view?.reportId ?? ""
   const rows = view?.rows ?? null
+  const skippedRepoCount = rows?.filter((row) => !!row.error).length ?? 0
   const commitDetails = report?.commitDetails ?? []
   const displayName = isFolder ? folderName : projectNameFromPath(repoPath)
   const modeStorageKey = repoPath ? "workbench-report-mode:" + repoPath : ""
@@ -399,7 +402,7 @@ export default function TestReportPanel(props: Props) {
         void refreshRepos(repoPaths, { withStatus: true, force: true }).catch(() => {})
         setAi("")
         setAiWarnings([])
-        if (r.report.stats.files === 0) showMsg("success", t("testReport.empty"))
+        if (r.report.stats.files === 0 && !r.repos.some((row) => !!row.error)) showMsg("success", t("testReport.empty"))
       } else {
         const r = await collect(repoPath, baseArg, commitsArg, sinceArg, untilArg)
         if (genRef.current !== gen) return
@@ -655,9 +658,6 @@ export default function TestReportPanel(props: Props) {
     </div>
   )
 
-  const applyOnlyUntested = (files: FileChange[]) =>
-    files.filter((f) => !onlyUntested || f.risks.includes("untested")).slice(0, MAX_VISIBLE_FILES)
-
   const markdown = useMemo(() => {
     if (!report) return ""
     const lines: string[] = []
@@ -695,7 +695,7 @@ export default function TestReportPanel(props: Props) {
       lines.push("", `## ${group.name} (${group.files} ${t("testReport.files")}, +${group.adds} -${group.dels})`)
       if (group.risks.length)
         lines.push(`- ${t("testReport.risks")}: ${group.risks.map((r) => t(`testReport.risk.${r}`, { defaultValue: r })).join(" / ")}`)
-      for (const file of applyOnlyUntested(report.files.filter((f) => f.module === group.name))) {
+      for (const file of report.files.filter((f) => f.module === group.name)) {
         const flags = [
           file.layer && t(`testReport.layer.${file.layer}`, { defaultValue: file.layer }),
           ...file.risks.map((r) => t(`testReport.risk.${r}`, { defaultValue: r })),
@@ -722,7 +722,7 @@ export default function TestReportPanel(props: Props) {
       )
     if (ai) lines.push("", `## ${t("testReport.aiSection")}`, "", ai.trim())
     return lines.join("\n")
-  }, [report, view, rows, ai, requirement, onlyUntested, isFolder, t])
+  }, [report, view, rows, ai, requirement, isFolder, t])
 
   const copy = async () => {
     try {
@@ -747,6 +747,7 @@ export default function TestReportPanel(props: Props) {
   /** An interface change lives in a file; the useful next step is seeing that
    *  file in context, not reading its path off a list. */
   const jumpToFile = (path: string) => {
+    setOnlyUntested(false)
     setFileFilter({ ...EMPTY_FILTER, search: path })
     setExpandAll(true)
     setActiveTab("files")
@@ -839,7 +840,7 @@ export default function TestReportPanel(props: Props) {
   }
 
   return (
-    <section className="tr-panel">
+    <section className="tr-panel git-report-panel">
       {showProgress && (
         <div className="tr-progress" aria-hidden>
           <div
@@ -852,9 +853,10 @@ export default function TestReportPanel(props: Props) {
         <span className="tr-panel-head-icon" aria-hidden>
           <ClipboardList size={15} />
         </span>
-        <h3 className="tr-panel-title">
-          {isFolder ? `${t("testReport.folderTitle")} · ${displayName}` : `${t("testReport.title")} · ${displayName}`}
-        </h3>
+        <div className="tr-target-heading">
+          <h3 className="tr-panel-title" title={displayName}>{displayName}</h3>
+          <span className="tr-target-context">{t(isFolder ? "studio.workspaceAnalysis" : "studio.repoAnalysis")}{isFolder ? ` · ${t("browser.repoCount", { count: repoPaths.length })}` : view?.branch ? ` · ${view.branch}` : ""}</span>
+        </div>
         <span className="tr-actions-spacer" />
         <button type="button" className="btn btn-secondary btn-small" onClick={() => void copy()} disabled={!report}>
           <Copy size={13} /> {t("testReport.copy")}
@@ -865,15 +867,13 @@ export default function TestReportPanel(props: Props) {
       </header>
 
       <div className="tr-toolbar">
-        <select
+        <span className="tr-baseline-label">{t("testReport.mode")}</span>
+        <Select
           className="input-field tr-mode"
           value={mode}
-          onChange={(e) => {
-            setMode(e.target.value as Mode)
+          onValueChange={value => {
+            setMode(value as Mode)
             resetReport()
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void generate()
           }}
           disabled={busy || aiBusy}
           aria-label={t("testReport.mode")}
@@ -882,7 +882,7 @@ export default function TestReportPanel(props: Props) {
           <option value="base">{t("testReport.modeBase")}</option>
           <option value="commits">{t("testReport.modeCommits")}</option>
           <option value="since">{t("testReport.modeSince")}</option>
-        </select>
+        </Select>
         {mode === "base" && (
           <input
             className="input-field tr-base"
@@ -893,6 +893,7 @@ export default function TestReportPanel(props: Props) {
               resetReport()
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
               if (e.key === "Enter") void generate()
             }}
             disabled={busy || aiBusy}
@@ -910,6 +911,7 @@ export default function TestReportPanel(props: Props) {
               resetReport()
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
               if (e.key === "Enter") void generate()
             }}
             disabled={busy || aiBusy}
@@ -953,12 +955,6 @@ export default function TestReportPanel(props: Props) {
           {mode === "since" && !since && !until ? (
             <span className="tr-hint">{t("testReport.dateRequired")}</span>
           ) : null}
-          {report && (
-            <label className="tr-toggle">
-              <input type="checkbox" checked={onlyUntested} onChange={(e) => setOnlyUntested(e.target.checked)} />
-              {t("testReport.onlyUntested")}
-            </label>
-          )}
           <button
             type="button"
             className="btn btn-primary btn-small"
@@ -994,24 +990,6 @@ export default function TestReportPanel(props: Props) {
           <button
             type="button"
             role="tab"
-            className={`tr-tab${activeTab === "commits" ? " is-active" : ""}`}
-            aria-selected={activeTab === "commits"}
-            onClick={() => setActiveTab("commits")}
-          >
-            {t("testReport.tabs.commits", { defaultValue: "提交" })}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className={`tr-tab${activeTab === "api" ? " is-active" : ""}`}
-            aria-selected={activeTab === "api"}
-            onClick={() => setActiveTab("api")}
-          >
-            {t("testReport.tabs.api", { defaultValue: "API变更" })}
-          </button>
-          <button
-            type="button"
-            role="tab"
             className={`tr-tab${activeTab === "ai" ? " is-active" : ""}`}
             aria-selected={activeTab === "ai"}
             onClick={() => setActiveTab("ai")}
@@ -1021,7 +999,6 @@ export default function TestReportPanel(props: Props) {
         </div>
       )}
 
-      {isFolder && <p className="tr-hint tr-baseline-note">{t("testReport.baselineNote")}</p>}
       {error && <div className="repos-modal-error">{error}</div>}
       {toast && <div className={`toast toast-${toast.type}`}><span className="toast-text">{toast.text}</span></div>}
 
@@ -1041,38 +1018,7 @@ export default function TestReportPanel(props: Props) {
         <div className={`tr-body${busy ? " is-refreshing" : ""}`} key={viewingId}>
           {activeTab === "overview" && (
             <>
-              {rows && rows.length > 0 && (
-                <div className="tr-repos">
-                  <span className="tr-label">{t("testReport.repoSummary")}</span>
-                  <ul>
-                    {rows.map((row) => (
-                      <li key={row.name} className={`tr-repo${row.error ? " is-error" : ""}`}>
-                        <span className="tr-repo-name" title={row.name}>
-                          {row.name}
-                        </span>
-                        {row.error ? (
-                          <span className="tr-repo-error">{t("testReport.repoError", { error: row.error })}</span>
-                        ) : (
-                          <span className="tr-repo-stat">
-                            {row.files} {t("testReport.files")} · +{row.adds} -{row.dels}
-                            {row.untested > 0 && (
-                              <span className="tr-repo-warn">
-                                {" "}
-                                · {row.untested} {t("testReport.untested")}
-                              </span>
-                            )}
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              <div className="tr-risk-banner">
-                {riskSummary.length === 0 ? (
-                  <span className="tr-hint">{t("testReport.riskBanner.none", { defaultValue: "暂未识别高风险改动" })}</span>
-                ) : (
+              {riskSummary.length > 0 && <div className="tr-risk-banner">
                   <>
                     <span className="tr-label">{t("testReport.riskBanner.title", { defaultValue: "高风险改动" })}</span>
                     {riskSummary.map(({ type, count }) => (
@@ -1092,10 +1038,9 @@ export default function TestReportPanel(props: Props) {
                       </button>
                     ))}
                   </>
-                )}
-              </div>
+              </div>}
 
-              <div className="tr-section-card tr-stats">
+              {report.stats.files > 0 && <div className="tr-section-card tr-stats">
                 <span className="tr-stat">
                   <span className="tr-stat-value">{report.stats.files}</span> {t("testReport.files")}
                 </span>
@@ -1147,23 +1092,45 @@ export default function TestReportPanel(props: Props) {
                     {view.head ? ` @ ${view.head}` : ""}
                   </span>
                 )}
-              </div>
+              </div>}
 
               {/* Zero changes is usually a wrong-baseline symptom, not a result:
                   it reads as a state with a next step, not a stray grey line. */}
               {report.stats.files === 0 && (
-                <div className="tr-blank">
+                <div className={`tr-blank${skippedRepoCount > 0 ? " has-errors" : ""}`}>
                   <span className="tr-blank-icon" aria-hidden>
-                    <ClipboardList size={18} />
+                    {skippedRepoCount > 0 ? <ShieldAlert size={22} /> : <Check size={22} />}
                   </span>
-                  <span className="tr-blank-title">{t("testReport.empty")}</span>
+                  <span className="tr-blank-title">{t(skippedRepoCount > 0 ? "studio.analysisIncomplete" : "testReport.empty")}</span>
                   <span className="tr-hint">
-                    {t("testReport.emptyHint", { defaultValue: "换个改动基准，或确认改动是否已经提交。" })}
+                    {skippedRepoCount > 0 ? t("studio.analysisIncompleteHint", { count: skippedRepoCount }) : t("testReport.emptyHint")}
                   </span>
                 </div>
               )}
 
-              {report.scope.length > 0 && (
+              {rows && rows.length > 0 && (
+                <details className="tr-repos tr-repo-audit" open={report.stats.files > 0 || rows.some((row) => !!row.error)}>
+                  <summary>
+                    <ChevronRight size={13} className="tr-audit-caret" aria-hidden />
+                    <strong>{t("testReport.repoSummary")}</strong>
+                    <span>{t("browser.repoCount", { count: rows.length })}</span>
+                    {rows.some((row) => !!row.error) && <span className="tr-audit-warning">{t("studio.skippedRepos", { count: rows.filter((row) => !!row.error).length })}</span>}
+                  </summary>
+                  <p className="tr-hint tr-baseline-note">{t("testReport.baselineNote")}</p>
+                  <ul>
+                    {rows.map((row) => (
+                      <li key={row.name} className={`tr-repo${row.error ? " is-error" : ""}`}>
+                        <span className="tr-repo-name" title={row.name}>{row.name}</span>
+                        {row.error ? <span className="tr-repo-error">{t("testReport.repoError", { error: row.error })}</span>
+                          : row.files === 0 ? <span className="tr-repo-stat">{t("studio.noChanges")}</span>
+                          : <span className="tr-repo-stat">{row.files} {t("testReport.files")} · <span className="tr-repo-add">+{row.adds}</span> <span className="tr-repo-del">−{row.dels}</span>{row.untested > 0 && <span className="tr-repo-warn"> · {row.untested} {t("testReport.untested")}</span>}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+
+              {report.stats.files > 0 && report.scope.length > 0 && (
                 <div className="tr-section-card tr-scope">
                   <span className="tr-label">
                     {t("testReport.scopeTitle")}
@@ -1179,40 +1146,15 @@ export default function TestReportPanel(props: Props) {
 
               {report.truncated && <p className="tr-hint">{t("testReport.truncated")}</p>}
 
-              {report.apiChanges.length > 0 && (
-                <div className="tr-section-card tr-api">
-                  <span className="tr-label">{t("testReport.apiChanges")}</span>
-                  <ul>
-                    {report.apiChanges.slice(0, 3).map((c) => (
-                      <li key={`ov-${c.kind}-${c.name}-${c.path}`}>
-                        <button
-                          type="button"
-                          className="tr-api-row"
-                          onClick={() => jumpToFile(c.path)}
-                          title={t("testReport.apiJump", { defaultValue: "在改动文件中查看该文件" })}
-                        >
-                          <span className={`tr-api-kind tr-api-${c.kind}`}>
-                            {t(`testReport.api.${c.kind}`, { defaultValue: c.kind })}
-                          </span>
-                          <code>{c.name}</code>
-                          <span className="tr-api-path">{c.path}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                  {report.apiChanges.length > 0 && (
-                    <button type="button" className="tr-view-all" onClick={() => setActiveTab("api")}>
-                      {t("testReport.overview.viewAll", { defaultValue: "查看全部 →" })}
-                    </button>
-                  )}
-                </div>
-              )}
+              {report.apiChanges.length > 0 && <details className="tr-section-card tr-api tr-inline-details"><summary>{t("testReport.apiChanges")}<span className="tr-count-badge">{report.apiChanges.length}</span></summary><ul>{report.apiChanges.slice(0, 40).map((c) => <li key={`${c.kind}-${c.name}-${c.path}`}><button type="button" className="tr-api-row" onClick={() => jumpToFile(c.path)}><span className={`tr-api-kind tr-api-${c.kind}`}>{t(`testReport.api.${c.kind}`, { defaultValue: c.kind })}</span><code>{c.name}</code><span className="tr-api-path">{c.path}</span></button></li>)}</ul></details>}
             </>
           )}
 
           {activeTab === "files" && (
             <>
+              {(commitDetails.length > 0 || report.commits.length > 0) && <details className="tr-section-card tr-commits tr-inline-details"><summary>{t("testReport.commits")}<span className="tr-count-badge">{commitDetails.length || report.commits.length}</span></summary><ul>{commitDetails.length ? commitDetails.slice(0, 20).map((c) => <li key={c.sha} className="tr-commit-line"><code className="tr-file-sha">{c.shortSha}</code><span title={c.body}>{c.subject}</span><span className="tr-commit-meta">{c.author} · {c.date.slice(0, 10)}</span></li>) : report.commits.slice(0, 20).map((c, i) => <li key={i}>{c}</li>)}</ul></details>}
               <div className="tr-subtoolbar">
+                <label className="tr-toggle"><input type="checkbox" checked={onlyUntested} onChange={(e) => setOnlyUntested(e.target.checked)} />{t("testReport.onlyUntested")}</label>
                 <span className="tr-subtoolbar-field">
                   <Search size={13} aria-hidden />
                   <input
@@ -1304,55 +1246,6 @@ export default function TestReportPanel(props: Props) {
             </>
           )}
 
-          {activeTab === "commits" && (
-            <div className="tr-section-card tr-commits">
-              <span className="tr-label">
-                {t("testReport.commits")}
-                <span className="tr-count-badge">{commitDetails.length || report.commits.length}</span>
-              </span>
-              <ul>
-                {commitDetails.length > 0
-                  ? commitDetails.slice(0, 20).map((c) => (
-                      <li key={c.sha} className="tr-commit-line">
-                        <code className="tr-file-sha">{c.shortSha}</code>
-                        <span title={c.body.trim() || undefined}>{c.subject}</span>
-                        <span className="tr-commit-meta">
-                          {c.author} · {c.date.slice(0, 10)}
-                        </span>
-                      </li>
-                    ))
-                  : report.commits.slice(0, 20).map((c, index) => <li key={`${c}-${index}`}>{c}</li>)}
-              </ul>
-            </div>
-          )}
-
-          {activeTab === "api" && (
-            <div className="tr-section-card tr-api">
-              <span className="tr-label">
-                {t("testReport.apiChanges")}
-                <span className="tr-count-badge">{report.apiChanges.length}</span>
-              </span>
-              <ul>
-                {report.apiChanges.slice(0, 40).map((c) => (
-                  <li key={`${c.kind}-${c.name}-${c.path}`}>
-                    <button
-                      type="button"
-                      className="tr-api-row"
-                      onClick={() => jumpToFile(c.path)}
-                      title={t("testReport.apiJump", { defaultValue: "在改动文件中查看该文件" })}
-                    >
-                      <span className={`tr-api-kind tr-api-${c.kind}`}>
-                        {t(`testReport.api.${c.kind}`, { defaultValue: c.kind })}
-                      </span>
-                      <code>{c.name}</code>
-                      <span className="tr-api-path">{c.path}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
           {activeTab === "ai" && (
             <>
               {/* The only non-code input: with it the model answers "was the ask
@@ -1416,10 +1309,10 @@ export default function TestReportPanel(props: Props) {
                     <Sparkles size={12} />
                     {t("testReport.aiSection")}
                   </span>
-                  <select
+                  <Select
                     className="input-field tr-model"
                     value={selectedModel?.id ?? ""}
-                    onChange={(e) => setSelectedModelId(e.target.value)}
+                    onValueChange={value => setSelectedModelId(value)}
                     disabled={aiBusy}
                     aria-label={t("testReport.aiModel")}
                   >
@@ -1429,7 +1322,7 @@ export default function TestReportPanel(props: Props) {
                         {m.name}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                   {aiBusy && (aiProgress?.total ?? 1) > 1 && (
                     <span className="tr-ai-progress">
                       {t("testReport.aiProgress", { done: aiProgress?.done ?? 0, total: aiProgress?.total ?? 1 })}

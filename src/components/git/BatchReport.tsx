@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Ban, Check, Slash, X, XCircle } from "lucide-react";
+import { Ban, Check, ChevronDown, Slash, X, XCircle } from "lucide-react";
 
 export type BatchRowStatus = "ok" | "fail" | "skip" | "cancel";
 
@@ -32,6 +33,7 @@ export default function BatchReport({
   onRetry: (paths: string[]) => void;
 }) {
   const { t } = useTranslation("git");
+  const [expanded, setExpanded] = useState(false);
   const failed = rows.filter((r) => r.status === "fail");
   const cancelled = rows.filter((r) => r.status === "cancel");
   const skipped = rows.filter((r) => r.status === "skip");
@@ -58,6 +60,10 @@ export default function BatchReport({
             <span className="repos-report-sum is-fail">{t("batch.report.fail", { count: failed.length })}</span>
           )}
         </span>
+        <button type="button" className="repo-text-button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {t(expanded ? "browser.hideResults" : "browser.showResults")}
+          <ChevronDown size={12} className={expanded ? "repo-chevron-up" : ""} />
+        </button>
         {unfinished.length > 0 && (
           <button
             type="button"
@@ -81,7 +87,7 @@ export default function BatchReport({
           <X size={14} />
         </button>
       </div>
-      <ul className="repos-report-list">
+      {expanded && <ul className="repos-report-list">
         {rows.map((row) => {
           const Icon = ICON[row.status];
           return (
@@ -101,7 +107,7 @@ export default function BatchReport({
             </li>
           );
         })}
-      </ul>
+      </ul>}
     </div>
   );
 }

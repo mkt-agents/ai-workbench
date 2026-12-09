@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, Check, GitBranch, Loader2, User, XCircle } from "lucide-react";
+import { AlertTriangle, Check, Loader2, XCircle } from "lucide-react";
 import { useGlobalStore } from "../core/store";
 import { pathKey, projectNameFromPath } from "../core/pathUtils";
 import { readStoredString, writeStoredString } from "../core/localState";
@@ -8,12 +8,13 @@ import { getRepoSnapshot, invalidateRepos, refreshRepos, subscribeRepos } from "
 import { resolveRepoAccount } from "../core/gitIdentity";
 import { resolveSceneModel } from "../lib/aiSceneModels";
 import { useConfirm } from "./ConfirmModal";
-import AccountManagerModal from "./AccountManagerModal";
+import CommitIdentityPicker from "./git/CommitIdentityPicker";
 import CommitChangelist from "./CommitChangelist";
 
 type Props = {
   active?: boolean;
   onOpenRepos?: () => void;
+  focusRequest?: { path: string; id: number };
 };
 
 const CL_MODEL_KEY = "workbench-commit-model";
@@ -45,7 +46,7 @@ function formatInvokeError(e: unknown): string {
   return String(e);
 }
 
-function GitCommitPanel({ active = true, onOpenRepos }: Props) {
+function GitCommitPanel({ active = true, onOpenRepos, focusRequest }: Props) {
   const { t } = useTranslation("git");
   const confirm = useConfirm();
   const repoPath = useGlobalStore((s) => s.settings.currentGitRepo);
@@ -69,16 +70,10 @@ function GitCommitPanel({ active = true, onOpenRepos }: Props) {
   const [switching, setSwitching] = useState(false);
   const [undoing, setUndoing] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
-  const [showAccountsModal, setShowAccountsModal] = useState(false);
   const [toast, setToast] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [selectedModelId, setSelectedModelId] = useState<string>(() =>
     readStoredString(CL_MODEL_KEY)
   );
-  const [scopeLabel, setScopeLabel] = useState<string | null>(null);
-  const onScopeLabel = useCallback((label: string | null) => {
-    setScopeLabel(label);
-  }, []);
-
   const selectedModelProp = useMemo(
     () => resolveSceneModel("commit", aiModels, aiSceneModels, selectedModelId),
     [selectedModelId, aiModels, aiSceneModels]
@@ -150,12 +145,6 @@ function GitCommitPanel({ active = true, onOpenRepos }: Props) {
         attemptedHostApply.current.delete(key);
       });
   }, [active, repoPath, summary, invokeSetRepoGitConfig, showMsg, t]);
-
-  const currentRepoName = useMemo(() => {
-    if (!repoPath) return null;
-    const p = recentProjects.find((r) => r.path === repoPath);
-    return p?.name || projectNameFromPath(repoPath);
-  }, [recentProjects, repoPath]);
 
   const currentPreset = useMemo(
     () => (repoPath ? repoConfigs.find((c) => pathKey(c.path) === pathKey(repoPath)) : undefined),
@@ -232,7 +221,7 @@ function GitCommitPanel({ active = true, onOpenRepos }: Props) {
     }
     const ok = await confirm({
       title: undoIsRevert ? t("commit.undoLastRevertTitle") : t("commit.undoLastTitle"),
-      message: undoIsRevert ? t("commit.undoLastRevertConfirm") : t("commit.undoLastConfirm"),
+      message: `${repoPath}\n\n${undoIsRevert ? t("commit.undoLastRevertConfirm") : t("commit.undoLastConfirm")}`,
       warning: undoIsRevert ? t("commit.undoLastRevertWarn") : t("commit.undoLastWarn"),
       confirmText: t("commit.undoLast"),
       icon: "warning",
@@ -268,87 +257,6 @@ function GitCommitPanel({ active = true, onOpenRepos }: Props) {
 
   return (
     <div className="page-scrollable git-commit-page">
-      <div className="commit-toolbar commit-toolbar-compact">
-        <div className="commit-meta-row">
-          <div
-            className="commit-scope"
-            title={
-              scopeLabel && repoPath
-                ? `${scopeLabel} · ${repoPath}`
-                : repoPath || undefined
-            }
-          >
-            {scopeLabel || currentRepoName ? (
-              <>
-                <span className="commit-scope-mark">{t("workbench.current")}</span>
-                <span className="commit-scope-name">{scopeLabel || currentRepoName}</span>
-                {scopeLabel && currentRepoName && scopeLabel !== currentRepoName && (
-                  <>
-                    <span className="commit-scope-dot" aria-hidden />
-                    <span className="commit-scope-repo">{currentRepoName}</span>
-                  </>
-                )}
-                {summary?.branch && (
-                  <>
-                    <span className="commit-scope-dot" aria-hidden />
-                    {/* 只展示当前分支；切分支去「仓库」页，这里故意不给切换入口。 */}
-                    <span className="commit-branch-badge" title={summary.branch}>
-                      <GitBranch size={11} aria-hidden />
-                      <span className="commit-branch-badge-text">{summary.branch}</span>
-                    </span>
-                  </>
-                )}
-              </>
-            ) : (
-              <span className="runtime-muted">{t("commit.changelistPickRepo")}</span>
-            )}
-          </div>
-          <div className="commit-meta-identity" title={`${author.name} <${author.email}>`}>
-            <User size={13} />
-            <span className="commit-identity-name">{author.name || "—"}</span>
-            {author.email && <span className="commit-identity-mail">{author.email}</span>}
-          </div>
-          {accounts.length > 0 && (
-            <div className="commit-identity-quick">
-              {accounts.map((a) => {
-                const isActive =
-                  author.name.trim().toLowerCase() === a.name.trim().toLowerCase() &&
-                  author.email.trim().toLowerCase() === a.email.trim().toLowerCase();
-                return (
-                  <button
-                    key={a.id}
-                    type="button"
-                    className={`commit-identity-chip ${isActive ? "is-active" : ""}`}
-                    disabled={switching || !repoPath}
-                    onClick={() => handleSwitchAccount(a)}
-                    title={
-                      !repoPath
-                        ? t("commit.changelistPickRepo")
-                        : isActive
-                          ? t("commit.identityInUse")
-                          : `${a.name} <${a.email}>`
-                    }
-                  >
-                    <span className="commit-identity-avatar" style={{ background: a.color }}>
-                      {a.name.charAt(0).toUpperCase()}
-                    </span>
-                    <span>{a.name}</span>
-                    {isActive && <Check size={11} />}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          <button
-            type="button"
-            className="btn commit-icon-btn"
-            onClick={() => setShowAccountsModal(true)}
-            title={t("commit.manageAccounts")}
-          >
-            <User size={14} />
-            <span>{t("commit.manageAccounts")}</span>
-          </button>
-        </div>
         {identityMismatch && currentPreset && (
           <div className="repos-mismatch">
             <AlertTriangle size={13} />
@@ -367,7 +275,6 @@ function GitCommitPanel({ active = true, onOpenRepos }: Props) {
             </button>
           </div>
         )}
-      </div>
 
       {toast && (
         <div className={`toast toast-${toast.type}`} role="status">
@@ -380,6 +287,9 @@ function GitCommitPanel({ active = true, onOpenRepos }: Props) {
 
       <CommitChangelist
         active={active}
+        toolbarContext={<CommitIdentityPicker name={author.name} email={author.email} branch={summary?.branch} repoPath={repoPath} repoName={repoPath ? projectNameFromPath(repoPath) : undefined}
+          accounts={accounts} disabled={!repoPath} busy={switching} onSelect={(account) => void handleSwitchAccount(account)} />}
+        focusRequest={focusRequest}
         onToast={showMsg}
         refreshNonce={refreshNonce}
         onUndoLastCommit={repoPath ? () => void handleUndoLastCommit() : undefined}
@@ -389,17 +299,8 @@ function GitCommitPanel({ active = true, onOpenRepos }: Props) {
         selectedModel={selectedModelProp}
         selectedModelId={selectedModelId}
         onModelChange={setSelectedModelId}
-        onScopeLabel={onScopeLabel}
       />
 
-      {showAccountsModal && (
-        <AccountManagerModal
-          onClose={() => {
-            setShowAccountsModal(false);
-            void loadAccounts().catch(() => {});
-          }}
-        />
-      )}
     </div>
   );
 }

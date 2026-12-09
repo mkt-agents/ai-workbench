@@ -1,3 +1,4 @@
+import Select from "../Select";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp, Loader2, Undo2 } from "lucide-react";
@@ -118,7 +119,7 @@ export default function DiffModal({ files, startIndex, busy, onApply, onBlock, u
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
-      if ((e.target as HTMLElement | null)?.closest("input, textarea, select")) return;
+      if ((e.target as HTMLElement | null)?.closest("input, textarea, select, .mp-trigger, .mp-menu")) return;
       e.preventDefault();
       go(e.key === "ArrowLeft" ? -1 : 1);
     };
@@ -189,24 +190,24 @@ export default function DiffModal({ files, startIndex, busy, onApply, onBlock, u
             <ArrowRight size={15} />
           </button>
           <span className="dm-sep" />
-          <select
+          <Select
             className="input-field dm-select"
             value={mode}
-            onChange={(e) => setMode(e.target.value === "unified" ? "unified" : "split")}
+            onValueChange={value => setMode(value === "unified" ? "unified" : "split")}
             aria-label={t("commit.diffModal.viewer")}
           >
             <option value="split">{t("commit.diffModal.viewerSplit")}</option>
             <option value="unified">{t("commit.diffModal.viewerUnified")}</option>
-          </select>
-          <select
+          </Select>
+          <Select
             className="input-field dm-select"
             value={ignoreWs ? "ws" : "none"}
-            onChange={(e) => setIgnoreWs(e.target.value === "ws")}
+            onValueChange={value => setIgnoreWs(value === "ws")}
             aria-label={t("commit.diffWhitespace")}
           >
             <option value="none">{t("commit.diffModal.wsNone")}</option>
             <option value="ws">{t("commit.diffModal.wsIgnore")}</option>
-          </select>
+          </Select>
           <button
             type="button"
             className={`dm-toggle${words ? " is-on" : ""}`}

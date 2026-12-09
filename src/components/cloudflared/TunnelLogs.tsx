@@ -1,3 +1,4 @@
+import Select from "../Select";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Copy, Download, Search, Terminal, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -50,11 +51,11 @@ export default function TunnelLogs(props: Props) {
       {props.open && (
         <div id="cf-log-content" className="cf-log-content">
           <div className="cf-log-tools">
-            <select
+            <Select
               className="input-field cf-log-source"
               aria-label={t("logSource")}
               value={props.filterId}
-              onChange={(event) => props.onFilter(event.target.value)}
+              onValueChange={value => props.onFilter(value)}
             >
               <option value="all">{t("allTunnels")}</option>
               {props.sources.map((source) => (
@@ -62,7 +63,7 @@ export default function TunnelLogs(props: Props) {
                   {source.label}
                 </option>
               ))}
-            </select>
+            </Select>
             <div className="cf-search">
               <Search size={13} />
               <input

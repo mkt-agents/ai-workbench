@@ -47,7 +47,7 @@
     "chooseFolder": "Choose workspace folder", "useCurrentRepo": "Use current Git repository", "addWorkspace": "Add workspace", "removeWorkspace": "Remove workspace", "settings": "Project settings",
     "baseline": "Generate overview baseline", "baselineExhaustive": "Generate exhaustive baseline", "incremental": "Update now", "backfill": "Backfill by date", "startBackfill": "Start backfill",
     "cancel": "Cancel run", "retry": "Retry run", "discard": "Close run", "finish": "Write legacy draft", "review": "View legacy draft", "details": "View details", "back": "Back to workbench",
-    "resetCursors": "Reset checkpoints",
+    "resetCursors": "Reset checkpoints", "workspaceActions": "More workspace actions",
     "refresh": "Refresh", "close": "Close", "save": "Save settings", "addSource": "Add repository", "removeSource": "Remove {{path}}", "clearWebhook": "Remove URL", "keepWebhook": "Keep URL"
   },
   "backfill": { "hint": "Include source commits from the start date through the end date. Backfill updates local documents and keeps the incremental checkpoint.", "start": "Start date", "end": "End date", "invalid": "Choose an end date on or after the start date.", "quickDates": "Quick date ranges", "recent": "Last", "days_one": "{{count}} day", "days_other": "{{count}} days", "quickHint_one": "Last {{count}} day, including today, using your local date", "quickHint_other": "Last {{count}} days, including today, using your local date" },

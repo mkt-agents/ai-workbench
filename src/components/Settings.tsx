@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, XCircle, Loader2, Settings2, Database, Info, ListTree, Sparkles } from "lucide-react";
@@ -480,15 +481,15 @@ function Settings({ tab, onTabChange, onNoticeUpdate }: Props) {
           <div className="card-body">
             <div className="setting-row">
               <span className="setting-label">{t("general.language")}</span>
-              <select
+              <Select
                 className="input-field"
                 style={{ width: 140 }}
                 value={settings.language}
-                onChange={(e) => handleLanguageChange(e.target.value as "zh-CN" | "en-US")}
+                onValueChange={value => handleLanguageChange(value as "zh-CN" | "en-US")}
               >
                 <option value="zh-CN">中文</option>
                 <option value="en-US">English</option>
-              </select>
+              </Select>
             </div>
             <div className="setting-stack">
               <span className="setting-label">{t("general.theme")}</span>
@@ -756,17 +757,17 @@ function Settings({ tab, onTabChange, onNoticeUpdate }: Props) {
               </div>
               <label className="usage-stat-budget">
                 <span className="setting-label">{t("usage.dailyBudget")}</span>
-                <select
+                <Select
                   className="input-field"
                   style={{ width: 110 }}
                   value={String(settings.aiUsageDailyBudget ?? 0)}
-                  onChange={(e) => setSettings({ aiUsageDailyBudget: Number(e.target.value) })}
+                  onValueChange={value => setSettings({ aiUsageDailyBudget: Number(value) })}
                 >
                   <option value="0">{t("usage.budgetOff")}</option>
                   <option value="50000">50k</option>
                   <option value="200000">200k</option>
                   <option value="1000000">1M</option>
-                </select>
+                </Select>
               </label>
             </div>
             {(settings.aiUsageDailyBudget ?? 0) > 0 && (

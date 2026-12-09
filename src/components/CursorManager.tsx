@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -1371,14 +1372,14 @@ function CursorManager() {
               onChange={(e) => setAccountQuery(e.target.value)}
               placeholder={t("cursor.searchAccounts")}
             />
-            <select
+            <Select
               className="input-field"
               value={accountSort}
-              onChange={(e) => setAccountSort(e.target.value as "created" | "name")}
+              onValueChange={value => setAccountSort(value as "created" | "name")}
             >
               <option value="created">{t("cursor.sortCreatedDesc")}</option>
               <option value="name">{t("cursor.sortNameAsc")}</option>
-            </select>
+            </Select>
           </div>
         )}
         {cursorAccounts.length === 0 ? (

@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Eye, EyeOff } from "lucide-react";
@@ -225,16 +226,16 @@ export default function TianjiApiSettingsCard({ active }: { active: boolean }) {
 
           <div className="net-field">
             <span className="setting-label">{t("wecom.permission")}</span>
-            <select
+            <Select
               className="input-field"
               value={settings.tianjiApiPermission ?? "read"}
-              onChange={(e) => void push({ tianjiApiPermission: e.target.value })}
+              onValueChange={value => void push({ tianjiApiPermission: value })}
             >
               <option value="read">{t("wecom.perm.read")}</option>
               <option value="workspace">{t("wecom.perm.workspace")}</option>
               <option value="review">{t("wecom.perm.review")}</option>
               <option value="full">{t("wecom.perm.full")}</option>
-            </select>
+            </Select>
           </div>
 
           <div className="net-field net-span-2">

@@ -1,31 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  AlertTriangle,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  ChevronsDownUp,
-  ChevronsUpDown,
-  ClipboardList,
-  CloudDownload,
-  Copy,
-  FolderOpen,
-  FolderPlus,
-  GitBranch,
-  GitBranchPlus,
-  Link2,
-  Loader2,
-  MoreHorizontal,
-  Pin,
-  RefreshCw,
-  Search,
-  Trash2,
-  User,
-  Download,
-  Upload,
-  X,
-  XCircle,
+  Check, ClipboardList, CloudDownload, FolderPlus, Loader2,
+  MoreHorizontal, RefreshCw, Search, Trash2, X, XCircle,
 } from "lucide-react";
 import { useGlobalStore } from "../core/store";
 import { GIT_CONCURRENCY, mapPoolCounted } from "../core/asyncPool";
@@ -42,24 +19,13 @@ import {
   reposLoaded,
   subscribeRepos,
 } from "../core/gitCache";
-import { readStoredArray, writeStoredArray } from "../core/localState";
-import { findWorkspaceForRepo, pathKey, projectNameFromPath } from "../core/pathUtils";
-import { buildRepoGroups, REPOS_COLLAPSED_KEY, type RepoGroup } from "../core/repoGroups";
+import { readStoredString, writeStoredString } from "../core/localState";
+import { pathKey, projectNameFromPath } from "../core/pathUtils";
+import { buildRepoBrowser, partitionRepoSelection, REPO_SCOPE_KEY } from "../core/repoBrowser";
 import { resolveRepoAccount } from "../core/gitIdentity";
-import {
-  countByFilter,
-  findPreset,
-  identityMatches,
-  matchesFilter,
-  REPO_FILTERS,
-  repoFlags,
-  sortProjects,
-  summarizeGroup,
-  type RepoFilter,
-} from "../core/repoStatus";
+import { findPreset, REPO_FILTERS, type RepoFilter } from "../core/repoStatus";
 import { useConfirm } from "./ConfirmModal";
 import DropdownMenu from "./DropdownMenu";
-import AccountManagerModal from "./AccountManagerModal";
 import BatchIdentityModal from "./BatchIdentityModal";
 import BatchBranchModal, {
   type BranchLanding,
@@ -67,6 +33,10 @@ import BatchBranchModal, {
   type BranchOptions,
 } from "./BatchBranchModal";
 import { usePushPreview } from "./PushPreviewModal";
+import RepoCheckbox from "./git/RepoCheckbox";
+import RepoWorkspaceNav from "./git/RepoWorkspaceNav";
+import RepoRow from "./git/RepoRow";
+import RepoBatchBar from "./git/RepoBatchBar";
 import BatchReport, { type BatchRow } from "./git/BatchReport";
 import RepoBindingModal from "./RepoBindingModal";
 import ScanReposModal from "./ScanReposModal";
@@ -75,7 +45,7 @@ import type { GitAccount, GitWorkspace, RecentProject, RepoBatchItem } from "../
 
 type Props = {
   active?: boolean;
-  onOpenCommit?: () => void;
+  onOpenCommit?: (path: string) => void;
   onOpenReport?: (target: ReportTarget) => void;
 };
 
@@ -85,6 +55,7 @@ const REPO_FILTER_KEY = "workbench-git-repo-filter";
 function readStoredFilter(): RepoFilter {
   try {
     const v = localStorage.getItem(REPO_FILTER_KEY);
+    if (v === "identity") return "attention";
     return REPO_FILTERS.includes(v as RepoFilter) ? (v as RepoFilter) : "all";
   } catch {
     return "all";
@@ -123,35 +94,6 @@ type BatchReportData = { title: string; rows: BatchRow[]; action: BatchAction };
 /** Git 正处于合并 / 变基中途，或还有未解决冲突——后端写操作会被 ensure_repo_clear 拒绝。 */
 const repoInGitOperation = (s: RepoBatchItem | undefined): boolean =>
   !!s?.isGit && (!!s.operation || (s.conflictCount ?? 0) > 0);
-
-function GroupSelectCheckbox({
-  checked,
-  indeterminate,
-  disabled,
-  onChange,
-  ariaLabel,
-}: {
-  checked: boolean;
-  indeterminate: boolean;
-  disabled?: boolean;
-  onChange: () => void;
-  ariaLabel: string;
-}) {
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (ref.current) ref.current.indeterminate = indeterminate && !checked;
-  }, [indeterminate, checked]);
-  return (
-    <input
-      ref={ref}
-      type="checkbox"
-      checked={checked}
-      disabled={disabled}
-      onChange={onChange}
-      aria-label={ariaLabel}
-    />
-  );
-}
 
 function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
   const { t } = useTranslation("git");
@@ -192,28 +134,20 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
 
   // Shared with the commit page: one read per repo, cache-first rendering.
   const summaries = useSyncExternalStore(subscribeRepos, getRepoSnapshot);
-  const identities = useMemo(() => {
-    const map: Record<string, { name: string; email: string }> = {};
-    for (const s of Object.values(summaries)) {
-      if (s.isGit) map[s.path] = { name: s.userName || "", email: s.userEmail || "" };
-    }
-    return map;
-  }, [summaries]);
   const [repoQuery, setRepoQuery] = useState("");
+  const deferredQuery = useDeferredValue(repoQuery);
+  const [scope, setScope] = useState(() => readStoredString(REPO_SCOPE_KEY, "all"));
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [syncingPath, setSyncingPath] = useState<string | null>(null);
   const [applyingPath, setApplyingPath] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [bindingPath, setBindingPath] = useState<string | null>(null);
-  const [showAccounts, setShowAccounts] = useState(false);
   const [scanState, setScanState] = useState<{
     rootPath: string;
     repos: { path: string; name: string }[];
   } | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [collapsed, setCollapsed] = useState<Set<string>>(
-    () => new Set(readStoredArray<string>(REPOS_COLLAPSED_KEY))
-  );
   const [scanningPath, setScanningPath] = useState<string | null>(null);
   const [showBatchBind, setShowBatchBind] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -305,11 +239,12 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
       // Cache-first: the very first load has nothing to show, and an explicit
       // refresh still spins so the click is acknowledged.
       if (!reposLoaded() || force) setLoading(true);
+      setLoadError(null);
       try {
         await Promise.all([loadRecentProjects(), loadRepoConfigs(), loadHostConfigs(), loadWorkspaces(), loadAccounts()]);
         const projects = useGlobalStore.getState().recentProjects;
         if (force) invalidateRepos(projects.map((p) => p.path));
-        await refreshPaths(projects);
+        await refreshRepos(projects.map((p) => p.path));
         lastRefreshAtRef.current = Date.now();
         setLastRefreshAt(lastRefreshAtRef.current);
         hasLoadedRef.current = true;
@@ -320,6 +255,8 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
           // Only the rewritten repos are still marked stale here.
           await refreshPaths(projects);
         }
+      } catch (e) {
+        setLoadError(parseInvokeError(String(e)).message || String(e));
       } finally {
         setLoading(false);
       }
@@ -330,11 +267,6 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
   useEffect(() => {
     if (active) void refresh();
   }, [active, refresh]);
-
-  // Keep collapsed groups across page switches / app restarts.
-  useEffect(() => {
-    writeStoredArray(REPOS_COLLAPSED_KEY, [...collapsed]);
-  }, [collapsed]);
 
   useEffect(() => {
     try {
@@ -352,48 +284,22 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
     return () => window.clearInterval(id);
   }, [active, lastRefreshAt]);
 
-  const filterCounts = useMemo(
-    () => countByFilter(recentProjects, summaries, repoConfigs),
-    [recentProjects, summaries, repoConfigs]
-  );
-
-  const groups: RepoGroup[] = useMemo(() => {
-    const searched = buildRepoGroups(gitWorkspaces, recentProjects, repoQuery);
-    const narrowing = filter !== "all";
-    return searched
-      .map((g) => ({
-        ...g,
-        projects: sortProjects(
-          narrowing
-            ? g.projects.filter((p) =>
-                matchesFilter(repoFlags(summaries[p.path], findPreset(p.path, repoConfigs)), filter)
-              )
-            : g.projects,
-          summaries,
-          repoConfigs,
-          currentGitRepo
-        ),
-      }))
-      .filter((g) => !narrowing || g.projects.length > 0);
-  }, [gitWorkspaces, recentProjects, repoQuery, filter, summaries, repoConfigs, currentGitRepo]);
-
+  const browser = useMemo(() => buildRepoBrowser({
+    projects: recentProjects, workspaces: gitWorkspaces, summaries, presets: repoConfigs,
+    scope, query: deferredQuery, filter, currentPath: currentGitRepo,
+  }), [recentProjects, gitWorkspaces, summaries, repoConfigs, scope, deferredQuery, filter, currentGitRepo]);
+  const { groups, workspaceGroups, scopeKey, counts: filterCounts, visiblePaths } = browser;
+  const scopeGroup = workspaceGroups.find((g) => g.key === scopeKey);
+  const scopeName = scopeGroup ? scopeGroup.workspace?.name ?? t("workspace.other") : t("browser.allRepos");
   const narrowed = repoQuery.trim() !== "" || filter !== "all";
-  const visiblePaths = useMemo(() => {
-    const set = new Set<string>();
-    for (const group of groups) {
-      for (const project of group.projects) set.add(project.path);
-    }
-    return set;
-  }, [groups]);
-  /** Batch actions follow the list on screen. A filter must not silently include hidden repos. */
-  const batchPaths = useMemo(
-    () => [...selected].filter((path) => visiblePaths.has(path)),
-    [selected, visiblePaths]
+  const { paths: batchPaths, hiddenCount: hiddenSelected } = useMemo(
+    () => partitionRepoSelection(selected, visiblePaths), [selected, visiblePaths]
   );
-  const hiddenSelected = selected.size - batchPaths.length;
-  const allCollapsed = groups.length > 0 && groups.every((g) => collapsed.has(g.key));
-  const toggleAllCollapsed = () =>
-    setCollapsed(allCollapsed ? new Set() : new Set(groups.map((g) => g.key)));
+  useEffect(() => { writeStoredString(REPO_SCOPE_KEY, scopeKey); }, [scopeKey]);
+  useEffect(() => {
+    const paths = new Set(recentProjects.map((p) => p.path));
+    setSelected((prev) => [...prev].every((path) => paths.has(path)) ? prev : new Set([...prev].filter((path) => paths.has(path))));
+  }, [recentProjects]);
 
   const clearNarrowing = () => {
     setRepoQuery("");
@@ -406,15 +312,6 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
     return mins < 1 ? t("repos.refreshedJustNow") : t("repos.refreshedAgo", { count: mins });
   })();
 
-  const toggleCollapsed = (key: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
   const toggleSelected = (path: string) => {
     setSelected((prev) => {
       const next = new Set(prev);
@@ -424,29 +321,16 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
     });
   };
 
-  const toggleGroupSelection = (key: string, projects: RecentProject[]) => {
-    if (projects.length === 0) return;
-    let selecting = false;
+  const toggleGroupSelection = (projects: RecentProject[]) => {
     setSelected((prev) => {
       const next = new Set(prev);
       const allSelected = projects.every((p) => next.has(p.path));
-      selecting = !allSelected;
-      if (allSelected) {
-        for (const p of projects) next.delete(p.path);
-      } else {
-        for (const p of projects) next.add(p.path);
+      for (const p of projects) {
+        if (allSelected) next.delete(p.path);
+        else next.add(p.path);
       }
       return next;
     });
-    // A collapsed group only shows one checkbox. Open it so the count matches the cards.
-    if (selecting) {
-      setCollapsed((prev) => {
-        if (!prev.has(key)) return prev;
-        const next = new Set(prev);
-        next.delete(key);
-        return next;
-      });
-    }
   };
 
   const clearSelected = () => setSelected(new Set());
@@ -651,6 +535,11 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
   };
 
   const handleBatchFetch = () => doBatchFetch([...batchPaths]);
+  const handleFetchScope = () => {
+    const paths = [...visiblePaths];
+    setSelected(new Set(paths));
+    doBatchFetch(paths);
+  };
 
   const pullSkip = (path: string): string | undefined => {
     const s = summaries[path];
@@ -1039,7 +928,7 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
   const handleGoCommit = (path: string) => {
     if (!onOpenCommit) return;
     if (!currentGitRepo || pathKey(currentGitRepo) !== pathKey(path)) setCurrentGitRepo(path);
-    onOpenCommit();
+    onOpenCommit(path);
   };
 
   const handleCopyPath = async (path: string) => {
@@ -1146,517 +1035,71 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
     }
   };
 
-  const currentProject = currentGitRepo
-    ? recentProjects.find((p) => pathKey(p.path) === pathKey(currentGitRepo))
-    : undefined;
-  const currentRepoName = currentProject
-    ? currentProject.name || projectNameFromPath(currentProject.path)
-    : currentGitRepo
-      ? projectNameFromPath(currentGitRepo)
-      : null;
-  const currentScopeLabel = currentGitRepo
-    ? findWorkspaceForRepo(currentGitRepo, gitWorkspaces)?.name ??
-      (gitWorkspaces.length > 0 ? t("workspace.other") : null)
-    : null;
-
-  const renderCard = (p: RecentProject) => {
-    const s = summaries[p.path];
-    const isCurrent = !!currentGitRepo && pathKey(currentGitRepo) === pathKey(p.path);
-    const actual = identities[p.path];
+  const renderRow = (p: RecentProject) => {
     const preset = findPreset(p.path, repoConfigs);
-    const mismatch = !!preset && !!actual && s?.isGit && !identityMatches(actual, preset);
-    const isChecked = selected.has(p.path);
-
-    return (
-      <div key={p.path} className={`repos-card ${isCurrent ? "is-active" : ""}`} title={p.path}>
-        <div className="repos-card-main">
-          <label className="repos-card-check">
-            <input
-              type="checkbox"
-              checked={isChecked}
-              onChange={() => toggleSelected(p.path)}
-              disabled={batchBusy}
-            />
-          </label>
-          <div className="repos-card-info">
-            <div className="repos-card-title">
-              <span className="runtime-ver">{p.name || projectNameFromPath(p.path)}</span>
-              {isCurrent && <span className="runtime-badge active">{t("workbench.current")}</span>}
-              {s && s.isGit && s.dirtyCount === 0 && (
-                <span className="repos-status-pill">{t("workbench.clean")}</span>
-              )}
-              {s && s.isGit && s.dirtyCount > 0 && (
-                <button
-                  type="button"
-                  className="repos-status-pill is-warn is-action"
-                  title={t("repos.goCommitHint")}
-                  disabled={!onOpenCommit}
-                  onClick={() => handleGoCommit(p.path)}
-                >
-                  {t("workbench.dirty", { count: s.dirtyCount })}
-                </button>
-              )}
-              {s && s.isGit && (s.ahead > 0 || s.behind > 0) && (
-                <span className="commit-sync-badge">
-                  ↑{s.ahead} ↓{s.behind}
-                </span>
-              )}
-              {s && !s.isGit && (
-                <span className="runtime-badge machine">{t("workbench.invalid")}</span>
-              )}
-            </div>
-            {s?.isGit && (
-              <div className="repos-identity-row">
-                {s.branch && (
-                  <span className="commit-branch-badge" title={s.branch}>
-                    <GitBranch size={11} />
-                    <span className="commit-branch-text">{s.branch}</span>
-                  </span>
-                )}
-                <div className="repos-identity-info">
-                  <User size={12} />
-                  {actual && (actual.name || actual.email) ? (
-                    <span className="repos-identity-text" title={`${actual.name} <${actual.email}>`}>
-                      {actual.name}
-                      {actual.email ? (
-                        <span className="runtime-muted"> &lt;{actual.email}&gt;</span>
-                      ) : null}
-                    </span>
-                  ) : (
-                    <span className="runtime-muted">{t("repos.noIdentity")}</span>
-                  )}
-                </div>
-                {preset ? (
-                  <>
-                    <button
-                      type="button"
-                      className="repos-identity-link"
-                      onClick={() => setBindingPath(p.path)}
-                      title={`${t("repos.bound", { name: preset.userName })} · ${t("repos.editBinding")}`}
-                    >
-                      {t("repos.boundShort")}
-                    </button>
-                    <button
-                      type="button"
-                      className="repos-identity-link is-danger"
-                      onClick={() => handleUnbind(p.path, preset.name)}
-                      title={t("repos.unbind")}
-                    >
-                      {t("repos.unbind")}
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="repos-identity-link"
-                    onClick={() => setBindingPath(p.path)}
-                  >
-                    {t("repos.bind")}
-                  </button>
-                )}
-              </div>
-            )}
-            {s?.error && <div className="runtime-muted">{s.error}</div>}
-            {mismatch && preset && (
-              <div className="repos-mismatch">
-                <AlertTriangle size={12} />
-                <span className="repos-mismatch-text">
-                  {t("repos.mismatch", {
-                    preset: `${preset.userName} <${preset.email}>`,
-                  })}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-small"
-                  disabled={!!applyingPath || batchBusy}
-                  onClick={() => handleApplyPreset(p.path, preset.userName, preset.email)}
-                >
-                  {applyingPath === p.path ? (
-                    <Loader2 size={12} className="spin" />
-                  ) : (
-                    t("repos.applyPreset")
-                  )}
-                </button>
-              </div>
-            )}
-          </div>
-          <div className="repos-card-actions">
-            <button
-              type="button"
-              className="btn commit-icon-btn"
-              title={t("workbench.openFolder")}
-              aria-label={t("workbench.openFolder")}
-              onClick={() => handleOpenFolder(p.path)}
-            >
-              <FolderOpen size={14} />
-            </button>
-            {s && s.isGit && s.behind > 0 && s.hasUpstream && (
-              <button
-                type="button"
-                className="btn commit-icon-btn"
-                disabled={!!syncingPath || batchBusy}
-                title={t("workbench.pullTitle", { count: s.behind })}
-                onClick={() => handlePull(p.path)}
-              >
-                {syncingPath === p.path ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
-              </button>
-            )}
-            {s && s.isGit && (s.ahead > 0 || !s.hasUpstream) && (
-              <button
-                type="button"
-                className="btn commit-icon-btn"
-                disabled={!!syncingPath || batchBusy}
-                title={
-                  s.ahead > 0
-                    ? t("workbench.pushTitle", { count: s.ahead })
-                    : t("workbench.pushNoUpstream")
-                }
-                onClick={() => handlePush(p.path)}
-              >
-                {syncingPath === p.path ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn commit-icon-btn commit-icon-btn-primary"
-              disabled={isCurrent || (s ? !s.isGit : false)}
-              title={isCurrent ? t("workbench.current") : t("workbench.use")}
-              aria-label={t("workbench.use")}
-              onClick={() => handleSelect(p.path)}
-            >
-              <Pin size={14} />
-            </button>
-            {s?.isGit && (
-              <button
-                type="button"
-                className="btn commit-icon-btn"
-                title={t("testReport.open")}
-                aria-label={t("testReport.open")}
-                onClick={() => onOpenReport?.({ kind: "repo", path: p.path })}
-              >
-                <ClipboardList size={14} />
-              </button>
-            )}
-            <DropdownMenu
-              label={t("repos.more")}
-              triggerClassName="btn commit-icon-btn"
-              items={[
-                {
-                  label: t("repos.copyPath"),
-                  icon: <Copy size={13} />,
-                  onClick: () => void handleCopyPath(p.path),
-                },
-                ...(s?.isGit && s.originUrl
-                  ? [
-                      {
-                        label: t("workbench.fetch"),
-                        icon: <CloudDownload size={13} />,
-                        disabled: !!syncingPath || batchBusy,
-                        onClick: () => void handleFetch(p.path),
-                      },
-                    ]
-                  : []),
-                ...(s?.isGit
-                  ? [
-                      {
-                        label: preset ? t("repos.editBinding") : t("repos.bind"),
-                        icon: <Link2 size={13} />,
-                        onClick: () => setBindingPath(p.path),
-                      },
-                    ]
-                  : []),
-                { divider: true as const },
-                {
-                  label: t("workbench.remove"),
-                  icon: <Trash2 size={13} />,
-                  danger: true,
-                  onClick: () => void handleRemove(p.id, p.path),
-                },
-              ]}
-            >
-              <MoreHorizontal size={14} />
-            </DropdownMenu>
-          </div>
-        </div>
-      </div>
-    );
+    return <RepoRow key={p.path} project={p} summary={summaries[p.path]} preset={preset}
+      current={!!currentGitRepo && pathKey(currentGitRepo) === pathKey(p.path)}
+      checked={selected.has(p.path)} busy={batchBusy} syncing={syncingPath === p.path} syncDisabled={!!syncingPath} applying={!!applyingPath}
+      onCheck={() => toggleSelected(p.path)} onSelect={() => handleSelect(p.path)}
+      onCommit={() => handleGoCommit(p.path)} onReport={() => onOpenReport?.({ kind: "repo", path: p.path })}
+      onBind={() => setBindingPath(p.path)} onUnbind={() => preset && void handleUnbind(p.path, preset.name)}
+      onApply={() => preset && void handleApplyPreset(p.path, preset.userName, preset.email)}
+      onPull={() => void handlePull(p.path)} onPush={() => void handlePush(p.path)}
+      onFetch={() => void handleFetch(p.path)} onFolder={() => void handleOpenFolder(p.path)}
+      onCopy={() => void handleCopyPath(p.path)} onRemove={() => void handleRemove(p.id, p.path)} />;
   };
 
   return (
     <div className="page-scrollable git-workbench">
-      <div className="repos-toolbar">
-        <div className="repos-toolbar-primary">
-          <div className="repos-toolbar-context">
-            <div className="repos-toolbar-context-row">
-              {currentGitRepo && currentRepoName ? (
-                <div
-                  className="commit-scope"
-                  title={
-                    currentScopeLabel
-                      ? `${currentScopeLabel} · ${currentGitRepo}`
-                      : currentGitRepo
-                  }
-                >
-                  <span className="commit-scope-mark">{t("workbench.current")}</span>
-                  <span className="commit-scope-name">{currentScopeLabel || currentRepoName}</span>
-                  {currentScopeLabel && currentScopeLabel !== currentRepoName && (
-                    <>
-                      <span className="commit-scope-dot" aria-hidden />
-                      <span className="commit-scope-repo">{currentRepoName}</span>
-                    </>
-                  )}
-                </div>
-              ) : (
-                <span className="runtime-muted">{t("workbench.noCurrent")}</span>
-              )}
-            </div>
-            <p className="repos-toolbar-subtitle">
-              {t("repos.subtitle")}
-              {refreshedLabel && (
-                <span className="repos-refreshed" title={new Date(lastRefreshAt).toLocaleString()}>
-                  · {refreshedLabel}
-                </span>
-              )}
-            </p>
-          </div>
-          <div className="repos-toolbar-actions">
-            <div className="repos-search">
-              <Search size={12} aria-hidden />
-              <input
-                type="search"
-                value={repoQuery}
-                onChange={(e) => setRepoQuery(e.target.value)}
-                placeholder={t("repos.searchRepos")}
-                aria-label={t("repos.searchRepos")}
-              />
-            </div>
-            <button
-              type="button"
-              className="btn commit-icon-btn"
-              onClick={() => void refresh({ force: true })}
-              disabled={loading || batchBusy}
-              title={t("workbench.refresh")}
-            >
-              {loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-              <span>{t("workbench.refresh")}</span>
-            </button>
-            <button
-              type="button"
-              className="btn commit-icon-btn"
-              onClick={() => setShowAccounts(true)}
-              title={t("repos.manageAccounts")}
-            >
-              <User size={14} />
-              <span>{t("repos.manageAccounts")}</span>
-            </button>
-            <button
-              type="button"
-              className="btn commit-icon-btn commit-icon-btn-primary"
-              onClick={() => void startScan("add")}
-              disabled={batchBusy || scanningPath !== null}
-              title={t("workbench.addRepo")}
-            >
-              {scanningPath === "__add__" ? (
-                <Loader2 size={14} className="spin" />
-              ) : (
-                <FolderPlus size={14} />
-              )}
-              <span>{t("workbench.addRepo")}</span>
-            </button>
-          </div>
+      <div className="repo-browser-toolbar">
+        <div className="repo-search-field">
+          <Search size={15} aria-hidden />
+          <input type="search" value={repoQuery} onChange={(e) => setRepoQuery(e.target.value)}
+            placeholder={t("browser.search")} aria-label={t("browser.search")} disabled={batchBusy} />
+          {repoQuery && <button type="button" className="repo-search-clear" onClick={() => setRepoQuery("")} aria-label={t("repos.clearSearch")} disabled={batchBusy}><X size={13} /></button>}
         </div>
-        {recentProjects.length > 0 && (
-          <div className="repos-filter-row">
-            <div className="repos-filter-seg" role="tablist" aria-label={t("repos.filterLabel")}>
-              {REPO_FILTERS.map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  role="tab"
-                  aria-selected={filter === f}
-                  className={`repos-filter-btn${filter === f ? " is-active" : ""}`}
-                  onClick={() => setFilter(f)}
-                >
-                  {t(`repos.filter.${f}`)}
-                  <span className="repos-filter-count">{filterCounts[f]}</span>
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className="btn commit-icon-btn repos-collapse-all"
-              onClick={toggleAllCollapsed}
-              disabled={narrowed || groups.length === 0}
-              title={allCollapsed ? t("repos.expandAll") : t("repos.collapseAll")}
-              aria-label={allCollapsed ? t("repos.expandAll") : t("repos.collapseAll")}
-            >
-              {allCollapsed ? <ChevronsUpDown size={14} /> : <ChevronsDownUp size={14} />}
-              <span>{allCollapsed ? t("repos.expandAll") : t("repos.collapseAll")}</span>
-            </button>
-          </div>
-        )}
+        <div className="repo-browser-tools">
+          <button type="button" className="btn btn-secondary btn-small repo-refresh-button" aria-label={t("browser.refresh")} onClick={() => void refresh({ force: true })} disabled={loading || batchBusy} title={t("browser.refreshHint")}>
+            {loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}<span>{t("browser.refresh")}</span>
+          </button>
+          <button type="button" className="btn btn-secondary btn-small" onClick={handleFetchScope} disabled={loading || batchBusy || visiblePaths.size === 0} title={t("browser.fetchScopeHint", { count: visiblePaths.size })}>
+            <CloudDownload size={14} /><span>{t("browser.fetchScope")}</span>
+          </button>
+          <button type="button" className="btn btn-primary btn-small" onClick={() => void startScan("add")} disabled={batchBusy || scanningPath !== null}>
+            {scanningPath === "__add__" ? <Loader2 size={14} className="spin" /> : <FolderPlus size={14} />}<span>{t("workbench.addRepo")}</span>
+          </button>
+        </div>
       </div>
-
-      {recentProjects.length > 0 && (
-        <div className={`repos-batch-bar${selected.size > 0 ? "" : " is-empty"}`}>
-          {selected.size === 0 ? (
-            <span className="repos-batch-count">{t("batch.selected", { count: 0 })}</span>
-          ) : (
-            <DropdownMenu
-              label={t("batch.rosterTitle")}
-              triggerClassName="repos-batch-count"
-              disabled={batchBusy}
-              align="start"
-              items={roster.map((row) => ({
-                label: `${row.label}${row.branch ? ` — ${row.branch}` : ""}${
-                  row.hidden ? ` · ${t("batch.rosterHidden")}` : ""
-                }`,
-                icon: <X size={12} aria-hidden />,
-                onClick: () => toggleSelected(row.path),
-              }))}
-            >
-              {t("batch.selected", { count: batchPaths.length })}
-              <ChevronDown size={12} aria-hidden />
-            </DropdownMenu>
-          )}
-          {visiblePaths.size > 0 && (
-            <button
-              type="button"
-              className="repos-batch-clear"
-              disabled={batchBusy}
-              onClick={toggleVisibleSelection}
-              title={allVisibleSelected ? t("batch.clearVisibleTip") : t("batch.selectAllVisibleTip")}
-            >
-              {allVisibleSelected ? t("batch.clearVisible") : t("batch.selectAllVisible", { count: visiblePaths.size })}
-            </button>
-          )}
-          {selected.size === 0 ? (
-            <span className="repos-batch-hint">{t("batch.hint")}</span>
-          ) : (
-            <>
-              {hiddenSelected > 0 && (
-                <span className="repos-batch-hint">
-                  {t("batch.hiddenSelected", { count: hiddenSelected })}
-                </span>
-              )}
-              {batchProgress && (
-                <span className="runtime-muted">
-                  {batchCanceling
-                    ? t("batch.canceling", { count: batchProgress.total - batchProgress.done })
-                    : batchProgress.indeterminate
-                      ? t("batch.refreshing", { count: batchProgress.total })
-                      : t("batch.running", { done: batchProgress.done, total: batchProgress.total })}
-                </span>
-              )}
-              {batchProgress && !batchProgress.indeterminate && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-small"
-                  onClick={requestBatchCancel}
-                  disabled={batchCanceling}
-                  title={t("batch.cancelTip")}
-                >
-                  {t("batch.cancel")}
-                </button>
-              )}
-              <button
-                type="button"
-                className="repos-batch-clear"
-                disabled={batchBusy}
-                onClick={clearSelected}
-              >
-                {t("batch.clear")}
-              </button>
-              <div className="repos-batch-actions">
-                <button
-                  type="button"
-                  className="btn commit-icon-btn"
-                  disabled={batchBusy || accounts.length === 0 || batchPaths.length === 0}
-                  title={accounts.length === 0 ? t("batch.noAccounts") : t("batch.bindTitle", { count: batchPaths.length })}
-                  onClick={() => setShowBatchBind(true)}
-                >
-                  <User size={14} />
-                  <span>{t("batch.bind")}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn commit-icon-btn"
-                  disabled={batchBusy || batchPaths.length === 0}
-                  onClick={() => setBranchModal("create")}
-                  title={t("batch.createBranchTip")}
-                >
-                  <GitBranchPlus size={14} />
-                  <span>{t("batch.createBranch")}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn commit-icon-btn"
-                  disabled={batchBusy || batchPaths.length === 0}
-                  onClick={() => setBranchModal("switch")}
-                  title={t("batch.switchTip")}
-                >
-                  <GitBranch size={14} />
-                  <span>{t("batch.switchBranch")}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn commit-icon-btn"
-                  disabled={batchBusy || batchPaths.length === 0}
-                  onClick={handleBatchFetch}
-                  title={t("batch.fetchTip")}
-                >
-                  <CloudDownload size={14} />
-                  <span>{t("batch.fetch")}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn commit-icon-btn"
-                  disabled={batchBusy || batchPaths.length === 0}
-                  onClick={handleBatchPull}
-                  title={t("batch.pullTip")}
-                >
-                  <Download size={14} />
-                  <span>{t("batch.pull")}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn commit-icon-btn"
-                  disabled={batchBusy || batchPaths.length === 0}
-                  onClick={handleBatchPush}
-                  title={t("batch.pushTip")}
-                >
-                  <Upload size={14} />
-                  <span>{t("batch.push")}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn commit-icon-btn"
-                  disabled={batchBusy || batchPaths.length === 0}
-                  onClick={handleBatchRefresh}
-                  title={t("batch.refreshTip")}
-                >
-                  <RefreshCw size={14} />
-                  <span>{t("batch.refresh")}</span>
-                </button>
-                <span className="repos-batch-sep" aria-hidden="true" />
-                <button
-                  type="button"
-                  className="btn commit-icon-btn repos-batch-remove"
-                  disabled={batchBusy || batchPaths.length === 0}
-                  onClick={() => void handleBatchRemove()}
-                  title={t("batch.removeTip")}
-                >
-                  <Trash2 size={14} />
-                  <span>{t("batch.remove")}</span>
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
+      {loadError && <div className="repo-load-error" role="alert"><XCircle size={14} /><span>{t("browser.loadError", { error: loadError })}</span><button type="button" className="repo-text-button" onClick={() => void refresh({ force: true })} disabled={loading || batchBusy}>{t("browser.retry")}</button></div>}
+      <div className="repo-browser-shell">
+        <RepoWorkspaceNav groups={workspaceGroups} scope={scopeKey} summaries={summaries} presets={repoConfigs} disabled={batchBusy}
+          onScope={setScope} />
+        <section className="repo-browser-content" aria-label={scopeName}>
+          <div className="repo-scope-heading">
+            <div><h2>{scopeName}<span>{t("browser.repoCount", { count: visiblePaths.size })}</span></h2>
+              {scopeGroup?.workspace && <p title={scopeGroup.workspace.path}>{scopeGroup.workspace.path}</p>}
+            </div>
+            {refreshedLabel && <span className="repos-refreshed" title={t("browser.refreshHint")}>{refreshedLabel}</span>}
+            {scopeGroup?.workspace && <DropdownMenu label={t("browser.workspaceActions")} triggerClassName="btn commit-icon-btn" disabled={batchBusy} items={[
+              { label: t("workspace.rescan"), icon: <RefreshCw size={13} />, disabled: scanningPath !== null, onClick: () => void startScan(scopeGroup.workspace!.path) },
+              { label: t("testReport.openFolder", { count: visiblePaths.size }), icon: <ClipboardList size={13} />, onClick: () => onOpenReport?.({ kind: "folder", name: scopeName, paths: [...visiblePaths].filter((path) => summaries[path]?.isGit) }), disabled: visiblePaths.size === 0 },
+              { divider: true },
+              { label: t("workspace.remove"), icon: <Trash2 size={13} />, danger: true, onClick: () => void handleRemoveWorkspace(scopeGroup.workspace!) },
+            ]}><MoreHorizontal size={14} /></DropdownMenu>}
+          </div>
+          <div className="repo-status-filters" role="group" aria-label={t("repos.filterLabel")}>
+            {REPO_FILTERS.map((f) => <button key={f} type="button" aria-pressed={filter === f} className={`repo-filter${filter === f ? " is-active" : ""}`} onClick={() => setFilter(f)} disabled={batchBusy}>
+              {t(`repos.filter.${f}`)}<span>{filterCounts[f]}</span>
+            </button>)}
+            {narrowed && <button type="button" className="repo-text-button repo-clear-filters" onClick={clearNarrowing} disabled={batchBusy}>{t("repos.clearFilter")}</button>}
+          </div>
+          {(selected.size > 0 || batchBusy) && <RepoBatchBar count={batchPaths.length} hiddenCount={hiddenSelected} roster={roster} busy={batchBusy} hasAccounts={accounts.length > 0}
+            progress={batchProgress} canceling={batchCanceling} onToggle={toggleSelected} onClear={clearSelected} onCancel={requestBatchCancel}
+            onBind={() => setShowBatchBind(true)} onCreateBranch={() => setBranchModal("create")} onSwitchBranch={() => setBranchModal("switch")}
+            onFetch={handleBatchFetch} onPull={handleBatchPull} onPush={handleBatchPush} onRefresh={handleBatchRefresh} onRemove={() => void handleBatchRemove()} />}
       {batchReport && (
         <BatchReport
+          key={batchReport.title + batchReport.rows.map((r) => `${r.path}:${r.status}:${r.detail ?? ""}`).join("|")}
           title={batchReport.title}
           rows={batchReport.rows}
           busy={batchBusy}
@@ -1674,160 +1117,27 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
         </div>
       )}
 
-      <div className="repos-scroll">
-      {!hasLoadedRef.current ? (
-        <div className="runtime-empty">
-          <Loader2 size={18} className="spin" />
-          <div className="runtime-muted">{tc("status.loading")}</div>
-        </div>
-      ) : recentProjects.length === 0 && gitWorkspaces.length === 0 ? (
-        <div className="runtime-empty">
-          <div>{t("workbench.empty")}</div>
-          <div className="runtime-muted">{t("workbench.emptyHint")}</div>
-        </div>
-      ) : narrowed && groups.every((g) => g.projects.length === 0) ? (
-        <div className="runtime-empty">
-          <div>{t("repos.noMatch")}</div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-small"
-            style={{ marginTop: 10 }}
-            onClick={clearNarrowing}
-          >
-            {filter !== "all" ? t("repos.clearFilter") : t("repos.clearSearch")}
-          </button>
-        </div>
-      ) : (
-        <div className="runtime-list repos-list">
-          {groups.map((g) => {
-            // Searching / filtering shows every hit; the saved collapse state is left untouched.
-            const isCollapsed = collapsed.has(g.key) && !narrowed;
-            const sum = summarizeGroup(g.projects, summaries, repoConfigs);
-            const title = g.workspace ? g.workspace.name : t("workspace.other");
-            const Chevron = isCollapsed ? ChevronRight : ChevronDown;
-            const selectedInGroup = g.projects.filter((p) => selected.has(p.path)).length;
-            const groupAllSelected =
-              g.projects.length > 0 && selectedInGroup === g.projects.length;
-            const groupPartialSelected =
-              selectedInGroup > 0 && selectedInGroup < g.projects.length;
-            const gitRepoPaths = g.projects.filter((p) => summaries[p.path]?.isGit).map((p) => p.path);
-            return (
-              <div key={g.key} className="repos-group">
-                <div className="repos-group-header">
-                  {g.projects.length > 0 && (
-                    <label
-                      className="repos-group-check"
-                      title={t("workspace.selectGroup", { count: g.projects.length })}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <GroupSelectCheckbox
-                        checked={groupAllSelected}
-                        indeterminate={groupPartialSelected}
-                        disabled={batchBusy}
-                        onChange={() => toggleGroupSelection(g.key, g.projects)}
-                        ariaLabel={t("workspace.selectGroup", { count: g.projects.length })}
-                      />
-                    </label>
-                  )}
-                  <button
-                    type="button"
-                    className="repos-group-toggle"
-                    onClick={() => toggleCollapsed(g.key)}
-                    title={title}
-                  >
-                    <Chevron size={14} />
-                    <span className="repos-group-title">{title}</span>
-                    <span className="runtime-muted">({g.projects.length})</span>
-                  </button>
-                  {(sum.dirty > 0 || sum.behind > 0 || sum.ahead > 0 || sum.identity > 0 || (isCollapsed && selectedInGroup > 0)) && (
-                    <span className="repos-group-summary">
-                      {isCollapsed && selectedInGroup > 0 && (
-                        <span className="repos-status-pill" title={t("workspace.selectedInGroupTitle")}>
-                          {t("workspace.selectedInGroup", { count: selectedInGroup })}
-                        </span>
-                      )}
-                      {sum.dirty > 0 && (
-                        <span className="repos-status-pill is-warn" title={t("repos.sumDirtyTitle")}>
-                          {t("repos.sumDirty", { count: sum.dirty })}
-                        </span>
-                      )}
-                      {sum.behind > 0 && (
-                        <span className="repos-status-pill" title={t("repos.sumBehindTitle")}>
-                          ↓{sum.behind}
-                        </span>
-                      )}
-                      {sum.ahead > 0 && (
-                        <span className="repos-status-pill" title={t("repos.sumAheadTitle")}>
-                          ↑{sum.ahead}
-                        </span>
-                      )}
-                      {sum.identity > 0 && (
-                        <span className="repos-status-pill is-danger" title={t("repos.sumIdentityTitle")}>
-                          {t("repos.sumIdentity", { count: sum.identity })}
-                        </span>
-                      )}
-                    </span>
-                  )}
-                  {gitRepoPaths.length > 0 && (
-                    <button
-                      type="button"
-                      className="repos-group-admin-btn"
-                      disabled={batchBusy}
-                      title={t("testReport.openFolder", { count: gitRepoPaths.length })}
-                      aria-label={t("testReport.openFolder", { count: gitRepoPaths.length })}
-                      onClick={() => onOpenReport?.({ kind: "folder", name: title, paths: gitRepoPaths })}
-                    >
-                      <ClipboardList size={13} />
-                    </button>
-                  )}
-                  {g.workspace && (
-                    <span className="repos-group-path" title={g.workspace.path}>
-                      {g.workspace.path}
-                    </span>
-                  )}
-                  {g.workspace && (
-                    <div className="repos-group-admin">
-                      <button
-                        type="button"
-                        className="repos-group-admin-btn"
-                        disabled={batchBusy || scanningPath !== null}
-                        title={t("workspace.rescan")}
-                        aria-label={t("workspace.rescan")}
-                        onClick={() => void startScan(g.workspace!.path)}
-                      >
-                        {scanningPath === g.workspace.path ? (
-                          <Loader2 size={13} className="spin" />
-                        ) : (
-                          <RefreshCw size={13} />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        className="repos-group-admin-btn is-danger"
-                        disabled={batchBusy}
-                        title={t("workspace.remove")}
-                        aria-label={t("workspace.remove")}
-                        onClick={() => void handleRemoveWorkspace(g.workspace!)}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  )}
-                </div>
-                {!isCollapsed && (
-                  <div className="repos-group-body">
-                    {g.projects.length === 0 ? (
-                      <div className="runtime-muted repos-group-empty">{t("workbench.empty")}</div>
-                    ) : (
-                      g.projects.map(renderCard)
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+          {visiblePaths.size > 0 && <div className="repo-list-columns">
+            <RepoCheckbox checked={allVisibleSelected} indeterminate={batchPaths.length > 0 && !allVisibleSelected} disabled={batchBusy} onChange={toggleVisibleSelection} label={t("batch.selectAllVisible", { count: visiblePaths.size })} />
+            <span className="repo-list-selection-label">{t("browser.repository")}<button type="button" className="repo-text-button" onClick={toggleVisibleSelection} disabled={batchBusy}>{t(allVisibleSelected ? "batch.clearVisible" : "browser.selectAll")}</button></span>
+            <span>{t("browser.branch")}</span><span>{t("browser.status")}</span><span>{t("browser.identity")}</span><span className="repo-list-actions-label">{t("browser.actions")}</span>
+          </div>}
+          <div className="repo-list-scroll" aria-busy={loading || repoQuery !== deferredQuery}>
+            {!hasLoadedRef.current && !loadError ? <div className="runtime-empty"><Loader2 size={18} className="spin" /><span>{tc("status.loading")}</span></div>
+              : recentProjects.length === 0 && !loadError ? <div className="runtime-empty"><FolderPlus size={24} /><strong>{t("workbench.empty")}</strong><p>{t("workbench.emptyHint")}</p><button type="button" className="btn btn-primary btn-small" onClick={() => void startScan("add")} disabled={scanningPath !== null}>{t("workbench.addRepo")}</button></div>
+              : visiblePaths.size === 0 ? <div className="runtime-empty"><Search size={22} /><strong>{t(loadError ? "browser.unavailable" : "repos.noMatch")}</strong><p>{t("browser.noMatchHint")}</p>{narrowed && <button type="button" className="btn btn-secondary btn-small" onClick={clearNarrowing}>{t("repos.clearFilter")}</button>}</div>
+              : groups.map((g) => <div key={g.key} className="repo-list-group">
+                {scopeKey === "all" && <div className="repo-list-group-heading">
+                  <RepoCheckbox checked={g.projects.every((p) => selected.has(p.path))} indeterminate={g.projects.some((p) => selected.has(p.path))} disabled={batchBusy} onChange={() => toggleGroupSelection(g.projects)} label={t("workspace.selectGroup", { count: g.projects.length })} />
+                  <button type="button" className="repo-group-link" onClick={() => setScope(g.key)} disabled={batchBusy}>{g.workspace?.name ?? t("workspace.other")}<span>{g.projects.length}</span></button>
+                  {g.workspace && <span className="repo-group-path" title={g.workspace.path}>{g.workspace.path}</span>}
+                  <button type="button" className="repo-text-button" onClick={() => onOpenReport?.({ kind: "folder", name: g.workspace?.name ?? t("workspace.other"), paths: g.projects.filter((p) => summaries[p.path]?.isGit).map((p) => p.path) })} disabled={batchBusy || !g.projects.some((p) => summaries[p.path]?.isGit)}><ClipboardList size={12} />{t("tabs.report")}</button>
+                </div>}
+                {g.projects.map(renderRow)}
+              </div>)}
+          </div>
+          <div className="repo-browser-footnote"><span>{t("browser.localStateHint")}</span><span>{t("browser.selectionHint")}</span></div>
+        </section>
       </div>
 
       {bindingPath !== null && (
@@ -1836,15 +1146,6 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
           onClose={() => setBindingPath(null)}
           onSaved={() => {
             setBindingPath(null);
-            void refresh({ force: true });
-          }}
-        />
-      )}
-
-      {showAccounts && (
-        <AccountManagerModal
-          onClose={() => {
-            setShowAccounts(false);
             void refresh({ force: true });
           }}
         />

@@ -567,7 +567,7 @@ export default function MergeResolver({ repoPath, repoName, initialFile, onToast
         setFocusIdx(nextOpen(chunks, state, focusIdx ?? (back ? chunks.length : -1), back ? -1 : 1));
         return;
       }
-      if (e.target instanceof Element && e.target.closest("input, textarea, select")) return;
+      if (e.target instanceof Element && e.target.closest("input, textarea, select, .mp-trigger, .mp-menu")) return;
       if (ctrl && e.shiftKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
         e.preventDefault();
         const idx = focusIdx ?? nextOpen(chunks, state, -1, 1);

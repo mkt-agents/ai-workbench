@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, XCircle } from "lucide-react";
@@ -189,11 +190,11 @@ export default function TianjiAssistantPage({ active }: { active: boolean }) {
             <div className="setting-item">
               <div className="setting-row">
                 <span className="setting-label">{t("aiHub.taskMode")}</span>
-                <select
+                <Select
                   className="input-field"
                   style={{ width: 160 }}
                   value={pinnedTaskMode ?? ""}
-                  onChange={(e) => setSettings({ aiHubTaskMode: e.target.value || undefined })}
+                  onValueChange={value => setSettings({ aiHubTaskMode: value || undefined })}
                 >
                   <option value="">{t("aiHub.taskModeAuto")}</option>
                   {HARNESS_MODES.filter((option) => option !== "code").map((option) => (
@@ -201,7 +202,7 @@ export default function TianjiAssistantPage({ active }: { active: boolean }) {
                       {t(`aiHub.modeNames.${option}`)}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               <p className="setting-hint">{t("aiHub.taskModeHint")}</p>
             </div>
@@ -216,11 +217,11 @@ export default function TianjiAssistantPage({ active }: { active: boolean }) {
                   >
                     {t("aiHub.profileManage")}
                   </button>
-                  <select
+                  <Select
                     className="input-field"
                     style={{ width: 160 }}
                     value={settings.aiHubProfileId ?? ""}
-                    onChange={(e) => setSettings({ aiHubProfileId: e.target.value || undefined })}
+                    onValueChange={value => setSettings({ aiHubProfileId: value || undefined })}
                   >
                     <option value="">{t("aiHub.profileNone")}</option>
                     {profiles.map((p) => (
@@ -228,7 +229,7 @@ export default function TianjiAssistantPage({ active }: { active: boolean }) {
                         {tHub(p.nameKey || "", { defaultValue: p.name })}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               </div>
               <p className="setting-hint">{t("aiHub.profileHint")}</p>
@@ -436,33 +437,33 @@ export default function TianjiAssistantPage({ active }: { active: boolean }) {
             <div className="setting-item">
               <div className="setting-row">
                 <span className="setting-label">{t("aiHub.contextTokens")}</span>
-                <select
+                <Select
                   className="input-field"
                   style={{ width: 120 }}
                   value={String(settings.agentContextTokens ?? 0)}
-                  onChange={(e) => setSettings({ agentContextTokens: Number(e.target.value) })}
+                  onValueChange={value => setSettings({ agentContextTokens: Number(value) })}
                 >
                   <option value="0">{t("aiHub.contextTokensAuto")}</option>
                   <option value="24000">24k</option>
                   <option value="48000">48k</option>
                   <option value="96000">96k</option>
-                </select>
+                </Select>
               </div>
               <p className="setting-hint">{t("aiHub.contextTokensHint")}</p>
             </div>
             <div className="setting-item">
               <div className="setting-row">
                 <span className="setting-label">{t("aiHub.resultCap")}</span>
-                <select
+                <Select
                   className="input-field"
                   style={{ width: 120 }}
                   value={String(settings.agentResultCap ?? 12000)}
-                  onChange={(e) => setSettings({ agentResultCap: Number(e.target.value) })}
+                  onValueChange={value => setSettings({ agentResultCap: Number(value) })}
                 >
                   <option value="6000">6k</option>
                   <option value="12000">12k</option>
                   <option value="24000">24k</option>
-                </select>
+                </Select>
               </div>
               <p className="setting-hint">{t("aiHub.resultCapHint")}</p>
             </div>

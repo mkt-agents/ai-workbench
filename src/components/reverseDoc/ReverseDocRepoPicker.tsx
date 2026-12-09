@@ -1,3 +1,4 @@
+import Select from "../Select";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { FolderGit2, Loader2 } from "lucide-react";
@@ -97,10 +98,10 @@ export default function ReverseDocRepoPicker(props: Props) {
         </div>
         {mode === "workspace" && <label className="rd-field rd-scan-target">
           <span>{t("field.targetRepo")}</span>
-          <select className="input-field" value={selectedTarget} disabled={busy || !pending.length} onChange={(event) => setTarget(event.target.value)}>
+          <Select className="input-field" value={selectedTarget} disabled={busy || !pending.length} onValueChange={value => setTarget(value)}>
             <option value="">{t("scan.pickTarget")}</option>
             {pending.map((repo) => <option key={repo.path} value={repo.path}>{repo.name} · {repo.path}</option>)}
-          </select>
+          </Select>
           <small>{t("scan.targetHint")}</small>
         </label>}
         {createError && <p className="rd-error" role="alert">{createError}</p>}

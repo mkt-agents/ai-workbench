@@ -93,7 +93,7 @@ export function useF7(enabled: boolean, jump: (dir: 1 | -1) => void, insideModal
     if (!enabled) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "F7" || e.ctrlKey || e.altKey || e.metaKey) return;
-      if ((e.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable='true']")) return;
+      if ((e.target as HTMLElement | null)?.closest("input, textarea, select, .mp-trigger, .mp-menu, [contenteditable='true']")) return;
       if (!insideModal && document.querySelector(".modal-overlay")) return;
       e.preventDefault();
       jump(e.shiftKey ? -1 : 1);

@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Plus, XCircle } from "lucide-react";
@@ -92,15 +93,15 @@ export default function NetExtensionPanel({ active }: { active: boolean }) {
               <div className="net-grid is-single">
                 <div className="net-field is-compact">
                   <span className="setting-label">{t("aiHub.webTier")}</span>
-                  <select
+                  <Select
                     className="input-field"
                     value={settings.agentWebTier || "allowlist"}
-                    onChange={(e) => setSettings({ agentWebTier: e.target.value })}
+                    onValueChange={value => setSettings({ agentWebTier: value })}
                   >
                     <option value="off">{t("aiHub.webTierOff")}</option>
                     <option value="allowlist">{t("aiHub.webTierAllowlist")}</option>
                     <option value="open">{t("aiHub.webTierOpen")}</option>
-                  </select>
+                  </Select>
                   <p className="setting-hint">{t("aiHub.webTierHint")}</p>
                 </div>
                 <div className="net-field">
@@ -132,15 +133,15 @@ export default function NetExtensionPanel({ active }: { active: boolean }) {
               <div className="net-grid is-single">
                 <div className="net-field is-compact">
                   <span className="setting-label">{t("aiHub.webSearchProvider")}</span>
-                  <select
+                  <Select
                     className="input-field"
                     value={settings.agentWebSearchProvider || ""}
-                    onChange={(e) => setSettings({ agentWebSearchProvider: e.target.value })}
+                    onValueChange={value => setSettings({ agentWebSearchProvider: value })}
                   >
                     <option value="">{t("aiHub.webSearchNone")}</option>
                     <option value="brave">{t("aiHub.webSearchBrave")}</option>
                     <option value="tavily">{t("aiHub.webSearchTavily")}</option>
-                  </select>
+                  </Select>
                 </div>
                 <div className="net-field">
                   <span className="setting-label">{t("aiHub.webSearchKey")}</span>

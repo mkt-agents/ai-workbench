@@ -1,3 +1,4 @@
+import Select from "../Select";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -135,10 +136,10 @@ function HashTool() {
       <div className="hash-toolbar">
         <div className="hash-toolbar-group">
           <span className="hash-toolbar-label">{t("hash.algorithm")}</span>
-          <select
+          <Select
             className="hash-select"
             value={algo}
-            onChange={(e) => setAlgo(e.target.value as Algo)}
+            onValueChange={value => setAlgo(value as Algo)}
             disabled={multiAlgo}
           >
             {ALGOS.map((a) => (
@@ -146,7 +147,7 @@ function HashTool() {
                 {a}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
 
         <label className="hash-checkbox">

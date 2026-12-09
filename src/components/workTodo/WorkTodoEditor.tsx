@@ -1,3 +1,4 @@
+import Select from "../Select";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { WorkTask } from "../../core/types";
@@ -56,10 +57,10 @@ export default function WorkTodoEditor({ task, mode = "edit", onSave, onClose, o
               onChange={e => setDraft({ ...draft, workDate: e.target.value || null })} />
             <span id="wt-editor-date-hint" className="setting-hint">{t("noDateHint")}</span></label>
           {mode === "edit" && <label className="work-todo-edit-field"><span className="work-todo-edit-label">{t("status")}</span>
-            <select className="input-field" value={draft.status} disabled={busy} aria-label={t("status")}
-              onChange={e => setDraft({ ...draft, status: e.target.value as WorkTask["status"] })}>
+            <Select className="input-field" value={draft.status} disabled={busy} aria-label={t("status")}
+              onValueChange={value => setDraft({ ...draft, status: value as WorkTask["status"] })}>
               <option value="open">{t("statusOpen")}</option><option value="done">{t("colDone")}</option>
-            </select></label>}
+            </Select></label>}
         </div>
         <label className="work-todo-edit-field"><span className="work-todo-edit-label">{t("tags")}</span>
           <input className="input-field" value={draft.tags} disabled={busy} aria-label={t("tags")} placeholder={t("tagsPlaceholder")}

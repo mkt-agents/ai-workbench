@@ -1,3 +1,4 @@
+import Select from "../Select";
 import { useEffect, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Plus } from "lucide-react";
@@ -41,16 +42,16 @@ export default function WorkTodoComposer({ todayKey, defaultDate, inputRef, onAd
         onChange={e => setTitle(e.target.value)} onKeyDown={e => {
           if (isEnterSubmit(e)) { e.preventDefault(); void submit(); }
         }} />
-      <select className="input-field wt-date-select" aria-label={t("workDate")} value={dateChoice}
-        disabled={busy} onChange={e => {
-          setCustomDate(e.target.value === "custom");
-          setDate(e.target.value === "custom" ? shiftDateKey(todayKey, 2) : e.target.value);
+      <Select className="input-field wt-date-select" aria-label={t("workDate")} value={dateChoice}
+        disabled={busy} onValueChange={value => {
+          setCustomDate(value === "custom");
+          setDate(value === "custom" ? shiftDateKey(todayKey, 2) : value);
         }}>
         <option value={todayKey}>{t("goToday")}</option>
         <option value={shiftDateKey(todayKey, 1)}>{t("tomorrow")}</option>
         <option value="">{t("colBacklog")}</option>
         <option value="custom">{t("customDate")}</option>
-      </select>
+      </Select>
       {dateChoice === "custom" && <input className="input-field wt-date-input" type="date"
         aria-label={t("customDate")} value={date} required disabled={busy} onChange={e => setDate(e.target.value)} />}
       <button className="wt-details-toggle" type="button" aria-expanded={details} disabled={busy}

@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useGlobalStore } from "../core/store";
@@ -134,10 +135,10 @@ function RepoBindingModal({ repoPath, onClose, onSaved }: Props) {
         {accounts.length > 0 && (
           <div className="input-group">
             <label className="input-label">{t("repos.fromAccount")}</label>
-            <select
+            <Select
               className="input-field"
               value={accountId}
-              onChange={(e) => applyAccount(e.target.value)}
+              onValueChange={value => applyAccount(value)}
             >
               <option value="">…</option>
               {accounts.map((a) => (
@@ -147,7 +148,7 @@ function RepoBindingModal({ repoPath, onClose, onSaved }: Props) {
                     : `${a.name} <${a.email}>`}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
         )}
 

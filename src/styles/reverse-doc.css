@@ -129,8 +129,8 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--space-3);
-  padding: var(--space-4);
+  gap: var(--space-3) var(--space-6);
+  padding: var(--space-6) var(--space-4) var(--space-4);
 }
 
 .rd-project-identity {
@@ -152,13 +152,21 @@
 }
 
 .rd-project-select {
-  width: min(250px, 100%);
+  width: clamp(160px, 22cqi, 250px);
+  min-width: 0;
+}
+
+.rd-workspace-selection {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex: 1 1 380px;
   min-width: 0;
 }
 
 .rd-workspace-picker {
   display: flex;
-  flex: 1 1 320px;
+  flex: 0 1 auto;
   flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-2);
@@ -167,7 +175,7 @@
   font-size: 11.5px;
 }
 .rd-workspace-picker > span { flex: none; }
-.rd-project-controls { flex: none; }
+.rd-project-controls { flex: none; gap: var(--space-1); margin-inline-start: auto; }
 
 .rd-workspace-toolbar {
   display: flex;
@@ -177,17 +185,24 @@
   gap: var(--space-2) var(--space-3);
   padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--overlay-1);
+  background: color-mix(in srgb, var(--overlay-1) 60%, transparent);
 }
 
-.rd-workspace-count { white-space: nowrap; color: var(--text-3); }
-.rd-project-controls .rd-remove-workspace { padding-inline: var(--space-2); color: var(--text-3); background: transparent; border-color: transparent; }
-.rd-project-controls .rd-remove-workspace:hover:not(:disabled) { color: var(--red); background: var(--red-dim); }
+.rd-workspace-count { white-space: nowrap; color: var(--text-3); font-size: 10.5px; }
+.rd-page .rd-workspace-add,
+.rd-page .rd-project-settings,
+.rd-page .rd-workspace-more { height: 30px; border-radius: var(--radius-md); }
+.rd-workspace-add { flex-shrink: 0; color: var(--text-2); background: transparent; border-color: transparent; padding-inline: var(--space-2); box-shadow: none; }
+.rd-workspace-add:hover:not(:disabled) { color: var(--text-0); background: var(--overlay-2); }
+.rd-page .rd-workspace-more { width: 30px; color: var(--text-2); background: transparent; box-shadow: none; }
+.rd-workspace-more:hover:not(:disabled) { color: var(--text-0); background: var(--overlay-2); }
 
 .rd-baseline-summary {
   display: grid;
-  gap: var(--space-1);
+  gap: var(--space-2);
   justify-items: end;
+  padding-inline-start: var(--space-6);
+  border-inline-start: 1px solid var(--border-subtle);
 }
 
 .rd-baseline-status {
@@ -196,11 +211,18 @@
   flex-wrap: wrap;
   gap: var(--space-2);
 }
+.rd-page .rd-reset-cursors { height: 28px; color: var(--text-2); background: transparent; box-shadow: none; border-radius: var(--radius-md); }
+.rd-reset-cursors:hover:not(:disabled) { color: var(--text-0); background: var(--overlay-2); }
 
 .rd-baseline-detail {
-  font-size: 11.5px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-1) var(--space-2);
+  font-size: 11px;
   color: var(--text-2);
 }
+.rd-baseline-detail > span + span::before { content: '·'; color: var(--text-3); margin-inline-end: var(--space-2); }
 
 .rd-overview {
   display: grid;
@@ -261,7 +283,6 @@ button.rd-overview-item:hover:not(:disabled) .rd-overview-chevron { color: var(-
   white-space: nowrap;
 }
 .rd-overview-detail { color: var(--text-2); font-size: 11.5px; }
-.rd-reset-cursors { color: var(--text-2); }
 
 .rd-history-list svg,
 .rd-file svg,
@@ -1257,9 +1278,13 @@ button.rd-overview-item:hover:not(:disabled) .rd-overview-chevron { color: var(-
 
   .rd-review-grid { grid-template-columns: 1fr; }
   .rd-task-groups { grid-template-columns: 1fr; }
-  .rd-baseline-summary { justify-items: start; width: 100%; }
+  .rd-project-top { gap: var(--space-3); padding-top: var(--space-4); }
+  .rd-baseline-summary { justify-items: start; width: 100%; padding-inline-start: 0; padding-top: var(--space-3); border-inline-start: 0; border-top: 1px solid var(--border-subtle); }
+  .rd-baseline-detail { justify-content: flex-start; }
+  .rd-workspace-selection { flex: 1 1 100%; gap: var(--space-2); }
   .rd-workspace-picker { width: 100%; }
-  .rd-workspace-picker > span { display: none; }
+  .rd-workspace-picker { flex: 1; }
+  .rd-workspace-picker > span:first-child { display: none; }
   .rd-workspace-toolbar .rd-project-select { width: auto; flex: 1; }
 
   .rd-review-files {

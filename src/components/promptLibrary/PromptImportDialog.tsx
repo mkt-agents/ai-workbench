@@ -1,3 +1,4 @@
+import Select from "../Select";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, Upload } from "lucide-react";
@@ -28,9 +29,9 @@ export default function PromptImportDialog({ plan, busy, error, onClose, onImpor
     <ModalTitleRow title={t("library.importPreview")} onClose={onClose} disabled={busy} />
     <div className="pl-import-summary"><span>{t("library.importNew", { count: plan.additions.length })}</span><span>{t("library.importDuplicate", { count: plan.duplicates })}</span>
       <span>{t("library.importConflict", { count: plan.conflicts.length })}</span>{plan.invalid > 0 && <span>{t("library.importInvalid", { count: plan.invalid })}</span>}</div>
-    {plan.conflicts.length > 0 && <label className="pl-field"><span>{t("library.conflictPolicy")}</span><select className="input-field" value={mode} disabled={busy} onChange={event => setMode(event.target.value as "rename" | "skip")}>
+    {plan.conflicts.length > 0 && <label className="pl-field"><span>{t("library.conflictPolicy")}</span><Select className="input-field" value={mode} disabled={busy} onValueChange={value => setMode(value as "rename" | "skip")}>
       <option value="rename">{t("library.renameConflicts")}</option><option value="skip">{t("library.skipConflicts")}</option>
-    </select></label>}
+    </Select></label>}
     <ul className="pl-import-list">{[...plan.additions, ...plan.conflicts].map((prompt, index) => <li key={index}><b>{prompt.name}</b><span>{t(index < plan.additions.length ? "library.willAdd" : mode === "rename" ? "library.willRename" : "library.willSkip")}</span></li>)}</ul>
     {count === 0 && <p className="pl-muted">{t("library.importNothing")}</p>}
     {error && <p className="pl-error" role="alert">{error}</p>}

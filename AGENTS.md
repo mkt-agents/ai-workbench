@@ -153,6 +153,7 @@ $env:TEMP = (Resolve-Path .build-tmp).Path; $env:TMP = $env:TEMP; npm run build
 
 - **组件**：`src/components/` 单文件单组件（PascalCase `.tsx`）；页面级组件与 Modal 平铺；弹窗外壳统一用 `ModalTitleRow`（Esc/关闭/busy 规则）+ 确认框走 `ConfirmModal` 的 `useConfirm` / `useConfirmChoice`（不要手写 `window.confirm`）。
 - **状态**：业务数据一律经 Zustand `store.ts` → `storage.ts`（`db_load`/`db_save`）持久化；仅 UI 偏好（settings）走 localStorage persist，键 `workbench-settings`。乐观更新用 `optimisticUpdate`，invoke 封装用 `tauriInvoke` / `withTable`。
+- **下拉选择统一**：单选使用 `src/components/Select.tsx`（`value` + `onValueChange`，支持原有 `option` / `optgroup` JSX、数字/空值/禁用项），不再新增原生 `<select>`；长列表与分组列表自动提供搜索。复杂带提示/图标/徽标的单选使用共享 `GroupedSelect`，多选使用 `MultiSelectDropdown`，浮层样式集中 `src/styles/select.css`。弹窗内浮层走 portal，保留焦点与键盘操作；全局快捷键将 `.mp-trigger` / `.mp-menu` 视为输入控件。
 - **IPC 透传**：前端调用优先经 `src/core/store/invocations.ts`（薄封装），不要在组件里散落裸 `invoke` 字符串重复定义。
 - **Rust**：按域拆 `*_commands.rs`；注册三件套缺一不可（实现 → `lib.rs` `mod` + `invoke_handler` → 前端 invocations）。错误结构化用 `config.rs` 的 `ErrorCode` / `WorkbenchError`。
 - **命名**：TS camelCase / 接口 PascalCase；Rust snake_case；DB 列 snake_case；Tauri 命令 snake_case 动词开头（`git_commit`、`run_test`）；事件 kebab-case（`generate-text-chunk`、`test-run-output`）。

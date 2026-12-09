@@ -42,5 +42,9 @@
     "DSH_INSTALL_FAILED": "安装 DeepSeek 失败",
     "INVALID_INPUT": "输入无效",
     "INTERNAL_ERROR": "内部错误，请稍后重试"
+  },
+  "select": {
+    "search": "搜索选项…",
+    "empty": "没有匹配的选项"
   }
 }

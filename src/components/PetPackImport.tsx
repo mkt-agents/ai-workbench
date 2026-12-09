@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
@@ -190,12 +191,12 @@ export default function PetPackImport({ onClose, onApplied }: Props) {
                   <div className="pet-import-cell-thumb">
                     <CellThumb cell={cell} />
                   </div>
-                  <select
+                  <Select
                     className="input-field"
                     value={slots[i] ?? ""}
-                    onChange={(e) => {
+                    onValueChange={value => {
                       setSlots(
-                        slots.map((s, j) => (j === i ? ((e.target.value || null) as CellAssignment) : s)),
+                        slots.map((s, j) => (j === i ? ((value || null) as CellAssignment) : s)),
                       );
                       // 预览是按旧的分配算出来的：改了就得作废，否则「保存」会存下那张旧图
                       setPreview(null);
@@ -207,7 +208,7 @@ export default function PetPackImport({ onClose, onApplied }: Props) {
                         {slotLabel(slot)}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               ))}
             </div>

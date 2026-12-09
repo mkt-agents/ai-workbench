@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -1042,10 +1043,10 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
               {!detecting && !installed && !installing && (
                 <>
                   {versions.length > 0 && (
-                    <select
+                    <Select
                       className="dsh-version-select"
                       value={selectedVersion}
-                      onChange={(e) => setSelectedVersion(e.target.value)}
+                      onValueChange={value => setSelectedVersion(value)}
                       aria-label={t("dsh.install")}
                     >
                       {versions.map((v) => (
@@ -1053,7 +1054,7 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
                           {v}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   )}
                   <button
                     type="button"

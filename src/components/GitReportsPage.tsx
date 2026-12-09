@@ -1,3 +1,4 @@
+import Select from "./Select";
 /**
  * The "报告" sub-tab: a workspace-grouped repo tree on the left, the regression
  * report panel on the right. Selecting a workspace node = a merged folder report;
@@ -5,9 +6,9 @@
  * remounted on selection change — it resets itself via its target key, so a slow
  * collect/AI from the previous target can't bleed into the new one.
  */
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useDeferredValue, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, ClipboardList, Folder, GitBranch } from "lucide-react";
+import { ChevronDown, ChevronRight, ClipboardList, Folder, GitBranch, Search, X } from "lucide-react";
 import { useGlobalStore } from "../core/store";
 import { getRepoSnapshot, refreshRepos, subscribeRepos } from "../core/gitCache";
 import { buildRepoGroups, REPOS_COLLAPSED_KEY } from "../core/repoGroups";
@@ -35,6 +36,9 @@ export default function GitReportsPage({ active = true, target, onTargetChange }
 
   const recentProjects = useGlobalStore((s) => s.recentProjects);
   const gitWorkspaces = useGlobalStore((s) => s.gitWorkspaces);
+  const currentGitRepo = useGlobalStore((s) => s.settings.currentGitRepo);
+  const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const loadRecentProjects = useGlobalStore((s) => s.loadRecentProjects);
   const loadWorkspaces = useGlobalStore((s) => s.loadWorkspaces);
   const summaries = useSyncExternalStore(subscribeRepos, getRepoSnapshot);
@@ -57,7 +61,24 @@ export default function GitReportsPage({ active = true, target, onTargetChange }
     if (paths.length > 0) void refreshRepos(paths).catch(() => {});
   }, [active, recentProjects.length, gitWorkspaces.length, loadRecentProjects, loadWorkspaces]);
 
-  const groups = useMemo(() => buildRepoGroups(gitWorkspaces, recentProjects), [gitWorkspaces, recentProjects]);
+  const allGroups = useMemo(() => buildRepoGroups(gitWorkspaces, recentProjects), [gitWorkspaces, recentProjects]);
+  const groups = useMemo(() => buildRepoGroups(gitWorkspaces, recentProjects, deferredQuery), [gitWorkspaces, recentProjects, deferredQuery]);
+  useEffect(() => {
+    if (!active || target || !currentGitRepo || summaries[currentGitRepo]?.isGit !== true) return;
+    onTargetChange({ kind: "repo", path: currentGitRepo });
+  }, [active, target, currentGitRepo, summaries, onTargetChange]);
+  const targetGroup = target?.kind === "folder" && target.paths.length > 0 ? allGroups.find((g) => {
+    const paths = g.projects.filter((p) => summaries[p.path]?.isGit).map((p) => p.path);
+    return (g.workspace?.name ?? t("workspace.other")) === target.name && paths.length === target.paths.length && paths.every((path) => target.paths.includes(path));
+  }) : undefined;
+  const targetValue = target?.kind === "repo" ? `repo:${target.path}` : targetGroup ? `folder:${targetGroup.key}` : target?.kind === "folder" ? "subset" : "";
+  const chooseTarget = (value: string) => {
+    if (value.startsWith("repo:")) onTargetChange({ kind: "repo", path: value.slice(5) });
+    else {
+      const g = allGroups.find((group) => group.key === value.slice(7));
+      if (g) onTargetChange({ kind: "folder", name: g.workspace?.name ?? t("workspace.other"), paths: g.projects.filter((p) => summaries[p.path]?.isGit).map((p) => p.path) });
+    }
+  };
 
   const toggleCollapsed = (key: string) =>
     setCollapsed((prev) => {
@@ -71,6 +92,8 @@ export default function GitReportsPage({ active = true, target, onTargetChange }
     <div className="git-reports-page">
       <div className="tr-split">
         <aside className="tr-tree">
+          <div className="tr-tree-toolbar"><span>{t("studio.reportScope")}</span><div className="git-report-search"><Search size={13} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("repos.searchRepos")} aria-label={t("studio.searchReportRepos")} />{query && <button type="button" onClick={() => setQuery("")} aria-label={t("repos.clearSearch")}><X size={12} /></button>}</div></div>
+          <div className="tr-tree-list">
           {groups.length === 0 && (
             <div className="tr-tree-empty">
               <ClipboardList size={18} />
@@ -78,7 +101,7 @@ export default function GitReportsPage({ active = true, target, onTargetChange }
             </div>
           )}
           {groups.map((g) => {
-            const isCollapsed = collapsed.has(g.key);
+            const isCollapsed = collapsed.has(g.key) && !deferredQuery.trim() && !(target?.kind === "repo" && g.projects.some((p) => p.path === target.path));
             const name = g.workspace ? g.workspace.name : t("workspace.other");
             const pending = g.projects.some((p) => !summaries[p.path]);
             const gitPaths = g.projects.filter((p) => summaries[p.path]?.isGit).map((p) => p.path);
@@ -153,7 +176,9 @@ export default function GitReportsPage({ active = true, target, onTargetChange }
               </div>
             );
           })}
+          </div>
         </aside>
+        <div className="git-report-target-select"><Select className="input-field" value={targetValue} onValueChange={value => chooseTarget(value)} aria-label={t("studio.reportScope")}><option value="">{t("reports.empty")}</option>{target?.kind === "folder" && !targetGroup && <option value="subset">{t("studio.selectedReportRepos", { count: target.paths.length, name: target.name })}</option>}{allGroups.map((g) => <optgroup key={g.key} label={g.workspace?.name ?? t("workspace.other")}><option value={`folder:${g.key}`}>{t("studio.entireWorkspace")}</option>{g.projects.map((p) => <option key={p.path} value={`repo:${p.path}`} disabled={summaries[p.path]?.isGit === false}>{p.name || p.path}</option>)}</optgroup>)}</Select></div>
 
         <div className="tr-report-main">
           {target ? (

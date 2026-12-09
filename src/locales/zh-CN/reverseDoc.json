@@ -45,7 +45,7 @@
     "chooseFolder": "选择工作区文件夹", "useCurrentRepo": "使用当前 Git 仓库", "addWorkspace": "添加工作区", "removeWorkspace": "移除工作区", "settings": "项目设置",
     "baseline": "生成概览基线", "baselineExhaustive": "生成完整基线", "incremental": "立即增量更新", "backfill": "按日期回填", "startBackfill": "开始回填",
     "cancel": "取消运行", "retry": "重试运行", "discard": "结束本次运行", "finish": "写入旧草稿", "review": "查看旧草稿", "details": "查看详情", "back": "返回工作台",
-    "resetCursors": "重置采集点",
+    "resetCursors": "重置采集点", "workspaceActions": "工作区更多操作",
     "refresh": "刷新", "close": "关闭", "save": "保存设置", "addSource": "添加来源仓库", "removeSource": "移除 {{path}}", "clearWebhook": "移除地址", "keepWebhook": "保留地址"
   },
   "backfill": { "hint": "收集开始日期至结束日期（含首尾）的源码提交。回填会更新本地文档，保留现有增量起点。", "start": "开始日期", "end": "结束日期", "invalid": "请选择不早于开始日期的结束日期。", "quickDates": "快捷日期", "recent": "最近", "days": "{{count}}天", "quickHint": "最近 {{count}} 天，包含今天，按本机日期计算" },

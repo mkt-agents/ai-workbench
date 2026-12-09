@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -1224,15 +1225,15 @@ export default function WecomSettingsCard() {
                 label={t("wecom.engineLabel")}
                 control={
                   <>
-                    <select
+                    <Select
                       className="input-field wecom-split"
                       value={engine}
                       disabled={busy}
-                      onChange={(e) => void push({ wecomEngine: e.target.value })}
+                      onValueChange={value => void push({ wecomEngine: value })}
                     >
                       <option value="tianji">{t("wecom.engineTianji")}</option>
                       <option value="dsh">{t("wecom.engineDsh")}</option>
-                    </select>
+                    </Select>
                     {engine === "dsh" ? (
                       <>
                         <span
@@ -1345,11 +1346,11 @@ export default function WecomSettingsCard() {
                       groups={tianjiModelGroups}
                       onChange={(next) => void push({ wecomTianjiModel: next })}
                     />
-                    <select
+                    <Select
                       className="input-field wecom-split-effort"
                       value={settings.wecomTianjiThinking ?? ""}
                       disabled={busy || !tianjiThinkingEnabled}
-                      onChange={(e) => void push({ wecomTianjiThinking: e.target.value })}
+                      onValueChange={value => void push({ wecomTianjiThinking: value })}
                     >
                       <option value="">{t("wecom.tianjiThinkingDefault")}</option>
                       {THINKING_LEVELS.map((level) => (
@@ -1357,7 +1358,7 @@ export default function WecomSettingsCard() {
                           {t(`wecom.tianjiThinking.${level}`)}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   </>
                 }
                 hint={
@@ -1394,11 +1395,11 @@ export default function WecomSettingsCard() {
                       }))}
                       onChange={(next) => void push({ wecomDshModel: next })}
                     />
-                    <select
+                    <Select
                       className="input-field wecom-split-effort"
                       value={settings.wecomDshEffort ?? ""}
                       disabled={busy || catalogBusy || !catalog?.effort}
-                      onChange={(e) => void push({ wecomDshEffort: e.target.value })}
+                      onValueChange={value => void push({ wecomDshEffort: value })}
                     >
                       <option value="">{t("wecom.dshEffortDefault")}</option>
                       {(catalog?.effort?.options ?? [])
@@ -1408,7 +1409,7 @@ export default function WecomSettingsCard() {
                             {option.name || option.value}
                           </option>
                         ))}
-                    </select>
+                    </Select>
                     {/* 模型 / 思考强度 / 刷新 三件套同在控件行，说明只留一句放下面 */}
                     <button
                       type="button"
@@ -1482,17 +1483,17 @@ export default function WecomSettingsCard() {
             <Row
               label={t("wecom.answerMode")}
               control={
-                <select
+                <Select
                   className="input-field wecom-split"
                   value={settings.wecomAnswerMode ?? "auto"}
-                  onChange={(e) => void push({ wecomAnswerMode: e.target.value })}
+                  onValueChange={value => void push({ wecomAnswerMode: value })}
                 >
                   <option value="auto">{t("wecom.answerMode.auto")}</option>
                   <option value="doc">{t("wecom.answerMode.doc")}</option>
                   <option value="doc_code">{t("wecom.answerMode.docCode")}</option>
                   <option value="code">{t("wecom.answerMode.code")}</option>
                   <option value="linked">{t("wecom.answerMode.linked")}</option>
-                </select>
+                </Select>
               }
               hint={<Hint summary={t("wecom.answerModeHintShort")} details={t("wecom.answerModeHint")} />}
             />
@@ -1706,11 +1707,11 @@ export default function WecomSettingsCard() {
               <Row
                 label={t("wecom.permission")}
                 control={
-                  <select
+                  <Select
                     className="input-field"
                     value={settings.wecomPermission ?? "read"}
-                    onChange={(e) => {
-                      const v = e.target.value;
+                    onValueChange={value => {
+                      const v = value;
                       if (v === "full") {
                         void (async () => {
                           const ok = await confirm({
@@ -1729,7 +1730,7 @@ export default function WecomSettingsCard() {
                     <option value="workspace">{t("wecom.perm.workspace")}</option>
                     <option value="review">{t("wecom.perm.review")}</option>
                     <option value="full">{t("wecom.perm.full")}</option>
-                  </select>
+                  </Select>
                 }
                 hint={
                   engine === "dsh" ? (
@@ -1741,19 +1742,19 @@ export default function WecomSettingsCard() {
               <Row
                 label={t("wecom.maxJobs")}
                 control={
-                  <select
+                  <Select
                     className="input-field"
                     aria-label={t("wecom.maxJobs")}
                     value={maxJobs}
                     disabled={busy}
-                    onChange={(e) => void push({ wecomMaxJobs: Number(e.target.value) })}
+                    onValueChange={value => void push({ wecomMaxJobs: Number(value) })}
                   >
                     {maxJobsChoices.map((n) => (
                       <option key={n} value={n}>
                         {n}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 }
                 hint={<Hint summary={t("wecom.maxJobsHintShort")} details={t("wecom.maxJobsHint")} />}
               />
@@ -1915,21 +1916,19 @@ export default function WecomSettingsCard() {
               <Row
                 label={t("wecom.skywalkingTimezone")}
                 control={
-                  <select
+                  <Select
                     className="input-field"
                     aria-label={t("wecom.skywalkingTimezone")}
                     value={skywalkingProfile.timezoneOffsetMinutes ?? ""}
                     disabled={busy}
-                    onChange={(e) =>
-                      void push(
+                    onValueChange={value => void push(
                         buildWecomSkywalkingPatch(useGlobalStore.getState().settings, {
                           profilePatch: {
                             timezoneOffsetMinutes:
-                              e.target.value === "" ? undefined : Number(e.target.value),
+                              value === "" ? undefined : Number(value),
                           },
                         }),
-                      )
-                    }
+                      )}
                   >
                     <option value="">{t("wecom.skywalkingTimezoneLocal")}</option>
                     <option value={0}>UTC</option>
@@ -1938,7 +1937,7 @@ export default function WecomSettingsCard() {
                     <option value={330}>UTC+5:30</option>
                     <option value={-300}>UTC-5</option>
                     <option value={-480}>UTC-8</option>
-                  </select>
+                  </Select>
                 }
                 hint={<p className="setting-hint">{t("wecom.skywalkingTimezoneHint")}</p>}
               />
@@ -1993,16 +1992,16 @@ export default function WecomSettingsCard() {
             <Row
               label={t("wecom.dmPolicy")}
               control={
-                <select
+                <Select
                   className="input-field"
                   value={settings.wecomDmPolicy ?? "pairing"}
-                  onChange={(e) => void push({ wecomDmPolicy: e.target.value })}
+                  onValueChange={value => void push({ wecomDmPolicy: value })}
                 >
                   <option value="pairing">{t("wecom.policy.pairing")}</option>
                   <option value="allowlist">{t("wecom.policy.allowlist")}</option>
                   <option value="open">{t("wecom.policy.open")}</option>
                   <option value="disabled">{t("wecom.policy.disabled")}</option>
-                </select>
+                </Select>
               }
             />
 
@@ -2042,15 +2041,15 @@ export default function WecomSettingsCard() {
             <Row
               label={t("wecom.groupPolicy")}
               control={
-                <select
+                <Select
                   className="input-field"
                   value={settings.wecomGroupPolicy ?? "allowlist"}
-                  onChange={(e) => void push({ wecomGroupPolicy: e.target.value })}
+                  onValueChange={value => void push({ wecomGroupPolicy: value })}
                 >
                   <option value="allowlist">{t("wecom.policy.allowlist")}</option>
                   <option value="open">{t("wecom.policy.open")}</option>
                   <option value="disabled">{t("wecom.policy.disabled")}</option>
-                </select>
+                </Select>
               }
             />
 

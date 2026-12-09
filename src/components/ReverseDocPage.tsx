@@ -1,10 +1,11 @@
+import Select from "./Select";
 import { useCallback, useEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   BookOpen, CalendarDays, Check, ChevronRight, Clock3, Cpu, FileText, History,
-  FolderGit2, FolderOpen, Layers, Loader2, Play, Plus, RotateCcw, Settings2, Trash2, TriangleAlert,
+  FolderGit2, FolderOpen, Layers, Loader2, MoreHorizontal, Play, Plus, RotateCcw, Settings2, Trash2, TriangleAlert,
 } from "lucide-react";
 import { useGlobalStore } from "../core/store";
 import { projectNameFromPath } from "../core/pathUtils";
@@ -18,6 +19,7 @@ import {
 } from "../lib/reverseDoc";
 import { useConfirm } from "./ConfirmModal";
 import ModalTitleRow from "./ModalTitleRow";
+import DropdownMenu from "./DropdownMenu";
 import ReverseDocRunReview from "./reverseDoc/ReverseDocRunReview";
 import ReverseDocSettings, { type ReverseDocSettingsSection } from "./reverseDoc/ReverseDocSettings";
 import ReverseDocRepoPicker from "./reverseDoc/ReverseDocRepoPicker";
@@ -469,20 +471,24 @@ export default function ReverseDocPage() {
         <>
           <section className="card rd-project" aria-label={t("project.label")}>
             <div className="rd-workspace-toolbar">
+              <div className="rd-workspace-selection">
               <label className="rd-workspace-picker">
                 <span>{t("project.switch")}</span>
-                <select className="input-field rd-project-select" aria-label={t("project.switch")} value={config.id} disabled={workspaceBusy} onChange={(event) => selectWorkspace(event.target.value)}>
+                <Select className="input-field rd-project-select" aria-label={t("project.switch")} value={config.id} disabled={workspaceBusy} onValueChange={value => selectWorkspace(value)}>
                   {projects.map(({ config: item }) => <option key={item.id} value={item.id}>
                     {projects.some(({ config: other }) => other.id !== item.id && other.name === item.name)
                       ? `${item.name} · ${item.workspacePath || item.repoPath}` : item.name}
                   </option>)}
-                </select>
+                </Select>
                 <span className="rd-workspace-count">{t("project.workspaceCount", { count: projects.length })}</span>
               </label>
+                <button type="button" className="btn btn-ghost btn-small rd-workspace-add" disabled={workspaceBusy} onClick={() => void chooseProject()}><Plus size={14} />{t("action.addWorkspace")}</button>
+              </div>
               <div className="rd-actions rd-project-controls">
-                <button type="button" className="btn btn-secondary btn-small" disabled={workspaceBusy} onClick={() => void chooseProject()}><Plus size={14} />{t("action.addWorkspace")}</button>
-                <button type="button" className="btn btn-secondary btn-small" aria-haspopup="dialog" disabled={workspaceBusy} onClick={(event) => openSettings("repositories", event.currentTarget)}><Settings2 size={14} />{t("action.settings")}</button>
-                <button type="button" className="btn btn-ghost btn-small rd-remove-workspace" aria-label={t("action.removeWorkspace")} disabled={cannotRemove} title={cannotRemove && !workspaceBusy ? t("project.removeBusy") : t("action.removeWorkspace")} onClick={() => void removeWorkspace()}><Trash2 size={14} /></button>
+                <button type="button" className="btn btn-secondary btn-small rd-project-settings" aria-haspopup="dialog" disabled={workspaceBusy} onClick={(event) => openSettings("repositories", event.currentTarget)}><Settings2 size={14} />{t("action.settings")}</button>
+                <DropdownMenu label={t("action.workspaceActions")} triggerClassName="btn btn-ghost btn-icon rd-workspace-more" disabled={workspaceBusy} portal items={[
+                  { label: t("action.removeWorkspace"), icon: <Trash2 size={14} />, danger: true, disabled: cannotRemove, onClick: () => void removeWorkspace() },
+                ]}><MoreHorizontal size={17} /></DropdownMenu>
               </div>
             </div>
             <div className="rd-project-top">
@@ -496,15 +502,14 @@ export default function ReverseDocPage() {
                   <span className="rd-status" data-status={project.baselineReady ? "ready" : "uninitialized"}>
                     {t(project.baselineReady ? "metric.baselineReady" : "status.uninitialized")}
                   </span>
-                  {project.baselineReady && cursorCount > 0 && (
-                    <button type="button" className="btn btn-ghost btn-small rd-reset-cursors" aria-haspopup="dialog" disabled={blocked || !!activeRun} onClick={() => void resetCursors()}>
-                      <RotateCcw size={13} />{t("action.resetCursors")}
-                    </button>
-                  )}
+                  <button type="button" className="btn btn-ghost btn-small rd-reset-cursors" aria-haspopup="dialog"
+                    disabled={!project.baselineReady || cursorCount === 0 || blocked || !!activeRun} onClick={() => void resetCursors()}>
+                    <RotateCcw size={13} />{t("action.resetCursors")}
+                  </button>
                 </div>
                 <p className="rd-baseline-detail">
-                  {t("project.repoCount", { count: config.sources.length })}
-                  {project.baselineReady && ` · ${cursorCount ? t("metric.cursorCount", { count: cursorCount }) : t("metric.noCheckpoints")}`}
+                  <span>{t("project.repoCount", { count: config.sources.length })}</span>
+                  {project.baselineReady && <span>{cursorCount ? t("metric.cursorCount", { count: cursorCount }) : t("metric.noCheckpoints")}</span>}
                 </p>
               </div>
             </div>

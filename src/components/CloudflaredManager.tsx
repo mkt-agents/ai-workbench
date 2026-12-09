@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -1040,17 +1041,17 @@ function CloudflaredManager() {
                 <label className="input-label" htmlFor="cf-protocol">
                   {t("protocol")}
                 </label>
-                <select
+                <Select
                   className="input-field"
                   id="cf-protocol"
                   value={protocol}
-                  onChange={(event) => handleProtocolChange(event.target.value)}
+                  onValueChange={value => handleProtocolChange(value)}
                   disabled={disabled}
                 >
                   <option value="auto">{t("protocolAuto")}</option>
                   <option value="http2">{t("protocolHttp2")}</option>
                   <option value="quic">{t("protocolQuic")}</option>
-                </select>
+                </Select>
                 <p className="cf-muted">{t("protocolHint")}</p>
               </div>
               <div className="cf-binary-settings">

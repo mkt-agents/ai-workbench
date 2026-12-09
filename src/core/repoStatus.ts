@@ -12,9 +12,9 @@ import type { GitRepoConfig, RecentProject, RepoBatchItem } from "./types";
  * 「待同步」 made it impossible to pick the repos a batch pull or batch push should
  * target. A stored `sync` value from before the split falls back to `all`.
  */
-export type RepoFilter = "all" | "dirty" | "behind" | "ahead" | "identity";
+export type RepoFilter = "all" | "dirty" | "behind" | "ahead" | "identity" | "attention";
 
-export const REPO_FILTERS: RepoFilter[] = ["all", "dirty", "behind", "ahead", "identity"];
+export const REPO_FILTERS: RepoFilter[] = ["all", "dirty", "behind", "ahead", "attention"];
 
 export type RepoFlags = {
   dirty: boolean;
@@ -22,6 +22,7 @@ export type RepoFlags = {
   ahead: boolean;
   identityIssue: boolean;
   invalid: boolean;
+  attention: boolean;
 };
 
 export function identityMatches(
@@ -46,16 +47,17 @@ export function repoFlags(
   s: RepoBatchItem | undefined,
   preset: GitRepoConfig | undefined
 ): RepoFlags {
-  if (!s) return { dirty: false, behind: false, ahead: false, identityIssue: false, invalid: false };
-  if (!s.isGit) return { dirty: false, behind: false, ahead: false, identityIssue: false, invalid: true };
+  if (!s) return { dirty: false, behind: false, ahead: false, identityIssue: false, invalid: false, attention: false };
+  if (!s.isGit) return { dirty: false, behind: false, ahead: false, identityIssue: false, invalid: true, attention: true };
   const actual = { name: s.userName || "", email: s.userEmail || "" };
-  const noIdentity = !actual.name.trim() && !actual.email.trim();
+  const identityIssue = !actual.name.trim() || !actual.email.trim() || (!!preset && !identityMatches(actual, preset));
   return {
     dirty: s.dirtyCount > 0,
     behind: s.behind > 0 && s.hasUpstream,
     ahead: isPushable(s),
-    identityIssue: noIdentity || (!!preset && !identityMatches(actual, preset)),
+    identityIssue,
     invalid: false,
+    attention: identityIssue || !!s.error || !!s.operation || (s.conflictCount ?? 0) > 0,
   };
 }
 
@@ -69,6 +71,8 @@ export function matchesFilter(flags: RepoFlags, filter: RepoFilter): boolean {
       return flags.ahead;
     case "identity":
       return flags.identityIssue;
+    case "attention":
+      return flags.attention;
     default:
       return true;
   }
@@ -76,14 +80,15 @@ export function matchesFilter(flags: RepoFlags, filter: RepoFilter): boolean {
 
 function rank(flags: RepoFlags, isCurrent: boolean): number {
   if (isCurrent) return 0;
-  if (flags.dirty) return 1;
-  if (flags.behind || flags.ahead) return 2;
-  return 3;
+  if (flags.attention) return 1;
+  if (flags.dirty) return 2;
+  if (flags.behind || flags.ahead) return 3;
+  return 4;
 }
 
 const displayName = (p: RecentProject) => p.name || projectNameFromPath(p.path);
 
-/** Current repo → dirty → needs sync → the rest; ties by name. Returns a new array. */
+/** Current repo → needs attention → dirty → needs sync → the rest; ties by name. */
 export function sortProjects(
   projects: RecentProject[],
   summaries: Record<string, RepoBatchItem>,
@@ -118,7 +123,7 @@ export function summarizeGroup(
   return out;
 }
 
-/** Per-filter counts over the whole list (search does not narrow them). */
+/** Per-filter counts over the caller's scoped and searched list, before status filtering. */
 export function countByFilter(
   projects: RecentProject[],
   summaries: Record<string, RepoBatchItem>,
@@ -130,6 +135,7 @@ export function countByFilter(
     behind: 0,
     ahead: 0,
     identity: 0,
+    attention: 0,
   };
   for (const p of projects) {
     const f = repoFlags(summaries[p.path], findPreset(p.path, presets));
@@ -137,6 +143,7 @@ export function countByFilter(
     if (matchesFilter(f, "behind")) out.behind++;
     if (matchesFilter(f, "ahead")) out.ahead++;
     if (matchesFilter(f, "identity")) out.identity++;
+    if (matchesFilter(f, "attention")) out.attention++;
   }
   return out;
 }

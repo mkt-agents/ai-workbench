@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Select from "./Select";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -12,6 +13,7 @@ import {
   GitMerge,
   History,
   List,
+  MoreHorizontal,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -46,6 +48,7 @@ import {
   statusClass,
   type ChangeGroupId,
 } from "../lib/changeTree";
+import DropdownMenu from "./DropdownMenu";
 import ChangeFileTree, {
   type ChangeFileRepo,
   type ChangeViewMode,
@@ -259,6 +262,8 @@ type BusyAction = "commit" | "commitPush" | "push" | "pull" | "rollback" | "stas
 
 type Props = {
   active: boolean;
+  toolbarContext?: ReactNode;
+  focusRequest?: { path: string; id: number };
   onToast: (type: "success" | "error", text: string) => void;
   refreshNonce?: number;
   onUndoLastCommit?: () => void;
@@ -271,8 +276,6 @@ type Props = {
   selectedModelId: string;
   /** Notifies parent when the user picks a different model. */
   onModelChange: (id: string) => void;
-  /** Workspace name while a group filter is active; null means "follow the repo". */
-  onScopeLabel?: (label: string | null) => void;
 };
 
 type ModelSelectorProps = {
@@ -284,77 +287,17 @@ type ModelSelectorProps = {
 
 export function ModelSelector({ models, selectedId, onChange, disabled }: ModelSelectorProps) {
   const { t } = useTranslation("git");
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
   const active = models.find((m) => m.id === selectedId) ?? models[0];
-
-  useEffect(() => {
-    if (!open) return;
-    const onOutside = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onOutside);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onOutside);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  return (
-    <div className="prompt-model-wrap" ref={ref}>
-      <button
-        type="button"
-        className="prompt-model-trigger"
-        disabled={disabled}
-        aria-expanded={open}
-        aria-label={t("commit.aiModel")}
-        title={active ? `${active.name} — ${active.model}` : t("commit.aiModel")}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <Bot size={12} className="prompt-model-icon" aria-hidden />
-        <span className="prompt-model-trigger-label">
-          {active?.name || t("commit.aiModel")}
-        </span>
-        <ChevronDown size={12} />
-      </button>
-
-      {open && (
-        <div className="prompt-model-menu" role="listbox">
-          <div className="prompt-model-menu-list">
-            {models.map((m) => {
-              const isActive = m.id === selectedId;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`prompt-model-item${isActive ? " is-active" : ""}`}
-                  onClick={() => {
-                    onChange(m.id);
-                    setOpen(false);
-                  }}
-                  role="option"
-                  aria-selected={isActive}
-                  title={`${m.name} — ${m.model}`}
-                >
-                  <span className="prompt-model-item-name">{m.name}</span>
-                  <span className="prompt-model-item-id">{m.model}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  );
+  return <DropdownMenu label={t("commit.aiModel")} triggerClassName="prompt-model-trigger" disabled={disabled} portal align="start"
+    items={models.map((model) => ({ label: `${model.name} · ${model.model}`, icon: model.id === active?.id ? <Check size={13} /> : <Bot size={13} />, onClick: () => onChange(model.id) }))}>
+    <Bot size={12} className="prompt-model-icon" aria-hidden /><span className="prompt-model-trigger-label">{active?.name || t("commit.aiModel")}</span><ChevronDown size={12} />
+  </DropdownMenu>;
 }
 
 function CommitChangelist({
   active,
+  toolbarContext,
+  focusRequest,
   onToast,
   refreshNonce = 0,
   onUndoLastCommit,
@@ -364,9 +307,9 @@ function CommitChangelist({
   selectedModel,
   selectedModelId,
   onModelChange,
-  onScopeLabel,
 }: Props) {
   const { t } = useTranslation("git");
+  const consumedFocus = useRef<number | null>(null);
   const confirm = useConfirm();
   const confirmChoice = useConfirmChoice();
   const { askPushPreview, pushPreviewDialog } = usePushPreview();
@@ -407,6 +350,8 @@ function CommitChangelist({
   const [progress, setProgress] = useState<{ done: number; total: number; label?: string } | null>(null);
   const [message, setMessage] = useState(() => readStoredString(CL_DRAFT_KEY));
   const [amend, setAmend] = useState(false);
+  const [pushAfterCommit, setPushAfterCommit] = useState(false);
+  const [compactView, setCompactView] = useState<"files" | "diff" | "commit">("files");
   const [recentOpen, setRecentOpen] = useState(false);
   const [recentSubjects, setRecentSubjects] = useState<string[]>([]);
   const [stashes, setStashes] = useState<Array<{ index: number; message: string }>>([]);
@@ -571,21 +516,34 @@ function CommitChangelist({
   // The dropdown is a workspace scope. The header "当前" and the identity row
   // follow it, so picking car-trade stops showing a repo that lives elsewhere.
   useEffect(() => {
-    if (filter === "all") {
-      onScopeLabel?.(null);
+    if (!active) return;
+    if (focusRequest && consumedFocus.current !== focusRequest.id) {
+      const next = scopeFilterForRepo(focusRequest.path, gitWorkspaces);
+      if (next && next !== filter) {
+        setFilter(next);
+        return;
+      }
+      setCurrentGitRepo(focusRequest.path);
+      setFileSearch("");
+      setCompactView("files");
+      closeDiff();
+      setCollapsed((prev) => new Set([...prev].filter((path) => !path.startsWith("group:") && pathKey(path) !== pathKey(focusRequest.path))));
+      setCollapsedDirs((prev) => new Set([...prev].filter((key) => pathKey(key.split("\0")[0]) !== pathKey(focusRequest.path))));
+      consumedFocus.current = focusRequest.id;
       return;
     }
-    const label =
-      filter === "other"
-        ? t("workspace.other")
-        : gitWorkspaces.find((w) => w.id === Number(filter.replace(/^ws-/, "")))?.name ?? null;
-    onScopeLabel?.(label);
+    if (filter === "all") {
+      return;
+    }
     if (scopedProjects.length === 0) return;
     const picked = pickRepoInScope(scopedProjects, currentGitRepo, summaries, statuses);
     if (picked && pathKey(picked) !== pathKey(currentGitRepo || "")) {
       setCurrentGitRepo(picked);
     }
   }, [
+    active,
+    focusRequest,
+    closeDiff,
     filter,
     scopedProjects,
     gitWorkspaces,
@@ -593,7 +551,6 @@ function CommitChangelist({
     summaries,
     statuses,
     setCurrentGitRepo,
-    onScopeLabel,
     t,
   ]);
 
@@ -781,12 +738,6 @@ function CommitChangelist({
   );
 
   const pushableCount = pushableRepos.length;
-
-  /** Local branches the batch push would publish for the first time. */
-  const firstPushRepos = useMemo(
-    () => pushableRepos.filter((p) => !summaries[p.path]?.hasUpstream),
-    [pushableRepos, summaries]
-  );
 
   const pullableRepos = useMemo(() => {
     return scopedProjects.filter((p) => {
@@ -1111,6 +1062,7 @@ function CommitChangelist({
       wholeFile: entry.group === "untracked",
     };
     setDiffTarget(target);
+    setCompactView("diff");
     await reloadDiff(target);
   };
 
@@ -1845,8 +1797,8 @@ function CommitChangelist({
     );
   };
 
-  const actionsRef = useRef({ runCommit, canCommit, busy, generating });
-  actionsRef.current = { runCommit, canCommit, busy, generating };
+  const actionsRef = useRef({ runCommit, canCommit, busy, generating, pushAfterCommit });
+  actionsRef.current = { runCommit, canCommit, busy, generating, pushAfterCommit };
   const openModalRef = useRef(() => {});
   openModalRef.current = () => openDiffModal(diffTargetRef.current);
 
@@ -1856,7 +1808,7 @@ function CommitChangelist({
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "d") return;
       if (document.querySelector(".modal-overlay")) return;
-      if ((e.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable='true']")) return;
+      if ((e.target as HTMLElement | null)?.closest("input, textarea, select, .mp-trigger, .mp-menu, [contenteditable='true']")) return;
       if (!diffTargetRef.current) return;
       e.preventDefault();
       openModalRef.current();
@@ -1869,14 +1821,15 @@ function CommitChangelist({
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter" || e.altKey) return;
+      if (e.isComposing || e.keyCode === 229) return;
       if (document.querySelector(".modal-overlay")) return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest("input, select, [contenteditable='true']")) return;
+      if (target?.closest("input, select, .mp-trigger, .mp-menu, [contenteditable='true']")) return;
       if (target?.tagName === "TEXTAREA" && !target.classList.contains("cl-commit-msg")) return;
       const actions = actionsRef.current;
       if (actions.busy || actions.generating || !actions.canCommit) return;
       e.preventDefault();
-      void actions.runCommit(e.shiftKey);
+      void actions.runCommit(e.shiftKey || actions.pushAfterCommit);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -2029,12 +1982,13 @@ function CommitChangelist({
   };
 
   return (
-    <div className="commit-changelist">
+    <div className={`commit-changelist cl-show-${compactView}`}>
       <div className="cl-toolbar">
-        <select
+        <Select
           className="input-field commit-batch-filter"
+          aria-label={t("studio.workspaceScope")}
           value={filterIsGroup ? filter : scopeFilterForRepo(currentGitRepo, gitWorkspaces) ?? "other"}
-          onChange={(e) => setFilter(e.target.value)}
+          onValueChange={value => setFilter(value)}
           disabled={busy || gitWorkspaces.length === 0}
           hidden={gitWorkspaces.length === 0}
         >
@@ -2046,7 +2000,8 @@ function CommitChangelist({
           {gitWorkspaces.length > 0 && (
             <option value="other">{t("workspace.other")}</option>
           )}
-        </select>
+        </Select>
+        {toolbarContext}
         <button
           type="button"
           className="btn commit-icon-btn"
@@ -2108,17 +2063,6 @@ function CommitChangelist({
             })}
           </span>
         )}
-        <div
-          className="cl-toolbar-model"
-          title={aiModels.length === 0 ? t("commit.generateNeedModel") : undefined}
-        >
-          <ModelSelector
-            models={aiModels}
-            selectedId={selectedModelId || defaultModel?.id || ""}
-            onChange={onModelChange}
-            disabled={busy || generating || aiModels.length === 0}
-          />
-        </div>
       </div>
 
       {operationRepos.length > 0 && (
@@ -2176,6 +2120,12 @@ function CommitChangelist({
         </div>
       )}
 
+      <div className="cl-compact-tabs" role="group" aria-label={t("studio.editorView")}>
+        <button type="button" aria-pressed={compactView === "files"} onClick={() => setCompactView("files")}>{t("studio.filesView")}</button>
+        <button type="button" aria-pressed={compactView === "diff"} onClick={() => setCompactView("diff")}>{t("studio.diffView")}</button>
+        <button type="button" aria-pressed={compactView === "commit"} onClick={() => setCompactView("commit")}>{t("studio.commitMessage")}</button>
+      </div>
+      <div className="cl-editor-workspace">
       <div className="cl-split">
         <div className="cl-split-tree">
           {(loading || !loadedOnce.current) && dirtyRepos.length === 0 ? (
@@ -2371,6 +2321,7 @@ function CommitChangelist({
       )}
 
       <div className="cl-commit-bar">
+        <div className="cl-composer-heading"><strong>{t("studio.commitMessage")}</strong><span>{t("commit.changelistSelected", { count: selectedCount })}</span></div>
         {recentOpen && (
           <div className="cl-pop-panel" ref={recentRef}>
             <div className="cl-menu-note runtime-muted">{t("commit.recentMessagesTip")}</div>
@@ -2446,31 +2397,7 @@ function CommitChangelist({
                 {t("commit.recentMessages")}
               </button>
             </div>
-            <div className="cl-mode" role="radiogroup" aria-label={t("commit.amendMode")}>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={!amend}
-                className={!amend ? "is-on" : ""}
-                disabled={busy || generating}
-                onClick={() => setAmend(false)}
-              >
-                {t("commit.commitNew")}
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={amend}
-                className={amend ? "is-on is-amend" : ""}
-                disabled={busy || generating}
-                onClick={() => setAmend(true)}
-              >
-                {t("commit.commitAmend")}
-              </button>
-            </div>
-            <p className={`cl-mode-hint${amend ? " is-amend" : ""}`}>
-              {amend ? t("commit.amendHint") : t("commit.commitNewHint")}
-            </p>
+            <label className="cl-amend-option"><input type="checkbox" checked={amend} disabled={busy || generating} onChange={(e) => setAmend(e.target.checked)} />{t("commit.commitAmend")}</label>
             <div className="cl-composer-side">
               <div className="cl-stash">
                 <button
@@ -2506,38 +2433,22 @@ function CommitChangelist({
         </div>
         <div className="cl-commit-foot">
           <div className="cl-commit-actions-secondary">
-            <button
-              type="button"
-              className="btn btn-secondary cl-commit-ai"
-              disabled={busy || generating || selectedCount === 0}
-              onClick={() => void runGenerateMessage()}
-              title={selectedCount === 0 ? t("commit.changelistNeedFiles") : t("commit.generate")}
-            >
-              {generating ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
-              {generating ? t("commit.generating") : t("commit.generate")}
+        <div
+          className="cl-toolbar-model"
+          title={aiModels.length === 0 ? t("commit.generateNeedModel") : undefined}
+        >
+          <ModelSelector
+            models={aiModels}
+            selectedId={selectedModelId || defaultModel?.id || ""}
+            onChange={onModelChange}
+            disabled={busy || generating || aiModels.length === 0}
+          />
+        </div>
+
+            <button type="button" className="btn btn-secondary cl-commit-ai" disabled={busy || generating || selectedCount === 0}
+              onClick={() => void runGenerateMessage()} title={selectedCount === 0 ? t("commit.changelistNeedFiles") : t("commit.generate")}>
+              {generating ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}{generating ? t("commit.generating") : t("commit.generate")}
             </button>
-            <button
-              type="button"
-              className="btn btn-secondary cl-commit-quiet"
-              disabled={busy || generating || selectedCount === 0}
-              onClick={() => void runRollbackChecked()}
-              title={selectedCount > 0 ? t("commit.rollbackCheckedTitle") : t("commit.rollbackCheckedNeedFiles")}
-            >
-              {busyAction === "rollback" ? <Loader2 size={14} className="spin" /> : <Undo2 size={14} />}
-              {busyAction === "rollback" ? runningLabel("rollback") : t("commit.rollbackChecked")}
-            </button>
-            {onUndoLastCommit ? (
-              <button
-                type="button"
-                className="btn btn-secondary cl-commit-quiet"
-                disabled={busy || generating || undoing || undoDisabled}
-                onClick={() => onUndoLastCommit()}
-                title={undoTitle || t("commit.undoLast")}
-              >
-                {undoing ? <Loader2 size={14} className="spin" /> : <RotateCcw size={14} />}
-                {t("commit.undoLast")}
-              </button>
-            ) : null}
           </div>
           <div className="cl-commit-status">
             {commitBlockReason && <div className="cl-commit-hint">{commitBlockReason}</div>}
@@ -2559,77 +2470,25 @@ function CommitChangelist({
               </div>
             )}
           </div>
+          <div className="cl-commit-options">
+            <label><input type="checkbox" checked={pushAfterCommit} disabled={busy || generating} onChange={(e) => setPushAfterCommit(e.target.checked)} />{t("studio.pushAfterCommit")}</label>
+            <DropdownMenu label={t("studio.commitActions")} triggerClassName="btn btn-secondary btn-small" portal disabled={busy || generating || undoing} items={[
+              { label: t("commit.changelistPull"), icon: <Download size={13} />, disabled: pullableCount === 0, onClick: () => void runPull() },
+              { label: t("commit.changelistPush"), icon: <Upload size={13} />, disabled: pushableCount === 0, onClick: () => void runPush() },
+              { divider: true },
+              { label: t("commit.rollbackChecked"), icon: <Undo2 size={13} />, disabled: selectedCount === 0, onClick: () => void runRollbackChecked() },
+              ...(onUndoLastCommit ? [{ label: `${t("commit.undoLast")}${undoDisabled && undoTitle ? ` · ${undoTitle}` : ""}`, icon: <RotateCcw size={13} />, disabled: undoDisabled, onClick: () => onUndoLastCommit() }] : []),
+            ]}><MoreHorizontal size={14} />{t("studio.commitActions")}</DropdownMenu>
+          </div>
           <div className="cl-commit-actions-primary">
-            <div className="cl-commit-sync">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={busy || generating || pullableCount === 0}
-              onClick={() => void runPull()}
-              title={
-                pullableCount > 0
-                  ? `${t("commit.behindHint", { count: behindTotal })} · ${t("commit.scopeFilter")}`
-                  : t("commit.changelistPullNeedBehind")
-              }
-            >
-              {busyAction === "pull" ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
-              {busyAction === "pull" ? runningLabel("pull") : t("commit.changelistPull")}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={!canCommit}
-              title={commitBlockReason ?? t("commit.changelistShortcutCommit")}
-              onClick={() => void runCommit(false)}
-            >
-              {busyAction === "commit" ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
-              {busyAction === "commit"
-                ? runningLabel("commit")
-                : amend
-                  ? t("commit.commitAmendAction")
-                  : mergeCommitTargets.length > 0
-                    ? t("commit.commitMerge")
-                    : t("commit.changelistCommit")}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={busy || generating || pushableCount === 0}
-              onClick={() => void runPush()}
-              title={
-                pushableCount > 0
-                  ? `${t("commit.aheadHint", {
-                      count: pushableRepos.reduce((n, p) => n + (summaries[p.path]?.ahead ?? 0), 0),
-                    })}${
-                      firstPushRepos.length > 0
-                        ? ` · ${t("commit.pushFirstCount", { count: firstPushRepos.length })}`
-                        : ""
-                    } · ${t("commit.scopeFilter")}`
-                  : t("commit.changelistPushNeedAhead")
-              }
-            >
-              {busyAction === "push" ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
-              {busyAction === "push" ? runningLabel("push") : t("commit.changelistPush")}
-            </button>
-            </div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!canCommit}
-              title={commitBlockReason ?? t("commit.changelistShortcutCommitPush")}
-              onClick={() => void runCommit(true)}
-            >
-              {busyAction === "commitPush" ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
-              {busyAction === "commitPush"
-                ? runningLabel("commitPush")
-                : amend
-                  ? t("commit.commitAmendPush")
-                  : mergeCommitTargets.length > 0
-                    ? t("commit.commitMergePush")
-                    : t("commit.changelistCommitPush")}
+            <button type="button" className="btn btn-primary" disabled={!canCommit} title={commitBlockReason ?? (pushAfterCommit ? t("commit.changelistShortcutCommitPush") : t("commit.changelistShortcutCommit"))}
+              onClick={() => void runCommit(pushAfterCommit)}>
+              {busyAction === "commit" || busyAction === "commitPush" ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
+              {busyAction === "commit" || busyAction === "commitPush" ? runningLabel(busyAction) : amend ? t("commit.commitAmendAction") : mergeCommitTargets.length > 0 ? t("commit.commitMerge") : t("commit.changelistCommit")}
             </button>
           </div>
         </div>
+      </div>
       </div>
       {diffModal && (
         <DiffModal

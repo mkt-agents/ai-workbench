@@ -1,3 +1,4 @@
+import Select from "./Select";
 /**
  * 系统工具 → 菜单管理：侧栏分组、排序、改名。
  *
@@ -458,21 +459,19 @@ export default function MenuManager() {
                     </>
                   )}
                   <span className="mm-flex" />
-                  <select
+                  <Select
                     className="input-field mm-move-select"
                     value={group.id}
                     title={gName}
                     aria-label={t("menuTool.moveTo")}
-                    onChange={(e) =>
-                      commit(withItemGroupChanged(custom, NAV_NODES, leaf.id, e.target.value))
-                    }
+                    onValueChange={value => commit(withItemGroupChanged(custom, NAV_NODES, leaf.id, value))}
                   >
                     {groups.map((g) => (
                       <option key={g.id} value={g.id}>
                         {groupLabel(g)}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               );
             })}
