@@ -43,7 +43,7 @@ export type Tab =
   | "devtools"
   | "app-launcher"
   | "desktop-apps"
-  /** 工程管理 → 逆向工程（原「IM 机器人 → 文档自动更新与推送」，已独立成页） */
+  /** 智能互联 → 逆向工程（原「IM 机器人 → 文档自动更新与推送」，已独立成页） */
   | "reverse-docs";
 
 export interface NavLeaf {
@@ -104,7 +104,6 @@ export const NAV_NODES: NavNode[] = [
     children: [
       { id: "runtime", labelKey: "runtimeVersion", icon: <Layers size={16} /> },
       { id: "git", labelKey: "gitManagement", icon: <GitBranch size={16} /> },
-      { id: "reverse-docs", labelKey: "reverseDocs", icon: <FileText size={16} /> },
     ],
   },
   {
@@ -113,6 +112,7 @@ export const NAV_NODES: NavNode[] = [
     defaultOpen: true,
     children: [
       { id: "im-bots", labelKey: "imBots", icon: <Bot size={16} /> },
+      { id: "reverse-docs", labelKey: "reverseDocs", icon: <FileText size={16} /> },
     ],
   },
   {
