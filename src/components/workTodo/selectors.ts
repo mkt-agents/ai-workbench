@@ -1,11 +1,9 @@
 import type { WorkTask } from "../../core/types";
 import {
   bucketTask,
-  DONE_COLUMN_CAP,
   localDateKeyFromIso,
   shiftDateKey,
   taskSort,
-  type KanbanColumnId,
 } from "./utils";
 
 export function matchesTaskQuery(task: WorkTask, query: string): boolean {
@@ -18,24 +16,34 @@ export function matchesTaskQuery(task: WorkTask, query: string): boolean {
   );
 }
 
-export function activeDates(tasks: WorkTask[]): Set<string> {
-  const set = new Set<string>();
-  for (const task of tasks) {
-    if (task.workDate && task.status === "open") set.add(task.workDate);
-  }
-  return set;
-}
+export type TaskListFilter = "open" | "today" | "overdue" | "backlog" | "scheduled" | "done";
+export type TaskListGroup = { id: Exclude<TaskListFilter, "open">; tasks: WorkTask[] };
+export type TaskDateField = "scheduled" | "completed";
+export type TaskDateScope = { date: string; field: TaskDateField };
 
-export function overdueOpen(tasks: WorkTask[], todayKey: string, query = ""): WorkTask[] {
-  return tasks
-    .filter(
-      (t) =>
-        t.status === "open" &&
-        t.workDate != null &&
-        t.workDate < todayKey &&
-        matchesTaskQuery(t, query)
-    )
-    .sort(taskSort);
+/** The actionable list is exhaustive, including completed history when requested. */
+export function taskListGroups(
+  tasks: WorkTask[], todayKey: string, filter: TaskListFilter, query = "",
+  date = "", dateField: TaskDateField = "scheduled"
+): TaskListGroup[] {
+  const ids: TaskListGroup["id"][] = filter === "open"
+    ? ["overdue", "today", "backlog", "scheduled"] : [filter];
+  return ids.map(id => ({
+    id,
+    tasks: tasks.filter(task => bucketTask(task, todayKey) === id && matchesTaskQuery(task, query)
+      && (!date || (dateField === "completed"
+        ? task.status === "done" && localDateKeyFromIso(task.doneAt || task.updatedAt) === date
+        : task.workDate === date)))
+      .sort((a, b) => {
+        if (id === "done") return (b.doneAt || b.updatedAt).localeCompare(a.doneAt || a.updatedAt);
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        if (id === "overdue" || id === "scheduled") {
+          const byDate = (a.workDate || "").localeCompare(b.workDate || "");
+          if (byDate) return byDate;
+        }
+        return taskSort(a, b);
+      }),
+  }));
 }
 
 export function openCountByDate(tasks: WorkTask[]): Map<string, number> {
@@ -103,111 +111,10 @@ export function completedInRange(
   return Array.from(counts.entries()).map(([date, count]) => ({ date, count }));
 }
 
-export function recentDone(tasks: WorkTask[], limit = 10): WorkTask[] {
-  return tasks
-    .filter((t) => t.status === "done")
-    .sort((a, b) => (b.doneAt || b.updatedAt).localeCompare(a.doneAt || a.updatedAt))
-    .slice(0, limit);
-}
-
-export function completedCountByDate(tasks: WorkTask[]): Map<string, number> {
-  const map = new Map<string, number>();
-  for (const t of tasks) {
-    if (t.status !== "done") continue;
-    const day = localDateKeyFromIso(t.doneAt || t.updatedAt);
-    if (!day) continue;
-    map.set(day, (map.get(day) ?? 0) + 1);
-  }
-  return map;
-}
-
 export function sumCompletedInRange(
   tasks: WorkTask[],
   todayKey: string,
   days: number
 ): number {
   return completedInRange(tasks, todayKey, days).reduce((n, d) => n + d.count, 0);
-}
-
-/** Open tasks scheduled for today, pinned first. */
-export function todayOpenPreview(
-  tasks: WorkTask[],
-  todayKey: string,
-  limit?: number
-): WorkTask[] {
-  const list = tasks
-    .filter((t) => t.status === "open" && t.workDate === todayKey)
-    .sort(taskSort);
-  if (limit === undefined || limit <= 0) return list;
-  return list.slice(0, limit);
-}
-
-/** Consecutive calendar days (ending today) with at least one completion. */
-export function completionStreak(tasks: WorkTask[], todayKey: string): number {
-  const doneOn = (key: string) =>
-    tasks.some(
-      (t) => t.status === "done" && localDateKeyFromIso(t.doneAt || t.updatedAt) === key
-    );
-  let streak = 0;
-  let key = todayKey;
-  for (let i = 0; i < 400; i++) {
-    if (!doneOn(key)) break;
-    streak += 1;
-    key = shiftDateKey(key, -1);
-  }
-  return streak;
-}
-
-export function kanbanColumns(
-  tasks: WorkTask[],
-  todayKey: string,
-  query: string
-): Record<KanbanColumnId, WorkTask[]> {
-  const cols: Record<KanbanColumnId, WorkTask[]> = {
-    backlog: [],
-    today: [],
-    scheduled: [],
-    overdue: [],
-    done: [],
-  };
-  for (const t of tasks) {
-    if (!matchesTaskQuery(t, query)) continue;
-    cols[bucketTask(t, todayKey)].push(t);
-  }
-  for (const id of Object.keys(cols) as KanbanColumnId[]) {
-    if (id === "done") {
-      cols.done.sort((a, b) => (b.doneAt || b.updatedAt).localeCompare(a.doneAt || a.updatedAt));
-      if (!query.trim()) cols.done = cols.done.slice(0, DONE_COLUMN_CAP);
-    } else {
-      cols[id].sort(taskSort);
-    }
-  }
-  return cols;
-}
-
-export function patchForColumnDrop(
-  column: KanbanColumnId,
-  todayKey: string,
-  current?: WorkTask
-): Partial<WorkTask> {
-  switch (column) {
-    case "backlog":
-      return { workDate: null, status: "open" };
-    case "today":
-      return { workDate: todayKey, status: "open" };
-    case "scheduled": {
-      if (current?.workDate && current.workDate > todayKey && current.status === "open") {
-        return { status: "open", workDate: current.workDate };
-      }
-      return { workDate: shiftDateKey(todayKey, 1), status: "open" };
-    }
-    case "overdue": {
-      if (current?.workDate && current.workDate < todayKey) {
-        return { status: "open", workDate: current.workDate };
-      }
-      return { workDate: shiftDateKey(todayKey, -1), status: "open" };
-    }
-    case "done":
-      return { status: "done" };
-  }
 }

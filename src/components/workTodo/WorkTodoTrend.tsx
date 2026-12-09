@@ -129,6 +129,8 @@ export default function WorkTodoTrend({ days, todayKey, onDayClick }: Props) {
           <button
             key={d.date}
             type="button"
+            aria-label={t("completedOn", { date: d.date })}
+            title={t("dashTrendDayCount", { count: d.count })}
             className={`work-todo-trend-day${d.date === todayKey ? " is-today" : ""}${
               hoverDate === d.date ? " is-hover" : ""
             }`}

@@ -1,11 +1,16 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_yaml::Value as Yaml;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(target_os = "windows")]
@@ -36,6 +41,8 @@ pub struct TunnelStatus {
     pub public_url: Option<String>,
     pub mode: Option<String>,
     pub profile_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_id: Option<String>,
 }
 
 struct TunnelSession {
@@ -46,16 +53,21 @@ struct TunnelSession {
     public_url: Option<String>,
     profile_id: Option<String>,
     child: Child,
+    named: Option<NamedConnector>,
 }
 
 pub struct CloudflaredState {
     sessions: Mutex<HashMap<String, TunnelSession>>,
+    named_operations: Mutex<()>,
+    shutting_down: AtomicBool,
 }
 
 impl Default for CloudflaredState {
     fn default() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            named_operations: Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
         }
     }
 }
@@ -250,19 +262,6 @@ fn normalize_local_url(raw: &str) -> Result<String, String> {
         ));
     }
     Ok(with_scheme.trim_end_matches('/').to_string())
-}
-
-fn kill_pid(pid: u32) {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = hidden_cmd("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output();
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).output();
-    }
 }
 
 /// Split a registered browser command (`"C:\browser.exe" -- "%1"`) into the
@@ -635,20 +634,181 @@ fn quick_session_id(local_url: &str) -> String {
     format!("quick:{}", local_url)
 }
 
-/// Write a minimal cloudflared config file that embeds the tunnel token,
-/// so the token never appears on the command line. The file is created in
-/// the app data directory (user-only access) with a randomized name.
-fn write_token_config(tok: &str) -> Result<PathBuf, String> {
-    let dir = app_data_dir()?;
-    let rnd: u64 = rand::random();
-    let path = dir.join(format!("cloudflared-token-{:016x}.yml", rnd));
-    let content = format!(
-        "tunnel: token-authed\ntoken: {}\ncredentials-file: {}\n",
-        tok,
-        dir.join("cloudflared-creds.json").to_string_lossy()
-    );
-    fs::write(&path, content).map_err(|e| format!("写入 token 配置失败: {e}"))?;
-    Ok(path)
+struct RuntimeConfig(PathBuf);
+
+impl RuntimeConfig {
+    fn write(config: &Yaml) -> Result<Self, String> {
+        let dir = app_data_dir()?.join("cloudflared-runtime");
+        fs::create_dir_all(&dir).map_err(|e| format!("创建隧道运行配置目录失败: {e}"))?;
+        let content = serde_yaml::to_string(config).map_err(|_| "无法生成隧道运行配置")?;
+        let path = dir.join(format!("{:016x}.yml", rand::random::<u64>()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&path)
+            .map_err(|e| format!("创建隧道运行配置失败: {e}"))?;
+        let config = Self(path);
+        let result = file.write_all(content.as_bytes());
+        drop(file);
+        result.map_err(|e| format!("写入隧道运行配置失败: {e}"))?;
+        Ok(config)
+    }
+}
+
+impl Drop for RuntimeConfig {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[derive(Clone)]
+struct NamedRoute {
+    id: String,
+    host: String,
+    local_url: String,
+    rules: Vec<Yaml>,
+}
+
+#[derive(Clone)]
+struct NamedSource {
+    tunnel_id: String,
+    path: Option<PathBuf>,
+    config: Yaml,
+}
+
+struct NamedConnector {
+    source: NamedSource,
+    routes: BTreeMap<String, NamedRoute>,
+    protocol: Option<String>,
+    bin: String,
+    _config_file: RuntimeConfig,
+}
+
+fn uuid_key(value: &str) -> Option<String> {
+    let value = value.trim();
+    (value.len() == 36
+        && value.bytes().enumerate().all(|(i, byte)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        }))
+    .then(|| value.to_ascii_lowercase())
+}
+
+fn token_tunnel_id(token: &str) -> Option<String> {
+    let decoded = STANDARD.decode(token.trim()).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    uuid_key(value.get("t")?.as_str()?)
+}
+
+fn rules_for_host(config: &Yaml, host: &str) -> Result<Vec<Yaml>, String> {
+    let ingress = config
+        .get("ingress")
+        .and_then(Yaml::as_sequence)
+        .ok_or("配置文件缺少 ingress 规则")?;
+    let mut rules = Vec::new();
+    for rule in ingress {
+        let Some(name) = rule.get("hostname").and_then(Yaml::as_str) else {
+            continue;
+        };
+        let name = name.to_ascii_lowercase();
+        let matches = name == host
+            || name.strip_prefix('*').is_some_and(|suffix| {
+                suffix.starts_with('.') && host.len() > suffix.len() && host.ends_with(suffix)
+            });
+        if matches {
+            let mut rule = rule.clone();
+            // Pin wildcard matches to this binding's hostname so other subdomains stay disabled.
+            rule["hostname"] = host.into();
+            rules.push(rule);
+        }
+    }
+    if rules.is_empty() {
+        Err(format!(
+            "配置文件中没有 {host} 的独立路由，请先在绑定详情配置域名路由。"
+        ))
+    } else {
+        Ok(rules)
+    }
+}
+
+fn runtime_ingress(mut config: Yaml, mut rules: Vec<Yaml>) -> Yaml {
+    let mut catch_all = serde_yaml::Mapping::new();
+    catch_all.insert("service".into(), "http_status:404".into());
+    rules.push(Yaml::Mapping(catch_all));
+    config["ingress"] = Yaml::Sequence(rules);
+    config
+}
+
+fn check_active_ingress(actual: &serde_json::Value, expected: &Yaml) -> Result<(), String> {
+    if actual
+        .get("version")
+        .and_then(serde_json::Value::as_i64)
+        .is_some_and(|version| version >= 0)
+    {
+        return Err(
+            "此隧道由 Cloudflare 远程管理。请为此域名配置独立隧道后使用 Token 模式。".into(),
+        );
+    }
+    let actual = actual
+        .pointer("/config/ingress")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("cloudflared 未返回生效路由")?;
+    let expected = expected.as_sequence().ok_or("隧道运行配置缺少路由")?;
+    let matches = actual.len() == expected.len()
+        && actual.iter().zip(expected).all(|(actual, expected)| {
+            ["hostname", "path"].iter().all(|key| {
+                actual
+                    .get(*key)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    == expected.get(*key).and_then(Yaml::as_str).unwrap_or("")
+            }) && (expected.get("service").and_then(Yaml::as_str) != Some("http_status:404")
+                || actual.get("service").and_then(serde_json::Value::as_str)
+                    == Some("http_status:404"))
+        });
+    if matches {
+        Ok(())
+    } else {
+        Err("cloudflared 的生效路由与已选域名不一致，已停止这次启动".into())
+    }
+}
+
+fn check_remote_ingress(actual: &serde_json::Value, hostname: &str) -> Result<(), String> {
+    let rules = actual
+        .pointer("/config/ingress")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("Cloudflare 未返回远程域名路由")?;
+    let mut matched = false;
+    for rule in rules {
+        let host = rule
+            .get("hostname")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let service = rule
+            .get("service")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if host.eq_ignore_ascii_case(hostname) {
+            matched = true;
+        } else if !(host.is_empty() && service.starts_with("http_status:")) {
+            return Err(
+                "此 Token 对应的远程隧道包含其它域名路由，请为当前域名配置独立隧道后重试".into(),
+            );
+        }
+    }
+    if matched {
+        Ok(())
+    } else {
+        Err(format!("Cloudflare 远程隧道未配置 {hostname} 的路由"))
+    }
 }
 
 fn session_to_status(session: &TunnelSession) -> TunnelStatus {
@@ -664,7 +824,28 @@ fn session_to_status(session: &TunnelSession) -> TunnelStatus {
         public_url: session.public_url.clone(),
         mode: Some(session.mode.clone()),
         profile_id: session.profile_id.clone(),
+        log_id: None,
     }
+}
+
+fn binding_statuses(session: &TunnelSession) -> Vec<TunnelStatus> {
+    let Some(named) = &session.named else {
+        return vec![session_to_status(session)];
+    };
+    named
+        .routes
+        .values()
+        .map(|route| TunnelStatus {
+            id: route.id.clone(),
+            running: true,
+            pid: Some(session.pid),
+            local_url: Some(route.local_url.clone()),
+            public_url: Some(public_url_from_hostname(&route.host)),
+            mode: Some("named".into()),
+            profile_id: Some(route.id.clone()),
+            log_id: Some(session.id.clone()),
+        })
+        .collect()
 }
 
 /// Remove exited children from the map. Caller must hold the lock.
@@ -692,7 +873,6 @@ fn kill_session(mut session: TunnelSession) -> u32 {
     let pid = session.pid;
     let _ = session.child.kill();
     let _ = session.child.wait();
-    kill_pid(pid);
     pid
 }
 
@@ -709,6 +889,16 @@ struct CloudflaredLogEvent {
 /// user hunting through Cloudflare docs for what 1033 meant.
 fn explain_cloudflared_line(line: &str) -> Option<String> {
     let lower = line.to_ascii_lowercase();
+    if lower.contains("error code: 1015") || lower.contains("429 too many requests") {
+        return Some(
+            "[cloudflared] Cloudflare 临时隧道服务限流（HTTP 429 / 1015），尚未分配公网地址。请暂停重复创建，等待约 10 分钟后再手动重试；短间隔重试会延长封锁。需要持续使用可改用固定域名的命名隧道。调整本地端口或连接协议不能解除此限流。".into(),
+        );
+    }
+    if lower.contains("failed to parse quick tunnel id") {
+        return Some(
+            "[cloudflared] Cloudflare 的临时隧道创建响应未提供可解析的隧道 ID，未生成公网地址。请稍后手动重试。".into(),
+        );
+    }
     if lower.contains("the last ingress rule must match all urls") {
         return Some(
             "[cloudflared] config.yml 的 ingress 缺少兜底规则：最后一条不能带 hostname/path。在文件末尾补一行 `- service: http_status:404`（缩进与上一条对齐）后重新启动".into(),
@@ -745,6 +935,7 @@ fn spawn_log_readers(
     session_id: String,
     log_tag: String,
     parse_trycloudflare: bool,
+    registered: Option<mpsc::SyncSender<()>>,
 ) {
     fn spawn_one<R: std::io::Read + Send + 'static>(
         app: AppHandle,
@@ -753,11 +944,17 @@ fn spawn_log_readers(
         log_tag: String,
         parse_trycloudflare: bool,
         announce_exit: bool,
+        registered: Option<mpsc::SyncSender<()>>,
     ) {
         if let Some(stream) = stream {
             thread::spawn(move || {
                 let reader = BufReader::new(stream);
                 for line in reader.lines().map_while(Result::ok) {
+                    if line.contains("Registered tunnel connection") {
+                        if let Some(sender) = &registered {
+                            let _ = sender.try_send(());
+                        }
+                    }
                     emit_log(&app, &session_id, &log_tag, &line);
                     if let Some(hint) = explain_cloudflared_line(&line) {
                         emit_log(&app, &session_id, &log_tag, &hint);
@@ -780,12 +977,16 @@ fn spawn_log_readers(
                 }
                 // Stream EOF means the cloudflared process is gone. Announce it once
                 // (stderr reader only) so the log panel explains an incoming 1033.
-                if announce_exit {
+                if announce_exit && registered.is_none() {
                     emit_log(
                         &app,
                         &session_id,
                         &log_tag,
-                        "[cloudflared] 进程已退出，隧道不再在线（访问绑定域名会报 1033 Argo Tunnel error）",
+                        if parse_trycloudflare {
+                            "[cloudflared] 临时隧道进程已退出，分享链接不可用；请查看本次创建请求的错误信息"
+                        } else {
+                            "[cloudflared] 进程已退出，隧道不再在线（访问绑定域名会报 1033 Argo Tunnel error）"
+                        },
                     );
                 }
             });
@@ -798,8 +999,9 @@ fn spawn_log_readers(
         log_tag.clone(),
         parse_trycloudflare,
         false,
+        registered.clone(),
     );
-    spawn_one(app, stderr, session_id, log_tag, parse_trycloudflare, true);
+    spawn_one(app, stderr, session_id, log_tag, parse_trycloudflare, true, registered);
 }
 
 #[tauri::command]
@@ -811,7 +1013,7 @@ pub fn cloudflared_open_download() -> Result<(), String> {
 pub fn cloudflared_tunnel_status(state: State<'_, CloudflaredState>) -> Vec<TunnelStatus> {
     let mut guard = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
     reap_exited(&mut guard);
-    guard.values().map(session_to_status).collect()
+    guard.values().flat_map(binding_statuses).collect()
 }
 
 /// Only forward values cloudflared accepts; empty / "auto" keeps the default
@@ -870,18 +1072,27 @@ fn cloudflared_start_quick_tunnel_sync(
     }
 
     let (bin, _) = resolve_cloudflared()?;
-    // 临时隧道使用无 ingress 配置，避免加载默认 config.yml 中的 ingress 规则导致 404
-    // cloudflared 会自动加载默认位置 (%USERPROFILE%\.cloudflared\config.yml) 的配置，
-    // 如果其中包含 ingress 规则（特别是 catch-all http_status:404），临时隧道的 URL 会落入 catch-all 返回 404。
-    // 使用 --config 指定一个不含 ingress 规则的配置文件即可阻止加载默认配置。
+    // Quick tunnels still auto-load %USERPROFILE%\.cloudflared\config.yml. If that
+    // file has a catch-all ingress, the trycloudflare hostname falls through to 404.
+    // Point --config at a comment-only file so the default is skipped. Older builds
+    // wrote `tunnel: quick-tunnel-placeholder`; always overwrite that leftover.
     let empty_cfg = std::env::temp_dir().join("cloudflared-quick-noiningress.yml");
-    if !empty_cfg.exists() {
-        let _ = std::fs::write(&empty_cfg, "tunnel: quick-tunnel-placeholder\n");
-    }
+    fs::write(
+        &empty_cfg,
+        "# empty: keep quick tunnels away from ~/.cloudflared/config.yml\n",
+    )
+    .map_err(|e| format!("写入临时隧道空配置失败: {e}"))?;
     let mut cmd = hidden_cmd(&bin);
-    cmd.args(["tunnel", "--no-autoupdate", "--config", &empty_cfg.to_string_lossy(), "--url", &local])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args([
+        "tunnel",
+        "--no-autoupdate",
+        "--config",
+        &empty_cfg.to_string_lossy(),
+        "--url",
+        &local,
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     push_protocol(&mut cmd, protocol.as_deref());
 
     let mut child = cmd
@@ -894,6 +1105,11 @@ fn cloudflared_start_quick_tunnel_sync(
     let status = {
         let mut guard = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
         reap_exited(&mut guard);
+        if state.shutting_down.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("应用正在退出".into());
+        }
         if let Err(e) = ensure_id_free(&guard, &id) {
             let _ = child.kill();
             let _ = child.wait();
@@ -907,13 +1123,14 @@ fn cloudflared_start_quick_tunnel_sync(
             public_url: None,
             profile_id: None,
             child,
+            named: None,
         };
         let st = session_to_status(&session);
         guard.insert(id.clone(), session);
         st
     };
 
-    spawn_log_readers(app, stdout, stderr, id, log_tag, true);
+    spawn_log_readers(app, stdout, stderr, id, log_tag, true, None);
     Ok(status)
 }
 
@@ -942,168 +1159,549 @@ fn cloudflared_pick_config_sync() -> Result<Option<String>, String> {
     Ok(Some(path.to_string_lossy().to_string()))
 }
 
-#[tauri::command]
-pub async fn cloudflared_start_named_tunnel(
-    app: AppHandle,
-    profile_id: String,
-    hostname: String,
-    token: Option<String>,
-    config_path: Option<String>,
-    local_url: Option<String>,
-    protocol: Option<String>,
-) -> Result<TunnelStatus, String> {
-    tokio::task::spawn_blocking(move || {
-        cloudflared_start_named_tunnel_sync(
-            app, profile_id, hostname, token, config_path, local_url, protocol,
-        )
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+fn read_named_source(row: &crate::db_commands::SqlRow) -> Result<NamedSource, String> {
+    let field = |key| {
+        row.columns
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+    };
+    let raw_path = field("config_path");
+    if field("auth_mode") == "config" || (field("auth_mode").is_empty() && !raw_path.is_empty()) {
+        if raw_path.is_empty() {
+            return Err("请选择 config.yml 路径".into());
+        }
+        let path = fs::canonicalize(raw_path).map_err(|e| format!("无法打开配置文件: {e}"))?;
+        let text = fs::read_to_string(&path).map_err(|e| format!("读取配置文件失败: {e}"))?;
+        let mut config: Yaml = serde_yaml::from_str(&text).map_err(|_| "config.yml 格式无效")?;
+        if ["token", "token-file"]
+            .iter()
+            .any(|key| config.get(*key).is_some())
+        {
+            return Err(
+                "该配置使用远程路由，请使用 Token 模式，并为每个域名使用独立的 Cloudflare 隧道"
+                    .into(),
+            );
+        }
+        // Runtime YAML lives in the application data directory, so local file
+        // references must keep resolving relative to the original configuration.
+        for key in ["credentials-file", "origincert"] {
+            if let Some(location) = config.get(key).and_then(Yaml::as_str) {
+                let location = Path::new(location);
+                if location.is_relative() {
+                    let absolute = path.parent().unwrap_or(Path::new(".")).join(location);
+                    config[key] = absolute.to_string_lossy().to_string().into();
+                }
+            }
+        }
+        // The tunnel can be named in YAML. Resolve to its UUID from the matching credentials when needed.
+        let name = config
+            .get("tunnel")
+            .and_then(Yaml::as_str)
+            .ok_or("配置文件缺少 tunnel 字段")?;
+        let tunnel_id = uuid_key(name)
+            .or_else(|| {
+                let location = config.get("credentials-file")?.as_str()?;
+                let credentials = fs::read_to_string(location).ok()?;
+                let json: serde_json::Value = serde_json::from_str(&credentials).ok()?;
+                uuid_key(json.get("TunnelID")?.as_str()?)
+            })
+            .ok_or("请在配置文件中填写隧道 UUID，或提供含 TunnelID 的凭据文件")?;
+        config["tunnel"] = tunnel_id.clone().into();
+        Ok(NamedSource {
+            tunnel_id,
+            path: Some(path),
+            config,
+        })
+    } else {
+        let token = field("token");
+        let tunnel_id = token_tunnel_id(token)
+            .ok_or("Tunnel Token 无效，请重新复制 Cloudflare 提供的 Token")?;
+        let mut config = serde_yaml::Mapping::new();
+        config.insert("token".into(), token.into());
+        Ok(NamedSource {
+            tunnel_id,
+            path: None,
+            config: Yaml::Mapping(config),
+        })
+    }
 }
 
-/// Blocking core: same reasoning as `cloudflared_start_quick_tunnel_sync`.
-fn cloudflared_start_named_tunnel_sync(
-    app: AppHandle,
-    profile_id: String,
-    hostname: String,
-    token: Option<String>,
-    config_path: Option<String>,
-    local_url: Option<String>,
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedBindingFailure {
+    id: String,
+    error: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedBindingResult {
+    failed: Vec<NamedBindingFailure>,
+    cancelled: bool,
+}
+
+struct NamedChange {
+    source: NamedSource,
+    routes: BTreeMap<String, NamedRoute>,
+    ids: Vec<String>,
+}
+
+fn spawn_named_session(
+    app: &AppHandle,
+    source: NamedSource,
+    routes: BTreeMap<String, NamedRoute>,
     protocol: Option<String>,
-) -> Result<TunnelStatus, String> {
-    let state = app.state::<CloudflaredState>();
-    let id = profile_id.trim().to_string();
-    if id.is_empty() {
-        return Err("缺少绑定 ID".to_string());
-    }
-
-    let host = normalize_hostname(&hostname)?;
-    let public_url = public_url_from_hostname(&host);
-    let local = match local_url {
-        Some(u) if !u.trim().is_empty() => normalize_local_url(&u)?,
-        _ => String::new(),
-    };
-    let log_tag = format!("named:{}", host);
-
-    {
-        let mut guard = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        reap_exited(&mut guard);
-        ensure_id_free(&guard, &id)?;
-    }
-
-    let config = config_path
-        .as_ref()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let token = token
-        .as_ref()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    let (bin, _) = resolve_cloudflared()?;
-    let mut cmd = hidden_cmd(&bin);
-
-    if let Some(cfg) = config {
-        let cfg_path = PathBuf::from(&cfg);
-        if !cfg_path.is_file() {
-            return Err(format!("config.yml 不存在: {}", cfg));
-        }
-        cmd.args(["tunnel", "--no-autoupdate", "--config", &cfg, "run"]);
-    } else if let Some(tok) = token {
-        // SECURITY: Do NOT pass the token as a CLI argument (--token <tok>).
-        // On Windows, command-line arguments of running processes are globally
-        // readable via Task Manager, `wmic process get commandline`, or WMI.
-        // Instead, write the token to a temp config file with a restrictive ACL
-        // and point cloudflared at that via --config.
-        let token_config_path = write_token_config(&tok)?;
-        let cfg_path_str = token_config_path.to_string_lossy().to_string();
-        let mut args = vec![
-            "tunnel".to_string(),
-            "--no-autoupdate".to_string(),
-            "--config".to_string(),
-            cfg_path_str,
-            "run".to_string(),
-        ];
-        if !local.is_empty() {
-            args.push("--url".to_string());
-            args.push(local.clone());
-        }
-        cmd.args(&args);
+    bin: String,
+    request_id: &str,
+) -> Result<TunnelSession, String> {
+    let running_config = if source.path.is_some() {
+        let rules = routes
+            .values()
+            .flat_map(|route| route.rules.iter().cloned())
+            .collect();
+        runtime_ingress(source.config.clone(), rules)
     } else {
-        return Err("请提供 Tunnel Token 或 config.yml 路径".to_string());
+        source.config.clone()
+    };
+    let config_file = RuntimeConfig::write(&running_config)?;
+    // cloudflared exposes the actual loaded rules on its loopback metrics endpoint.
+    let metrics = TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .map_err(|e| format!("分配隧道状态端口失败: {e}"))?;
+    let mut cmd = hidden_cmd(&bin);
+    if let Some(directory) = source.path.as_ref().and_then(|path| path.parent()) {
+        cmd.current_dir(directory);
     }
-
+    cmd.args(["tunnel", "--no-autoupdate", "--config"])
+        .arg(&config_file.0);
+    cmd.args(["--metrics", &metrics.to_string()]);
+    cmd.arg("run");
     push_protocol(&mut cmd, protocol.as_deref());
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("启动命名隧道失败: {}（确认已安装 cloudflared）", e))?;
+        .map_err(|e| format!("无法启动 cloudflared: {e}"))?;
+    let id = format!("named:{}", source.tunnel_id);
     let pid = child.id();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    let status = {
-        let mut guard = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        reap_exited(&mut guard);
-        if let Err(e) = ensure_id_free(&guard, &id) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(e);
-        }
-        let session = TunnelSession {
-            id: id.clone(),
-            pid,
-            mode: "named".to_string(),
-            local_url: local.clone(),
-            public_url: Some(public_url.clone()),
-            profile_id: Some(id.clone()),
-            child,
-        };
-        let st = session_to_status(&session);
-        guard.insert(id.clone(), session);
-        st
-    };
-
+    let (registered, ready) = mpsc::sync_channel(1);
     spawn_log_readers(
         app.clone(),
-        stdout,
-        stderr,
-        status.id.clone(),
-        log_tag.clone(),
+        child.stdout.take(),
+        child.stderr.take(),
+        id.clone(),
+        id.clone(),
         false,
+        Some(registered),
     );
-    emit_log(
-        &app,
-        &status.id,
-        &log_tag,
-        &format!("Named tunnel started for {}", public_url),
-    );
-    let _ = app.emit(
-        "cloudflared-url",
-        serde_json::json!({ "id": status.id, "url": public_url }),
-    );
+    let remote_hostname = if source.path.is_none() {
+        routes.values().next().map(|route| route.host.clone())
+    } else {
+        None
+    };
+    let session = TunnelSession {
+        id,
+        pid,
+        mode: "named".into(),
+        local_url: String::new(),
+        public_url: None,
+        profile_id: None,
+        child,
+        named: Some(NamedConnector {
+            source,
+            routes,
+            protocol,
+            bin,
+            _config_file: config_file,
+        }),
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let state = app.state::<CloudflaredState>();
+    let failure = loop {
+        if state.shutting_down.load(Ordering::Relaxed)
+            || crate::cancellation::is_cancelled(request_id)
+        {
+            break "已取消";
+        }
+        match ready.recv_timeout(Duration::from_millis(100)) {
+            Ok(()) => {
+                if let Err(error) = verify_runtime_routes(
+                    metrics,
+                    &running_config,
+                    remote_hostname.as_deref(),
+                    request_id,
+                ) {
+                    kill_session(session);
+                    return Err(error);
+                }
+                return Ok(session);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break "cloudflared 在连接成功前已退出，请查看日志"
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                break "连接 Cloudflare 超时，请查看日志"
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    };
+    kill_session(session);
+    Err(failure.into())
+}
 
-    Ok(status)
+fn verify_runtime_routes(
+    metrics: SocketAddr,
+    expected: &Yaml,
+    remote_hostname: Option<&str>,
+    request_id: &str,
+) -> Result<(), String> {
+    use std::io::Read;
+    let timeout = Duration::from_secs(2);
+    let read_config = || -> Option<serde_json::Value> {
+        let mut stream = TcpStream::connect_timeout(&metrics, timeout).ok()?;
+        stream.set_read_timeout(Some(timeout)).ok()?;
+        stream.set_write_timeout(Some(timeout)).ok()?;
+        stream
+            .write_all(b"GET /config HTTP/1.0\r\nHost: localhost\r\n\r\n")
+            .ok()?;
+        let mut response = String::new();
+        stream
+            .take(1024 * 1024)
+            .read_to_string(&mut response)
+            .ok()?;
+        let (_, json) = response.split_once("\r\n\r\n")?;
+        serde_json::from_str(json).ok()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if crate::cancellation::is_cancelled(request_id) {
+            return Err("已取消".into());
+        }
+        if let Some(actual) = read_config() {
+            if let Some(host) = remote_hostname {
+                if actual
+                    .get("version")
+                    .and_then(serde_json::Value::as_i64)
+                    .is_some_and(|version| version >= 0)
+                {
+                    return check_remote_ingress(&actual, host);
+                }
+            } else {
+                return check_active_ingress(&actual, &expected["ingress"]);
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("无法读取 cloudflared 的生效路由，请查看日志".into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn apply_named_change(
+    app: &AppHandle,
+    state: &CloudflaredState,
+    change: NamedChange,
+    protocol: Option<String>,
+    bin: Option<String>,
+    request_id: &str,
+) -> Result<(), String> {
+    let key = format!("named:{}", change.source.tunnel_id);
+    // End the old connector before registering its replacement. Cloudflare can
+    // send any hostname to any replica of a tunnel, so two rule sets must not overlap.
+    let old = drain_one_session(state, &key);
+    let previous = old
+        .as_ref()
+        .and_then(|session| session.named.as_ref())
+        .map(|named| {
+            (
+                named.source.clone(),
+                named.routes.clone(),
+                named.protocol.clone(),
+                named.bin.clone(),
+            )
+        });
+    let bin = bin.or_else(|| previous.as_ref().map(|value| value.3.clone()));
+    if let Some(session) = old {
+        kill_session(session);
+    }
+    if change.routes.is_empty() {
+        return Ok(());
+    }
+    let bin = bin.ok_or("未找到 cloudflared 程序")?;
+    match spawn_named_session(app, change.source, change.routes, protocol, bin, request_id) {
+        Ok(session) => {
+            state
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, session);
+            Ok(())
+        }
+        Err(error) => {
+            if let Some((source, routes, protocol, bin)) =
+                previous.filter(|_| !state.shutting_down.load(Ordering::Relaxed))
+            {
+                return match spawn_named_session(app, source, routes, protocol, bin, "") {
+                    Ok(restored) => {
+                        state
+                            .sessions
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(key, restored);
+                        Err(format!("{error}，已恢复原先启用的域名"))
+                    }
+                    Err(restore_error) => {
+                        Err(format!("{error}，原有域名恢复失败: {restore_error}"))
+                    }
+                };
+            }
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
-pub async fn cloudflared_stop_tunnel(
-    state: State<'_, CloudflaredState>,
-    id: String,
-) -> Result<String, String> {
+pub async fn cloudflared_set_named_bindings(
+    app: AppHandle,
+    ids: Vec<String>,
+    enabled: bool,
+    protocol: Option<String>,
+    request_id: String,
+) -> Result<NamedBindingResult, String> {
+    let guard = crate::cancellation::CancelGuard::new(&request_id);
+    let rows = if enabled {
+        crate::db_commands::db_load(
+            app.state(),
+            crate::db_commands::DbTable::CloudflaredProfiles,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
+    let request = request_id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        set_named_bindings(&app, ids, enabled, protocol, rows, &request)
+    })
+    .await
+    .map_err(|e| format!("隧道操作失败: {e}"))?;
+    drop(guard);
+    result
+}
+
+fn set_named_bindings(
+    app: &AppHandle,
+    ids: Vec<String>,
+    enabled: bool,
+    protocol: Option<String>,
+    rows: Vec<crate::db_commands::SqlRow>,
+    request_id: &str,
+) -> Result<NamedBindingResult, String> {
+    let state = app.state::<CloudflaredState>();
+    let _operation = state
+        .named_operations
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut changes: BTreeMap<String, NamedChange> = BTreeMap::new();
+    let mut failed = Vec::new();
+    if enabled {
+        // Identify remote aliases by UUID, including tokens regenerated for the same tunnel.
+        let mut saved_tunnel_members = HashMap::<String, usize>::new();
+        let mut prepared = HashMap::new();
+        let mut local_sources = HashMap::new();
+        for row in &rows {
+            let Some(id) = row.columns.get("id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let path = row
+                .columns
+                .get("config_path")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let mode = row
+                .columns
+                .get("auth_mode")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let source = if !path.is_empty() && (mode == "config" || mode.is_empty()) {
+                local_sources
+                    .entry(path)
+                    .or_insert_with(|| read_named_source(row))
+                    .clone()
+            } else {
+                read_named_source(row)
+            };
+            if let Ok(source) = &source {
+                *saved_tunnel_members
+                    .entry(source.tunnel_id.clone())
+                    .or_default() += 1;
+            }
+            prepared.insert(id.to_string(), (row, source));
+        }
+        let sessions = &mut *state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        reap_exited(sessions);
+        for id in &ids {
+            let result = (|| {
+                let (row, source) = prepared.get(id).ok_or("绑定已不存在")?;
+                let source = source.as_ref().map_err(Clone::clone)?;
+                if source.path.is_none() && saved_tunnel_members[&source.tunnel_id] > 1 {
+                    return Err("同一远程隧道的多个域名由 Cloudflare 统一管理。请为此域名绑定独立隧道的 Token，或使用本地配置文件。".into());
+                }
+                let value = |key| {
+                    row.columns
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                };
+                let host = normalize_hostname(value("hostname"))?;
+                let rules = if source.path.is_some() {
+                    rules_for_host(&source.config, &host)?
+                } else {
+                    Vec::new()
+                };
+                let routes = sessions
+                    .get(&format!("named:{}", source.tunnel_id))
+                    .and_then(|session| session.named.as_ref());
+                if let Some(named) = routes {
+                    if named.source.path != source.path {
+                        return Err(
+                            "同一隧道已使用另一份配置运行，请为这些域名绑定同一份本地配置文件。"
+                                .into(),
+                        );
+                    }
+                    if named.routes.contains_key(id) {
+                        return Ok(());
+                    }
+                }
+                let change =
+                    changes
+                        .entry(source.tunnel_id.clone())
+                        .or_insert_with(|| NamedChange {
+                            source: source.clone(),
+                            routes: routes.map(|named| named.routes.clone()).unwrap_or_default(),
+                            ids: Vec::new(),
+                        });
+                if change.source.path != source.path {
+                    return Err("同一隧道的域名需要使用同一份本地配置文件。".into());
+                }
+                change.routes.insert(
+                    id.clone(),
+                    NamedRoute {
+                        id: id.clone(),
+                        host,
+                        local_url: value("local_url").to_string(),
+                        rules,
+                    },
+                );
+                change.ids.push(id.clone());
+                Ok::<_, String>(())
+            })();
+            if let Err(error) = result {
+                failed.push(NamedBindingFailure {
+                    id: id.clone(),
+                    error,
+                });
+            }
+        }
+    } else {
+        let mut sessions = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        reap_exited(&mut sessions);
+        for session in sessions.values() {
+            let Some(named) = &session.named else {
+                continue;
+            };
+            let mut routes = named.routes.clone();
+            let removed = ids
+                .iter()
+                .filter(|id| routes.remove(*id).is_some())
+                .cloned()
+                .collect::<Vec<_>>();
+            if !removed.is_empty() {
+                changes.insert(
+                    named.source.tunnel_id.clone(),
+                    NamedChange {
+                        source: named.source.clone(),
+                        routes,
+                        ids: removed,
+                    },
+                );
+            }
+        }
+    }
+    let bin = if enabled && !changes.is_empty() {
+        Some(resolve_cloudflared()?.0)
+    } else {
+        None
+    };
+    let mut done = 0;
+    let total = changes.len();
+    let _ = app.emit(
+        "cloudflared-binding-progress",
+        serde_json::json!({ "requestId": request_id, "done": done, "total": total }),
+    );
+    for (tunnel, change) in changes {
+        if state.shutting_down.load(Ordering::Relaxed)
+            || crate::cancellation::is_cancelled(request_id)
+        {
+            break;
+        }
+        let affected = change.ids.clone();
+        let previous_protocol = state
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&format!("named:{tunnel}"))
+            .and_then(|session| session.named.as_ref())
+            .map(|named| named.protocol.clone());
+        let protocol = if enabled {
+            protocol.clone()
+        } else {
+            previous_protocol.flatten()
+        };
+        if let Err(error) =
+            apply_named_change(app, &state, change, protocol, bin.clone(), request_id)
+        {
+            for id in affected {
+                failed.push(NamedBindingFailure {
+                    id,
+                    error: error.clone(),
+                });
+            }
+        }
+        done += 1;
+        let _ = app.emit(
+            "cloudflared-binding-progress",
+            serde_json::json!({ "requestId": request_id, "done": done, "total": total }),
+        );
+    }
+    Ok(NamedBindingResult {
+        failed,
+        cancelled: crate::cancellation::is_cancelled(request_id),
+    })
+}
+
+#[tauri::command]
+pub async fn cloudflared_stop_tunnel(app: AppHandle, id: String) -> Result<String, String> {
     let id = id.trim().to_string();
     if id.is_empty() {
         return Err("缺少隧道 ID".to_string());
     }
-    let session = drain_one_session(&state, &id);
-    let Some(session) = session else {
-        return Ok("该隧道未在运行".to_string());
-    };
-    let pid = tokio::task::spawn_blocking(move || kill_session(session))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?;
-    Ok(format!("已停止隧道 (pid {})", pid))
+    tokio::task::spawn_blocking(move || {
+        if id.starts_with("quick:") {
+            if let Some(session) = drain_one_session(&app.state::<CloudflaredState>(), &id) {
+                return Ok(format!("已停止隧道 (pid {})", kill_session(session)));
+            }
+            return Ok("该隧道未在运行".into());
+        }
+        let result = set_named_bindings(&app, vec![id], false, None, Vec::new(), "")?;
+        if let Some(failure) = result.failed.into_iter().next() {
+            return Err(failure.error);
+        }
+        Ok("已停止隧道".into())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 /// Remove one session from the map (lock held only for the cheap map ops);
@@ -1115,10 +1713,22 @@ fn drain_one_session(state: &CloudflaredState, id: &str) -> Option<TunnelSession
 }
 
 pub fn stop_all_sessions(state: &CloudflaredState) {
+    state.shutting_down.store(true, Ordering::Relaxed);
+    stop_all_locked(state);
+}
+
+fn stop_all_locked(state: &CloudflaredState) {
+    let _operation = state
+        .named_operations
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let sessions = {
         let mut guard = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
         reap_exited(&mut guard);
-        guard.drain().map(|(_, session)| session).collect::<Vec<_>>()
+        guard
+            .drain()
+            .map(|(_, session)| session)
+            .collect::<Vec<_>>()
     };
     for session in sessions {
         let _ = kill_session(session);
@@ -1126,27 +1736,13 @@ pub fn stop_all_sessions(state: &CloudflaredState) {
 }
 
 #[tauri::command]
-pub async fn cloudflared_stop_all_tunnels(
-    state: State<'_, CloudflaredState>,
-) -> Result<String, String> {
-    let sessions = {
-        let mut guard = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        reap_exited(&mut guard);
-        guard.drain().map(|(_, session)| session).collect::<Vec<_>>()
-    };
-    let count = sessions.len();
-    if count == 0 {
-        return Ok("当前没有运行中的隧道".to_string());
-    }
-    // taskkill + child.wait per tunnel — off the async workers too.
+pub async fn cloudflared_stop_all_tunnels(app: AppHandle) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        for session in sessions {
-            let _ = kill_session(session);
-        }
+        stop_all_locked(&app.state::<CloudflaredState>());
+        "已停止所有隧道".to_string()
     })
     .await
-    .map_err(|e| format!("Task failed: {e}"))?;
-    Ok(format!("已停止 {} 条隧道", count))
+    .map_err(|e| format!("Task failed: {e}"))
 }
 
 /// 一键配置新域名：修改 config.yml 添加 ingress 规则 + 执行 route dns 创建 CNAME
@@ -1451,6 +2047,102 @@ mod tests {
     };
 
     #[test]
+    fn runtime_ingress_enables_only_selected_hosts_and_keeps_path_rules() {
+        let source: super::Yaml = serde_yaml::from_str(
+            r#"
+tunnel: 6ff42ae2-765d-4adf-8112-31c55c1551ef
+credentials-file: credentials.json
+originRequest:
+  connectTimeout: 15s
+ingress:
+  - hostname: one.example.com
+    path: /api
+    service: http://localhost:8080
+    originRequest:
+      httpHostHeader: localhost
+  - hostname: one.example.com
+    service: http://localhost:3000
+  - hostname: two.example.com
+    service: http://localhost:4000
+  - service: http://localhost:9000
+"#,
+        )
+        .unwrap();
+        let selected = super::rules_for_host(&source, "one.example.com").unwrap();
+        let config = super::runtime_ingress(source.clone(), selected);
+        assert_eq!(config["tunnel"], source["tunnel"]);
+        assert_eq!(config["originRequest"], source["originRequest"]);
+        let rules = config["ingress"].as_sequence().unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0], source["ingress"][0]);
+        assert_eq!(rules[1], source["ingress"][1]);
+        assert_eq!(rules[2]["service"].as_str(), Some("http_status:404"));
+        assert!(super::rules_for_host(&source, "unconfigured.example.com").is_err());
+    }
+
+    #[test]
+    fn runtime_ingress_pins_wildcard_and_rejects_remote_replacement() {
+        let source: super::Yaml = serde_yaml::from_str(
+            "ingress: [{ hostname: '*.example.com', service: 'http://localhost:3000' }]",
+        )
+        .unwrap();
+        let config = super::runtime_ingress(
+            source.clone(),
+            super::rules_for_host(&source, "one.example.com").unwrap(),
+        );
+        assert_eq!(
+            config["ingress"][0]["hostname"].as_str(),
+            Some("one.example.com")
+        );
+        assert!(super::rules_for_host(&source, "example.com").is_err());
+        let actual = serde_json::json!({"version": -1, "config": {"ingress": [
+            {"hostname": "one.example.com", "path": null, "service": "http://localhost:3000"},
+            {"hostname": "", "path": null, "service": "http_status:404"},
+        ]}});
+        assert!(super::check_active_ingress(&actual, &config["ingress"]).is_ok());
+        let mut remote = actual.clone();
+        remote["version"] = 1.into();
+        assert!(super::check_active_ingress(&remote, &config["ingress"]).is_err());
+        let mut wrong_host = actual;
+        wrong_host["config"]["ingress"][0]["hostname"] = "two.example.com".into();
+        assert!(super::check_active_ingress(&wrong_host, &config["ingress"]).is_err());
+    }
+
+    #[test]
+    fn remote_route_control_requires_one_domain_per_tunnel() {
+        let single = serde_json::json!({"config": {"ingress": [
+            {"hostname": "one.example.com", "service": "http://localhost:3000"},
+            {"service": "http_status:404"}
+        ]}});
+        assert!(super::check_remote_ingress(&single, "one.example.com").is_ok());
+        assert!(super::check_remote_ingress(&single, "two.example.com").is_err());
+        let mut multiple = single;
+        multiple["config"]["ingress"].as_array_mut().unwrap().insert(1,
+            serde_json::json!({"hostname": "two.example.com", "service": "http://localhost:4000"}));
+        assert!(super::check_remote_ingress(&multiple, "one.example.com").is_err());
+    }
+
+    #[test]
+    fn removing_one_enabled_domain_preserves_the_other_rules() {
+        let source: super::Yaml = serde_yaml::from_str(
+            "ingress: [{ hostname: one.example.com, service: 'http://localhost:3000' }, { hostname: two.example.com, service: 'http://localhost:4000' }]"
+        ).unwrap();
+        let mut selected = super::rules_for_host(&source, "one.example.com").unwrap();
+        selected.extend(super::rules_for_host(&source, "two.example.com").unwrap());
+        let before = super::runtime_ingress(source.clone(), selected);
+        assert_eq!(before["ingress"].as_sequence().unwrap().len(), 3);
+        let after = super::runtime_ingress(
+            source.clone(),
+            super::rules_for_host(&source, "two.example.com").unwrap(),
+        );
+        let rules = after["ingress"].as_sequence().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["hostname"].as_str(), Some("two.example.com"));
+        assert_eq!(rules[1]["service"].as_str(), Some("http_status:404"));
+        assert_eq!(source["ingress"].as_sequence().unwrap().len(), 2);
+    }
+
+    #[test]
     fn local_file_url_gate() {
         assert!(is_local_file_url("file:///D:/w_app/querySQL.html"));
         assert!(is_local_file_url("file://localhost/D:/w_app/querySQL.html"));
@@ -1523,6 +2215,27 @@ mod tests {
         let hint = explain_cloudflared_line("ERR Invalid Tunnel token provided");
         assert!(hint.is_some(), "hint expected");
         assert!(hint.unwrap().contains("Token 无效"));
+    }
+
+    #[test]
+    fn explains_quick_tunnel_rate_limit() {
+        for line in [
+            "ERR Error unmarshaling QuickTunnel response: error code: 1015",
+            r#"ERR status_code="429 Too Many Requests""#,
+        ] {
+            let hint = explain_cloudflared_line(line).expect("rate-limit hint expected");
+            assert!(hint.contains("限流"), "got: {hint}");
+            assert!(!hint.contains("Token"), "got: {hint}");
+        }
+        assert!(explain_cloudflared_line("INF http://localhost:1015").is_none());
+        assert!(explain_cloudflared_line("INF http://localhost:429").is_none());
+    }
+
+    #[test]
+    fn explains_quick_tunnel_invalid_id() {
+        let hint = explain_cloudflared_line("failed to parse quick Tunnel ID: invalid UUID length: 0")
+            .expect("quick tunnel provisioning hint expected");
+        assert!(hint.contains("隧道 ID"));
     }
 
     #[test]

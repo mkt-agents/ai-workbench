@@ -26,6 +26,7 @@ import { invocations, type Invocations } from './store/invocations';
 import { readStoredString, writeStoredString } from './localState';
 import { markSettingsSynced, mergingSettingsStorage } from './settingsStorage';
 import { migrateWecomBotsSettings } from '../lib/wecomBots';
+import { applyWorkTaskChanges, type WorkTaskChange } from './workTaskChanges';
 
 /** True when `v1` is older than `v2`; prerelease-aware (see `compareVersions`). */
 const isOlderVersion = (v1: string, v2: string): boolean =>
@@ -359,6 +360,7 @@ interface StoreState extends GlobalState, Invocations {
   loadWorkTodos: () => Promise<void>;
   addWorkTask: (task: Omit<WorkTask, 'id' | 'createdAt' | 'updatedAt' | 'doneAt'>) => Promise<void>;
   updateWorkTask: (id: string, updates: Partial<WorkTask>) => Promise<void>;
+  updateWorkTasks: (changes: WorkTaskChange[]) => Promise<void>;
   deleteWorkTask: (id: string) => Promise<void>;
   deleteWorkTasks: (ids: string[]) => Promise<void>;
   restoreWorkTasks: (items: WorkTask[]) => Promise<void>;
@@ -1392,25 +1394,11 @@ export const useGlobalStore = create<StoreState>()(
           set({ workTasks });
         }),
 
-      updateWorkTask: async (id, updates) =>
+      updateWorkTask: async (id, updates) => get().updateWorkTasks([{ id, updates }]),
+
+      updateWorkTasks: async (changes) =>
         withTable("work_tasks", async () => {
-          const touches =
-            "title" in updates ||
-            "notes" in updates ||
-            "tags" in updates ||
-            "status" in updates ||
-            "workDate" in updates;
-          const now = new Date().toISOString();
-          const workTasks = get().workTasks.map((t) => {
-            if (t.id !== id) return t;
-            const merged = { ...t, ...updates, ...(touches ? { updatedAt: now } : {}) };
-            if (updates.status === "done" && t.status !== "done") {
-              merged.doneAt = now;
-            } else if (updates.status === "open") {
-              merged.doneAt = null;
-            }
-            return merged;
-          });
+          const workTasks = applyWorkTaskChanges(get().workTasks, changes, new Date().toISOString());
           await storage.workTasks.save(workTasks);
           set({ workTasks });
         }),

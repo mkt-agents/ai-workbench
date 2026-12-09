@@ -1,26 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  ArrowRight,
   Check,
-  Copy,
   Download,
-  Eye,
-  EyeOff,
-  ExternalLink,
   Globe,
   Loader2,
-  Pencil,
+  Plus,
   RefreshCw,
-  Square,
-  Trash2,
+  Settings2,
+  Terminal,
   XCircle,
 } from "lucide-react";
+import BindingList from "./cloudflared/BindingList";
+import QuickTunnelPanel from "./cloudflared/QuickTunnelPanel";
+import TunnelLogs from "./cloudflared/TunnelLogs";
+import BindingModal from "./cloudflared/BindingModal";
+import {
+  formatLogLine,
+  buildLocalUrl,
+  findNamedTunnel as matchNamedTunnel,
+  normalizePublicHost,
+  validLocalUrl,
+  classifyTunnelFailure,
+  type LogEntry,
+  type TunnelStatus,
+  type TunnelFailure,
+} from "./cloudflared/model";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useGlobalStore } from "../core/store";
 import { useConfirm } from "./ConfirmModal";
-import ModalTitleRow from "./ModalTitleRow";
 import type { CloudflaredNamedProfile } from "../core/types";
 
 const RECENT_PORTS_KEY = "ai-workbench-cloudflared-recent-ports";
@@ -29,6 +38,31 @@ const LEGACY_RECENT_PORTS_KEY = "wt-cloudflared-recent-ports";
 const PROTOCOL_KEY = "ai-workbench-cloudflared-protocol";
 const MAX_RECENT = 8;
 const MAX_LOG_LINES = 400;
+const QUICK_RETRY_KEY = "ai-workbench-cloudflared-quick-retry-at";
+// Local retry protection only. Cloudflare's trycloudflare ban often lasts many
+// minutes; a 60s unlock lets users dig deeper into the same IP block.
+const QUICK_RETRY_DELAY_MS = 10 * 60_000;
+
+function loadQuickRetryAt(): number {
+  try {
+    const value = Number(localStorage.getItem(QUICK_RETRY_KEY));
+    return Number.isFinite(value) && value > Date.now()
+      ? Math.min(value, Date.now() + QUICK_RETRY_DELAY_MS)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Human wait text for the local rate-limit unlock timer. */
+function formatRetryWait(totalSeconds: number, zh: boolean): string {
+  const seconds = Math.max(0, Math.ceil(totalSeconds));
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  if (minutes <= 0) return zh ? `${rest} 秒` : `${rest}s`;
+  if (rest === 0) return zh ? `${minutes} 分钟` : `${minutes}m`;
+  return zh ? `${minutes} 分 ${rest} 秒` : `${minutes}m ${rest}s`;
+}
 
 function loadProtocol(): string {
   try {
@@ -45,23 +79,6 @@ type CfStatus = {
   path: string;
   message: string;
   customPath: boolean;
-};
-
-type TunnelStatus = {
-  id: string;
-  running: boolean;
-  pid?: number | null;
-  localUrl?: string | null;
-  publicUrl?: string | null;
-  mode?: string | null;
-  profileId?: string | null;
-};
-
-type LogEntry = {
-  id: string;
-  tag: string;
-  line: string;
-  at: number;
 };
 
 function parseLogPayload(payload: unknown): LogEntry | null {
@@ -89,23 +106,10 @@ function parseLogPayload(payload: unknown): LogEntry | null {
   return null;
 }
 
-function formatLogLine(entry: LogEntry): string {
-  return entry.tag ? `[${entry.tag}] ${entry.line}` : entry.line;
-}
-
-function normalizePublicHost(hostname: string): string {
-  return hostname.replace(/^https?:\/\//i, "").replace(/\/$/, "").toLowerCase();
-}
-
-function quickIdForLocalUrl(local: string): string {
-  return `quick:${buildLocalUrl(local) || local.trim()}`;
-}
-
 function loadRecentPorts(): number[] {
   try {
     const raw =
-      localStorage.getItem(RECENT_PORTS_KEY) ??
-      localStorage.getItem(LEGACY_RECENT_PORTS_KEY);
+      localStorage.getItem(RECENT_PORTS_KEY) ?? localStorage.getItem(LEGACY_RECENT_PORTS_KEY);
     if (!raw) return [3000, 5173, 8080];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [3000, 5173, 8080];
@@ -120,16 +124,12 @@ function loadRecentPorts(): number[] {
 
 function saveRecentPort(port: number) {
   const next = [port, ...loadRecentPorts().filter((p) => p !== port)].slice(0, MAX_RECENT);
-  localStorage.setItem(RECENT_PORTS_KEY, JSON.stringify(next));
+  try {
+    localStorage.setItem(RECENT_PORTS_KEY, JSON.stringify(next));
+  } catch {
+    /* Keep the running tunnel usable if preferences cannot persist. */
+  }
   return next;
-}
-
-function buildLocalUrl(input: string): string {
-  const trimmed = input.trim();
-  if (!trimmed) return "";
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^\d+$/.test(trimmed)) return `http://localhost:${trimmed}`;
-  return `http://${trimmed}`;
 }
 
 function extractPort(url: string): number | null {
@@ -143,11 +143,6 @@ function extractPort(url: string): number | null {
   }
 }
 
-function maskToken(token?: string): string {
-  if (!token || token.length <= 8) return "••••••••";
-  return `${token.slice(0, 4)}••••${token.slice(-4)}`;
-}
-
 /** Format cloudflared --version build time: `...T11:16 UTC` → local `YYYY-MM-DD HH:mm`. */
 function formatCloudflaredVersion(raw: string): string {
   return raw.replace(
@@ -159,15 +154,15 @@ function formatCloudflaredVersion(raw: string): string {
       }
       const pad = (n: number) => String(n).padStart(2, "0");
       const local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
-        d.getHours()
+        d.getHours(),
       )}:${pad(d.getMinutes())}`;
       return `built ${local}`;
-    }
+    },
   );
 }
 
 function CloudflaredManager() {
-  const { t } = useTranslation("cloudflared");
+  const { t, i18n } = useTranslation("cloudflared");
   const { t: tc } = useTranslation("common");
   const confirm = useConfirm();
 
@@ -182,15 +177,14 @@ function CloudflaredManager() {
   const invokeCloudflaredOpenDownload = useGlobalStore((s) => s.invokeCloudflaredOpenDownload);
   const invokeCloudflaredPickBinary = useGlobalStore((s) => s.invokeCloudflaredPickBinary);
   const invokeCloudflaredClearBinaryPath = useGlobalStore(
-    (s) => s.invokeCloudflaredClearBinaryPath
+    (s) => s.invokeCloudflaredClearBinaryPath,
   );
   const invokeCloudflaredPickConfig = useGlobalStore((s) => s.invokeCloudflaredPickConfig);
   const invokeCloudflaredStartQuickTunnel = useGlobalStore(
-    (s) => s.invokeCloudflaredStartQuickTunnel
+    (s) => s.invokeCloudflaredStartQuickTunnel,
   );
-  const invokeCloudflaredStartNamedTunnel = useGlobalStore(
-    (s) => s.invokeCloudflaredStartNamedTunnel
-  );
+  const invokeSetNamedBindings = useGlobalStore((s) => s.invokeCloudflaredSetNamedBindings);
+  const invokeCancelRequest = useGlobalStore((s) => s.invokeCancelRequest);
   const invokeCloudflaredStopTunnel = useGlobalStore((s) => s.invokeCloudflaredStopTunnel);
   const invokeCloudflaredTunnelStatus = useGlobalStore((s) => s.invokeCloudflaredTunnelStatus);
   const invokeCloudflaredSetupNewDomain = useGlobalStore((s) => s.invokeCloudflaredSetupNewDomain);
@@ -204,14 +198,36 @@ function CloudflaredManager() {
   /** Edge protocol for both quick and named tunnels; "auto" = cloudflared default. */
   const [protocol, setProtocol] = useState<string>(() => loadProtocol());
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const failuresRef = useRef<Map<string, TunnelFailure>>(new Map());
+  const [quickFailure, setQuickFailure] = useState<
+    "rateLimited" | "quickProvisioning" | "generic" | null
+  >(() => (loadQuickRetryAt() ? "rateLimited" : null));
+  const [quickRetryAt, setQuickRetryAt] = useState(loadQuickRetryAt);
+  const [clockNow, setClockNow] = useState(Date.now);
   const [logFilterId, setLogFilterId] = useState<string>("all");
   const [busy, setBusy] = useState(false);
+  const [pendingAction, setPendingAction] = useState("");
+  const [namedOperation, setNamedOperation] = useState<{
+    id: string;
+    ids: string[];
+    enabled: boolean;
+    done: number;
+    total: number;
+    cancelling: boolean;
+  } | null>(null);
+  const [view, setView] = useState<"named" | "quick">("named");
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState("");
+  const logsRef = useRef<HTMLDivElement>(null);
+  const messageTimer = useRef<ReturnType<typeof setTimeout>>();
+  const recheckTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const [installing, setInstalling] = useState(false);
-  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(
-    null
-  );
+  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<CloudflaredNamedProfile | null>(null);
+  const [cloneSource, setCloneSource] = useState<string | null>(null);
   const [form, setForm] = useState({
     name: "",
     hostname: "",
@@ -220,31 +236,25 @@ function CloudflaredManager() {
     token: "",
     configPath: "",
   });
-  const [showFormToken, setShowFormToken] = useState(false);
-  const [revealedTokenIds, setRevealedTokenIds] = useState<Set<string>>(() => new Set());
-  const [logQuery, setLogQuery] = useState("");
-  const [autoScroll, setAutoScroll] = useState(true);
-  const logEndRef = useRef<HTMLDivElement>(null);
-
   const runningTunnels = tunnels.filter((t) => t.running);
   const quickTunnels = runningTunnels.filter((t) => t.mode === "quick");
-  const namedTunnels = runningTunnels.filter((t) => t.mode === "named");
-  const currentQuickId = quickIdForLocalUrl(localUrl);
-  const activeQuick = quickTunnels.find(
-    (t) => t.id === currentQuickId || t.localUrl === buildLocalUrl(localUrl)
-  );
-
-  const findNamedTunnel = useCallback(
-    (profile: CloudflaredNamedProfile) => {
-      const host = normalizePublicHost(profile.hostname);
-      return namedTunnels.find((t) => {
-        if (t.profileId === profile.id || t.id === profile.id) return true;
-        const pub = t.publicUrl ? normalizePublicHost(t.publicUrl) : "";
-        return pub === host || pub === `https://${host}`.replace(/^https?:\/\//i, "");
-      });
-    },
-    [namedTunnels]
-  );
+  const processCount = new Set(
+    runningTunnels.map((tunnel) => tunnel.pid ?? tunnel.logId ?? tunnel.id),
+  ).size;
+  const activeQuick = quickTunnels.find((tunnel) => tunnel.localUrl === buildLocalUrl(localUrl));
+  const quickRetrySeconds = Math.max(0, Math.ceil((quickRetryAt - clockNow) / 1000));
+  const quickRetryLabel = formatRetryWait(quickRetrySeconds, i18n.language.startsWith("zh"));
+  const creatingShare =
+    pendingAction === "quick" || quickTunnels.some((tunnel) => !tunnel.publicUrl);
+  const findNamedTunnel = (profile: CloudflaredNamedProfile) => matchNamedTunnel(profile, tunnels);
+  const revealLogs = useCallback(() => {
+    requestAnimationFrame(() => logsRef.current?.scrollIntoView({ block: "nearest" }));
+  }, []);
+  const showLogs = (id = "all") => {
+    setLogFilterId(id);
+    setLogsOpen(true);
+    revealLogs();
+  };
 
   const logSourceTabs = (() => {
     const byId = new Map<string, { id: string; tag: string; label: string }>();
@@ -257,7 +267,8 @@ function CloudflaredManager() {
         tn.mode === "quick"
           ? tn.localUrl || tag
           : tn.publicUrl?.replace(/^https?:\/\//i, "") || tag;
-      byId.set(tn.id, { id: tn.id, tag, label });
+      const id = tn.logId || tn.id;
+      if (!byId.has(id)) byId.set(id, { id, tag, label });
     }
     for (const entry of logs) {
       if (!entry.id || byId.has(entry.id)) continue;
@@ -271,26 +282,6 @@ function CloudflaredManager() {
   })();
   const logSourceTabIds = logSourceTabs.map((s) => s.id).join("\0");
 
-  const filteredTag =
-    logFilterId === "all"
-      ? null
-      : logSourceTabs.find((s) => s.id === logFilterId)?.tag ?? null;
-  const tunnelFilteredLogs =
-    logFilterId === "all"
-      ? logs
-      : logs.filter(
-          (e) =>
-            e.id === logFilterId ||
-            (!e.id && !!filteredTag && e.tag === filteredTag)
-        );
-  // Free-text filter on top of the per-tunnel filter.
-  const logQueryNorm = logQuery.trim().toLowerCase();
-  const visibleLogs = logQueryNorm
-    ? tunnelFilteredLogs.filter((e) =>
-        formatLogLine(e).toLowerCase().includes(logQueryNorm)
-      )
-    : tunnelFilteredLogs;
-
   useEffect(() => {
     if (logFilterId === "all") return;
     if (!logSourceTabIds.split("\0").includes(logFilterId)) {
@@ -298,25 +289,53 @@ function CloudflaredManager() {
     }
   }, [logFilterId, logSourceTabIds]);
 
-  useEffect(() => {
-    if (!autoScroll) return;
-    logEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [visibleLogs, autoScroll]);
+  useEffect(
+    () => () => {
+      clearTimeout(messageTimer.current);
+      for (const timer of recheckTimers.current.values()) clearTimeout(timer);
+    },
+    [],
+  );
 
-  // Esc closes the binding modal, matching the overlay-click affordance.
-  useEffect(() => {
-    if (!showModal) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowModal(false);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [showModal]);
+  const showMsg = useCallback(
+    (type: "success" | "error", text: string) => {
+      clearTimeout(messageTimer.current);
+      setMessage({ type, text });
+      if (type === "error") {
+        setLogsOpen(true);
+        revealLogs();
+      }
+      messageTimer.current = setTimeout(() => setMessage(null), type === "error" ? 10000 : 5000);
+    },
+    [revealLogs],
+  );
 
-  const showMsg = useCallback((type: "success" | "error", text: string) => {
-    setMessage({ type, text });
-    setTimeout(() => setMessage(null), 5000);
-  }, []);
+  const reportQuickRateLimit = useCallback(
+    (id: string) => {
+      const retryAt = Date.now() + QUICK_RETRY_DELAY_MS;
+      setQuickRetryAt(retryAt);
+      setClockNow(Date.now());
+      setQuickFailure("rateLimited");
+      setLogFilterId(id || "all");
+      try {
+        localStorage.setItem(QUICK_RETRY_KEY, String(retryAt));
+      } catch {
+        /* Keep the in-memory guard. */
+      }
+      showMsg("error", t("quickRateLimitToast"));
+    },
+    [showMsg, t],
+  );
+
+  useEffect(() => {
+    if (!quickRetryAt || quickRetryAt <= Date.now()) return;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setClockNow(now);
+      if (now >= quickRetryAt) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [quickRetryAt]);
 
   const handleProtocolChange = (value: string) => {
     setProtocol(value);
@@ -329,9 +348,11 @@ function CloudflaredManager() {
 
   const refreshStatus = useCallback(async () => {
     try {
-      const s = await invokeCloudflaredStatus();
+      const [s, list] = await Promise.all([
+        invokeCloudflaredStatus(),
+        invokeCloudflaredTunnelStatus(),
+      ]);
       setStatus(s);
-      const list = await invokeCloudflaredTunnelStatus();
       setTunnels(Array.isArray(list) ? list : []);
     } catch (e) {
       showMsg("error", t("error", { error: String(e) }));
@@ -340,20 +361,26 @@ function CloudflaredManager() {
 
   useEffect(() => {
     refreshStatus();
-    loadCloudflaredProfiles().catch(() => {});
-  }, [refreshStatus, loadCloudflaredProfiles]);
+    loadCloudflaredProfiles().catch((error) =>
+      showMsg("error", t("loadBindingsFailed", { error: String(error) })),
+    );
+  }, [refreshStatus, loadCloudflaredProfiles, showMsg, t]);
 
-  /** A spawn succeeding does not mean the tunnel survived: bad ingress or a stale
-      token kills cloudflared seconds later. Re-check once so the success toast
-      becomes the error the user actually needs. */
+  /** A quick tunnel may exit before cloudflared receives a public address. */
   const recheckTunnelAlive = useCallback(
     (id: string) => {
-      setTimeout(() => {
+      const timer = setTimeout(() => {
+        recheckTimers.current.delete(id);
         void (async () => {
           try {
             const list = await invokeCloudflaredTunnelStatus();
-            if (!list.some((t) => t.id === id)) {
-              showMsg("error", t("startDiedHint"));
+            if (!list.some((t) => t.id === id && t.running)) {
+              setLogFilterId(id);
+              const failure = failuresRef.current.get(id);
+              if (failure !== "rateLimited" && failure !== "quickProvisioning") {
+                setQuickFailure("generic");
+                showMsg("error", t("quickStartDiedHint"));
+              }
               await refreshStatus();
             }
           } catch {
@@ -361,8 +388,10 @@ function CloudflaredManager() {
           }
         })();
       }, 6000);
+      clearTimeout(recheckTimers.current.get(id));
+      recheckTimers.current.set(id, timer);
     },
-    [invokeCloudflaredTunnelStatus, refreshStatus, showMsg, t]
+    [invokeCloudflaredTunnelStatus, refreshStatus, showMsg, t],
   );
 
   // cloudflared can die on its own (invalid token, edge unreachable, killed
@@ -370,14 +399,20 @@ function CloudflaredManager() {
   // promptly — a stale "running" card is exactly what makes a hostname answer
   // 1033 Argo Tunnel error while the user thinks the tunnel is up.
   useEffect(() => {
-    if (runningTunnels.length === 0) return;
+    if (runningTunnels.length === 0 || namedOperation) return;
+    let disposed = false;
     const timer = setInterval(() => {
       invokeCloudflaredTunnelStatus()
-        .then((list) => setTunnels(Array.isArray(list) ? list : []))
+        .then((list) => {
+          if (!disposed) setTunnels(Array.isArray(list) ? list : []);
+        })
         .catch(() => {});
     }, 5000);
-    return () => clearInterval(timer);
-  }, [runningTunnels.length, invokeCloudflaredTunnelStatus]);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  }, [runningTunnels.length, !!namedOperation, invokeCloudflaredTunnelStatus]);
 
   useEffect(() => {
     let unLog: (() => void) | undefined;
@@ -390,7 +425,34 @@ function CloudflaredManager() {
         const entry = parseLogPayload(event.payload);
         if (!entry) return;
         setLogs((prev) => [...prev, entry].slice(-MAX_LOG_LINES));
+        const failure = classifyTunnelFailure(entry.line);
+        if (failure && entry.id) {
+          const previous = failuresRef.current.get(entry.id);
+          // One attempt can log a rate-limit status followed by a parse error.
+          if (previous === "rateLimited" || previous === failure) return;
+          failuresRef.current.set(entry.id, failure);
+          if (entry.id.startsWith("quick:") || entry.tag.startsWith("quick:")) {
+            if (failure === "rateLimited") {
+              reportQuickRateLimit(entry.id);
+              void invokeCloudflaredStopTunnel(entry.id)
+                .then(() => refreshStatus())
+                .catch(() => {});
+            }
+            if (failure === "quickProvisioning") {
+              setQuickFailure(failure);
+              setLogFilterId(entry.id);
+              showMsg("error", t("failure.quickProvisioning"));
+              void invokeCloudflaredStopTunnel(entry.id)
+                .then(() => refreshStatus())
+                .catch(() => {});
+            }
+          }
+        }
       });
+      if (cancelled) {
+        unLog();
+        return;
+      }
       unUrl = await listen<unknown>("cloudflared-url", (event) => {
         if (cancelled) return;
         const payload = event.payload;
@@ -408,23 +470,24 @@ function CloudflaredManager() {
           if (id) {
             const found = prev.some((t) => t.id === id);
             if (found) {
-              return prev.map((t) =>
-                t.id === id ? { ...t, running: true, publicUrl: url } : t
-              );
+              return prev.map((t) => (t.id === id ? { ...t, running: true, publicUrl: url } : t));
             }
           }
           return prev;
         });
         void refreshStatus();
       });
-    })();
+      if (cancelled) unUrl();
+    })().catch((error) => {
+      if (!cancelled) showMsg("error", t("error", { error: String(error) }));
+    });
 
     return () => {
       cancelled = true;
       unLog?.();
       unUrl?.();
     };
-  }, [refreshStatus]);
+  }, [refreshStatus, showMsg, t, reportQuickRateLimit, invokeCloudflaredStopTunnel]);
 
   const handleInstall = async () => {
     setInstalling(true);
@@ -467,6 +530,11 @@ function CloudflaredManager() {
   };
 
   const handleStartQuick = async () => {
+    if (busy || installing || creatingShare) return;
+    if (Math.max(quickRetryAt, loadQuickRetryAt()) > Date.now()) {
+      setQuickFailure("rateLimited");
+      return;
+    }
     const target = buildLocalUrl(localUrl);
     if (!target) {
       showMsg("error", t("needLocalUrl"));
@@ -474,7 +542,7 @@ function CloudflaredManager() {
     }
     try {
       const u = new URL(target);
-      if (!u.hostname) throw new Error("empty host");
+      if (!u.hostname || !validLocalUrl(target)) throw new Error("invalid URL");
     } catch {
       showMsg("error", t("invalidLocalUrl"));
       return;
@@ -488,10 +556,14 @@ function CloudflaredManager() {
       return;
     }
     setBusy(true);
+    setPendingAction("quick");
+    setQuickFailure(null);
+    const attemptId = `quick:${target.replace(/\/$/, "")}`;
+    failuresRef.current.delete(attemptId);
     try {
       const ts = await invokeCloudflaredStartQuickTunnel(
         target,
-        protocol === "auto" ? undefined : protocol
+        protocol === "auto" ? undefined : protocol,
       );
       setTunnels((prev) => {
         const rest = prev.filter((t) => t.id !== ts.id);
@@ -502,56 +574,102 @@ function CloudflaredManager() {
       if (port && port !== 80 && port !== 443) {
         setRecentPorts(saveRecentPort(port));
       }
-      showMsg("success", t("startOk"));
+      setLogFilterId(ts.id);
       recheckTunnelAlive(ts.id);
     } catch (e) {
-      showMsg("error", t("error", { error: String(e) }));
+      const failure = classifyTunnelFailure(String(e));
+      if (failure === "rateLimited") reportQuickRateLimit(attemptId);
+      else if (failure === "quickProvisioning") {
+        setQuickFailure(failure);
+        showMsg("error", t("failure.quickProvisioning"));
+      } else {
+        setQuickFailure("generic");
+        showMsg("error", t("error", { error: String(e) }));
+      }
       await refreshStatus();
     } finally {
+      setBusy(false);
+      setPendingAction("");
+    }
+  };
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<{ requestId: string; done: number; total: number }>(
+      "cloudflared-binding-progress",
+      ({ payload }) => {
+        if (!disposed)
+          setNamedOperation((current) =>
+            current?.id === payload.requestId
+              ? { ...current, done: payload.done, total: payload.total }
+              : current,
+          );
+      },
+    )
+      .then((cleanup) => {
+        if (disposed) cleanup();
+        else unlisten = cleanup;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleToggleNamed = async (targets: CloudflaredNamedProfile[], enabled: boolean) => {
+    if (busy || installing || targets.length === 0 || (enabled && !status?.installed)) return;
+    const ids = targets.map((target) => target.id);
+    const requestId = crypto.randomUUID();
+    setBusy(true);
+    try {
+      if (
+        targets.length > 1 &&
+        !(await confirm({
+          title: t(enabled ? "startSelected" : "stopSelected"),
+          message: targets.map((target) => target.hostname).join("\n"),
+          confirmText: t(enabled ? "startSelected" : "stopSelected"),
+          icon: "question",
+          size: "md",
+        }))
+      )
+        return;
+      setNamedOperation({ id: requestId, ids, enabled, done: 0, total: 0, cancelling: false });
+      setLogFilterId("all");
+      const result = await invokeSetNamedBindings({
+        ids,
+        enabled,
+        requestId,
+        protocol: protocol === "auto" ? undefined : protocol,
+      });
+      await refreshStatus();
+      if (result.failed.length > 0) {
+        const details = result.failed.map(
+          ({ id, error }) =>
+            `${targets.find((target) => target.id === id)?.hostname ?? id}: ${error}`,
+        );
+        showMsg("error", details.join("\n"));
+      } else if (result.cancelled) showMsg("success", t("bindingBatchCancelled"));
+      else
+        showMsg("success", t(enabled ? "domainsStarted" : "domainsStopped", { count: ids.length }));
+    } catch (error) {
+      await refreshStatus();
+      showMsg("error", t("error", { error: String(error) }));
+    } finally {
+      setNamedOperation(null);
       setBusy(false);
     }
   };
 
-  const handleStartNamed = async (profile: CloudflaredNamedProfile) => {
-    if (!status?.installed) {
-      showMsg("error", t("notInstalled"));
-      return;
-    }
-    if (findNamedTunnel(profile)) {
-      showMsg("error", t("alreadyRunning"));
-      return;
-    }
-    const mode = profile.authMode || (profile.configPath ? "config" : "token");
-    if (mode === "config" && !profile.configPath?.trim()) {
-      showMsg("error", t("namedConfigRequired"));
-      return;
-    }
-    if (mode === "token" && !profile.token?.trim()) {
-      showMsg("error", t("namedTokenRequired"));
-      return;
-    }
-    setBusy(true);
+  const cancelNamedOperation = async () => {
+    if (!namedOperation) return;
+    setNamedOperation({ ...namedOperation, cancelling: true });
     try {
-      const ts = await invokeCloudflaredStartNamedTunnel({
-        profileId: profile.id,
-        hostname: profile.hostname,
-        localUrl: profile.localUrl,
-        ...(mode === "config"
-          ? { configPath: profile.configPath }
-          : { token: profile.token }),
-        ...(protocol === "auto" ? {} : { protocol }),
-      });
-      setTunnels((prev) => {
-        const rest = prev.filter((t) => t.id !== ts.id);
-        return [...rest, ts];
-      });
-      showMsg("success", t("namedStartOk"));
-      recheckTunnelAlive(ts.id);
-    } catch (e) {
-      showMsg("error", t("error", { error: String(e) }));
-      await refreshStatus();
-    } finally {
-      setBusy(false);
+      await invokeCancelRequest(namedOperation.id);
+    } catch (error) {
+      setNamedOperation((operation) => (operation ? { ...operation, cancelling: false } : null));
+      showMsg("error", t("error", { error: String(error) }));
     }
   };
 
@@ -560,8 +678,7 @@ function CloudflaredManager() {
       showMsg("error", t("notInstalled"));
       return;
     }
-    const mode = profile.authMode || (profile.configPath ? "config" : "token");
-    if (mode === "config" && !profile.configPath?.trim()) {
+    if (!profile.configPath?.trim()) {
       showMsg("error", t("namedConfigRequired"));
       return;
     }
@@ -574,6 +691,21 @@ function CloudflaredManager() {
       showMsg("error", t("needLocalUrl"));
       return;
     }
+    if (
+      !(await confirm({
+        title: t("configureRoute"),
+        message: t("setupConfirm", {
+          hostname: normalizePublicHost(profile.hostname),
+          localUrl: local,
+          path: profile.configPath,
+        }),
+        warning: t("setupWarning"),
+        confirmText: t("configureRoute"),
+        icon: "warning",
+        size: "md",
+      }))
+    )
+      return;
     setBusy(true);
     try {
       const msg = await invokeCloudflaredSetupNewDomain({
@@ -581,7 +713,7 @@ function CloudflaredManager() {
         hostname: profile.hostname,
         localUrl: local,
       });
-      showMsg("success", msg || "配置成功");
+      showMsg("success", msg || t("setupOk"));
     } catch (e) {
       showMsg("error", t("error", { error: String(e) }));
     } finally {
@@ -591,31 +723,18 @@ function CloudflaredManager() {
 
   const handleStop = async (id: string) => {
     setBusy(true);
+    setPendingAction(`stop:${id}`);
     try {
       const msg = await invokeCloudflaredStopTunnel(id);
-      setTunnels((prev) => prev.filter((t) => t.id !== id));
+      clearTimeout(recheckTimers.current.get(id));
+      recheckTimers.current.delete(id);
+      setTunnels((prev) => prev.filter((tunnel) => tunnel.id !== id));
       showMsg("success", msg || t("stopOk"));
-    } catch (e) {
-      showMsg("error", t("error", { error: String(e) }));
+    } catch (error) {
+      showMsg("error", t("error", { error: String(error) }));
     } finally {
       setBusy(false);
-      await refreshStatus();
-    }
-  };
-
-  const handleStopNamedAll = async () => {
-    if (namedTunnels.length === 0) return;
-    setBusy(true);
-    try {
-      const results = await Promise.all(
-        namedTunnels.map((tn) => invokeCloudflaredStopTunnel(tn.id).catch(() => null))
-      );
-      setTunnels((prev) => prev.filter((t) => t.mode !== "named"));
-      showMsg("success", results.find(Boolean) || t("stopOk"));
-    } catch (e) {
-      showMsg("error", t("error", { error: String(e) }));
-    } finally {
-      setBusy(false);
+      setPendingAction("");
       await refreshStatus();
     }
   };
@@ -641,17 +760,7 @@ function CloudflaredManager() {
     }
   };
 
-  const handleCopyLogs = async () => {
-    if (visibleLogs.length === 0) return;
-    try {
-      await invokeCopyToClipboard(visibleLogs.map(formatLogLine).join("\n"));
-      showMsg("success", t("copied"));
-    } catch (e) {
-      showMsg("error", `${t("copyFailed")}: ${e}`);
-    }
-  };
-
-  const handleExportLogs = async () => {
+  const handleExportLogs = async (visibleLogs: LogEntry[]) => {
     if (visibleLogs.length === 0) return;
     try {
       const content = visibleLogs
@@ -660,7 +769,7 @@ function CloudflaredManager() {
       const path = await invokeSaveTextFile(
         content,
         `cloudflared-logs-${new Date().toISOString().slice(0, 10)}.log`,
-        t("exportLogs")
+        t("exportLogs"),
       );
       showMsg("success", t("exportLogsOk", { path }));
     } catch (e) {
@@ -673,7 +782,8 @@ function CloudflaredManager() {
 
   const openAdd = () => {
     setEditing(null);
-    setShowFormToken(false);
+    setCloneSource(null);
+    setFormError("");
     setForm({
       name: "",
       hostname: "",
@@ -687,7 +797,8 @@ function CloudflaredManager() {
 
   const openEdit = (p: CloudflaredNamedProfile) => {
     setEditing(p);
-    setShowFormToken(false);
+    setCloneSource(null);
+    setFormError("");
     setForm({
       name: p.name,
       hostname: p.hostname,
@@ -699,43 +810,73 @@ function CloudflaredManager() {
     setShowModal(true);
   };
 
+  const openClone = (profile: CloudflaredNamedProfile) => {
+    const sourceName = profile.name || profile.hostname;
+    setEditing(null);
+    setCloneSource(sourceName);
+    setFormError("");
+    setForm({
+      name: t("cloneName", { name: sourceName }),
+      hostname: "",
+      localUrl: profile.localUrl,
+      authMode: profile.authMode || (profile.configPath ? "config" : "token"),
+      token: profile.token || "",
+      configPath: profile.configPath || "",
+    });
+    setShowModal(true);
+  };
+
   const handlePickConfig = async () => {
     try {
       const path = await invokeCloudflaredPickConfig();
       if (!path) return;
       setForm((f) => ({ ...f, configPath: path, authMode: "config" }));
     } catch (e) {
-      showMsg("error", t("error", { error: String(e) }));
+      setFormError(t("error", { error: String(e) }));
     }
   };
 
   const handleSaveProfile = async () => {
+    if (saving) return;
+    setFormError("");
     const name = form.name.trim() || form.hostname.trim();
-    const hostname = form.hostname.trim();
+    const hostname = normalizePublicHost(form.hostname);
     const token = form.token.trim();
     const configPath = form.configPath.trim();
     const local = buildLocalUrl(form.localUrl) || form.localUrl.trim();
     if (!hostname) {
-      showMsg("error", t("namedHostnameRequired"));
+      setFormError(t("namedHostnameRequired"));
+      return;
+    }
+    if (
+      !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(hostname)
+    ) {
+      setFormError(t("invalidHostname"));
+      return;
+    }
+    if (!validLocalUrl(local)) {
+      setFormError(t("invalidLocalUrl"));
+      return;
+    }
+    if (editing && findNamedTunnel(editing)) {
+      setFormError(t("stopBeforeEdit"));
       return;
     }
     // One tunnel per hostname: reject duplicates early (edit excludes itself).
     const hostNorm = normalizePublicHost(hostname);
     if (
-      profiles.some(
-        (p) => p.id !== editing?.id && normalizePublicHost(p.hostname) === hostNorm
-      )
+      profiles.some((p) => p.id !== editing?.id && normalizePublicHost(p.hostname) === hostNorm)
     ) {
-      showMsg("error", t("namedHostnameDuplicate"));
+      setFormError(t("namedHostnameDuplicate"));
       return;
     }
     if (form.authMode === "config") {
       if (!configPath) {
-        showMsg("error", t("namedConfigRequired"));
+        setFormError(t("namedConfigRequired"));
         return;
       }
     } else if (!token) {
-      showMsg("error", t("namedTokenRequired"));
+      setFormError(t("namedTokenRequired"));
       return;
     }
     const payload = {
@@ -746,6 +887,7 @@ function CloudflaredManager() {
       token: form.authMode === "token" ? token : undefined,
       configPath: form.authMode === "config" ? configPath : undefined,
     };
+    setSaving(true);
     try {
       if (editing) {
         await updateCloudflaredProfile(editing.id, payload);
@@ -756,7 +898,9 @@ function CloudflaredManager() {
       }
       setShowModal(false);
     } catch (e) {
-      showMsg("error", t("error", { error: String(e) }));
+      setFormError(t("error", { error: String(e) }));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -770,648 +914,269 @@ function CloudflaredManager() {
       icon: "danger",
     });
     if (!ok) return;
+    setBusy(true);
     try {
-      // Deleting a running binding must not orphan the cloudflared process — it
-      // would keep serving the hostname with no config left to manage it.
       if (running) {
-        await invokeCloudflaredStopTunnel(running.id);
-        setTunnels((prev) => prev.filter((t) => t.id !== running.id));
+        const requestId = crypto.randomUUID();
+        setNamedOperation({
+          id: requestId,
+          ids: [p.id],
+          enabled: false,
+          done: 0,
+          total: 0,
+          cancelling: false,
+        });
+        const result = await invokeSetNamedBindings({
+          ids: [p.id],
+          enabled: false,
+          requestId,
+        });
+        if (result.cancelled) {
+          showMsg("success", t("bindingBatchCancelled"));
+          await refreshStatus();
+          return;
+        }
+        if (result.failed.length) throw new Error(result.failed[0].error);
+        await refreshStatus();
       }
       await deleteCloudflaredProfile(p.id);
       showMsg("success", t("namedDeleted"));
     } catch (e) {
       showMsg("error", t("error", { error: String(e) }));
+    } finally {
+      setNamedOperation(null);
+      setBusy(false);
     }
   };
 
-  const toggleTokenReveal = (id: string) => {
-    setRevealedTokenIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const disabled = busy || installing;
+  const closeModal = () => {
+    if (!saving) setShowModal(false);
   };
 
   return (
     <div className="cloudflared-page">
-      <div className="cloudflared-main">
-        <div className="card cloudflared-status-card">
-          <div className="cloudflared-status-row">
-            <div className="cloudflared-status-info">
-              {!status ? (
-                <span className="runtime-muted">
-                  <Loader2 size={14} className="spin" /> …
-                </span>
-              ) : status.installed ? (
-                <>
-                  <span className="status-label cloudflared-status-label">
-                    <span className="cloudflared-dot is-on" aria-hidden />
-                    {t("installed")}
+      <div className="cf-workspace">
+        <div className="cf-topbar">
+          <div className="cf-view-tabs" role="group" aria-label={t("tunnelType")}>
+            <button
+              className={view === "named" ? "is-active" : ""}
+              aria-pressed={view === "named"}
+              onClick={() => setView("named")}
+            >
+              <Globe size={15} />
+              {t("fixedDomains")}
+              <span>{profiles.length}</span>
+            </button>
+            <button
+              className={view === "quick" ? "is-active" : ""}
+              aria-pressed={view === "quick"}
+              onClick={() => setView("quick")}
+            >
+              <Plus size={15} />
+              {t("quickShare")}
+              {quickTunnels.length > 0 && <span>{quickTunnels.length}</span>}
+            </button>
+          </div>
+          <div className="cf-environment-bar">
+            {!status ? (
+              <span className="cf-muted">
+                <Loader2 size={12} className="spin" />
+                {t("checkingEnvironment")}
+              </span>
+            ) : (
+              <span className={status.installed ? "cf-muted" : "cf-install-warning"}>
+                <span className={`cloudflared-dot ${status.installed ? "is-on" : "is-off"}`} />
+                cloudflared · {t(status.installed ? "ready" : "notInstalled")}
+                {status.installed && (
+                  <span className="cf-version">
+                    {status.version.match(/version\s+([\d.]+)/i)?.[1] || status.version}
                   </span>
-                  <span className="cloudflared-status-meta" title={status.path || undefined}>
-                    {t("version")}: {formatCloudflaredVersion(status.version || "—")}
-                    {status.customPath ? ` · ${t("customPath")}` : ""}
-                    {status.path ? ` · ${status.path}` : ""}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="status-label cloudflared-status-label">
-                    <span className="cloudflared-dot is-off" aria-hidden />
-                    {t("notInstalled")}
-                  </span>
-                  <span className="cloudflared-status-meta">{t("installHint")}</span>
-                </>
-              )}
-            </div>
-            <div className="btn-group cloudflared-status-actions">
-              <button
-                type="button"
-                className="btn btn-secondary btn-small"
-                onClick={async () => {
-                  await refreshStatus();
-                  showMsg("success", t("statusRefreshOk"));
-                }}
-                disabled={busy || installing}
-              >
-                <RefreshCw size={12} />
-                {t("refresh")}
+                )}
+              </span>
+            )}
+            <span className={`cf-runtime-state${runningTunnels.length ? " is-on" : ""}`}>
+              <span className={`cloudflared-dot${runningTunnels.length ? " is-on" : ""}`} />
+              {t("processCount", { count: processCount })}
+            </span>
+            <span className="cf-muted cf-protocol-summary">
+              {t("protocol")}: {protocol === "auto" ? t("protocolAuto") : protocol.toUpperCase()}
+            </span>
+            {status && !status.installed && (
+              <button className="btn btn-secondary btn-small" onClick={() => setSettingsOpen(true)}>
+                {t("setupEnvironment")}
               </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-small"
-                onClick={handlePickBinary}
-                disabled={installing || busy}
-              >
-                {t("pickBinary")}
-              </button>
-              {status?.customPath && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-small"
-                  onClick={handleClearBinary}
-                  disabled={installing || busy}
-                >
-                  {t("clearBinary")}
-                </button>
-              )}
-              {status && !status.installed && (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-small"
-                  onClick={handleInstall}
-                  disabled={installing || busy}
-                >
-                  {installing ? (
-                    <>
-                      <Loader2 size={12} className="spin" /> {t("installing")}
-                    </>
-                  ) : (
-                    t("installWinget")
-                  )}
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-secondary btn-small"
-                onClick={() =>
-                  invokeCloudflaredOpenDownload().catch((e) =>
-                    showMsg("error", t("error", { error: String(e) }))
-                  )
-                }
-                disabled={installing}
-              >
-                <Download size={12} />
-                {t("openDownload")}
-              </button>
-            </div>
+            )}
+            <button
+              className={`btn btn-secondary btn-small${settingsOpen ? " is-active" : ""}`}
+              aria-expanded={settingsOpen}
+              aria-controls="cf-settings"
+              onClick={() => setSettingsOpen(!settingsOpen)}
+            >
+              <Settings2 size={14} />
+              {t("connectionSettings")}
+            </button>
+            <button
+              className="btn cloudflared-icon-btn"
+              onClick={() => void refreshStatus()}
+              disabled={disabled}
+              title={t("refresh")}
+              aria-label={t("refresh")}
+            >
+              <RefreshCw size={13} />
+            </button>
           </div>
         </div>
-
-        <div className="cloudflared-tunnel-grid">
-          <div className="card cloudflared-named-card">
-            <div className="card-title cursor-card-title">
-              <span>
-                {t("namedTitle")}
-                {profiles.length > 0 && (
-                  <span className="runtime-muted"> ({profiles.length})</span>
-                )}
-              </span>
-              <div className="account-actions">
-                {namedTunnels.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn btn-danger btn-small"
-                    onClick={handleStopNamedAll}
-                    disabled={busy}
-                  >
-                    {t("stopBatch")}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-primary btn-small"
-                  onClick={openAdd}
-                  disabled={busy}
-                >
-                  + {t("namedAdd")}
-                </button>
+        {settingsOpen && (
+          <section className="card cf-settings" id="cf-settings">
+            <div className="cf-section-heading">
+              <div>
+                <h2>{t("connectionSettings")}</h2>
+                <p>{t("settingsHint")}</p>
               </div>
             </div>
-            <p className="runtime-muted cloudflared-hint">{t("namedHint")}</p>
-            {profiles.length === 0 ? (
-              <p className="runtime-muted cloudflared-empty">{t("namedEmpty")}</p>
-            ) : (
-              <ul className="cloudflared-binding-list">
-                {profiles.map((p) => {
-                  const host = normalizePublicHost(p.hostname);
-                  const publicUrl = `https://${host}`;
-                  const authMode = p.authMode || (p.configPath ? "config" : "token");
-                  const active = findNamedTunnel(p);
-                  const isActive = Boolean(active);
-                  return (
-                    <li
-                      key={p.id}
-                      className={`cloudflared-binding-item${isActive ? " is-active" : ""}`}
-                    >
-                      <div className="cloudflared-binding-body">
-                        <div className="cloudflared-binding-top">
-                          <span
-                            className={`cloudflared-dot${isActive ? " is-on" : ""}`}
-                            aria-hidden
-                          />
-                          <span className="cloudflared-binding-name" title={p.name || p.hostname}>
-                            {p.name || p.hostname}
-                          </span>
-                          <span
-                            className="account-note"
-                            title={authMode === "config" ? p.configPath : undefined}
-                          >
-                            {authMode === "config" ? t("authModeConfig") : t("authModeToken")}
-                          </span>
-                          {isActive ? (
-                            <span className="cloudflared-active-mark">
-                              {t("running")}
-                              {active?.pid ? ` · pid ${active.pid}` : ""}
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="cloudflared-binding-route">
-                          <span className="cloudflared-binding-host" title={publicUrl}>
-                            {host}
-                          </span>
-                          <ArrowRight size={11} className="cloudflared-binding-arrow" />
-                          <span className="cloudflared-binding-local" title={p.localUrl}>
-                            {p.localUrl || "—"}
-                          </span>
-                        </div>
-                        {authMode === "config" ? (
-                          <div className="cloudflared-binding-path" title={p.configPath}>
-                            {p.configPath || "—"}
-                          </div>
-                        ) : (
-                          <div className="cursor-password-row cloudflared-binding-token">
-                            <span className="account-email cursor-password-value">
-                              {revealedTokenIds.has(p.id) ? p.token : maskToken(p.token)}
-                            </span>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-small"
-                              onClick={() => toggleTokenReveal(p.id)}
-                              title={
-                                revealedTokenIds.has(p.id) ? t("hideToken") : t("showToken")
-                              }
-                            >
-                              {revealedTokenIds.has(p.id) ? (
-                                <EyeOff size={12} />
-                              ) : (
-                                <Eye size={12} />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-small"
-                              onClick={() => handleCopy(p.token)}
-                              title={t("copyToken")}
-                              disabled={!p.token}
-                            >
-                              <Copy size={12} />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                      <div className="cloudflared-binding-actions">
-                        {isActive && active ? (
-                          <button
-                            type="button"
-                            className="btn btn-danger btn-small"
-                            onClick={() => handleStop(active.id)}
-                            disabled={busy}
-                          >
-                            {t("stop")}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-small"
-                            onClick={() => handleStartNamed(p)}
-                            disabled={busy || installing || !status?.installed}
-                          >
-                            {t("namedStart")}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-small"
-                          onClick={() => handleSetupNewDomain(p)}
-                          disabled={busy || installing || !status?.installed}
-                          title={t("oneClickSetup")}
-                        >
-                          {t("oneClickSetup")}
-                        </button>
-                        <span className="cloudflared-binding-icons">
-                          <button
-                            type="button"
-                            className="btn cloudflared-icon-btn"
-                            onClick={() => void handleOpenUrl(publicUrl)}
-                            title={t("openInBrowser")}
-                            aria-label={t("openInBrowser")}
-                          >
-                            <ExternalLink size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn cloudflared-icon-btn"
-                            onClick={() => handleCopy(publicUrl)}
-                            title={t("copyUrl")}
-                            aria-label={t("copyUrl")}
-                          >
-                            <Copy size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn cloudflared-icon-btn"
-                            onClick={() => openEdit(p)}
-                            disabled={busy}
-                            title={tc("actions.edit")}
-                            aria-label={tc("actions.edit")}
-                          >
-                            <Pencil size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn cloudflared-icon-btn is-danger"
-                            onClick={() => handleDeleteProfile(p)}
-                            disabled={busy}
-                            title={tc("actions.delete")}
-                            aria-label={tc("actions.delete")}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </span>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-
-          <div className="card cloudflared-quick-card">
-            <div className="card-title cursor-card-title">
-              <span>{t("tunnelTitle")}</span>
-              <span className={`cloudflared-run-state${activeQuick ? " is-on" : ""}`}>
-                <span className={`cloudflared-dot${activeQuick ? " is-on" : ""}`} aria-hidden />
-                {activeQuick ? t("running") : t("stopped")}
-                {activeQuick?.pid ? ` · pid ${activeQuick.pid}` : ""}
-              </span>
-            </div>
-            <p className="runtime-muted cloudflared-hint">{t("tunnelHint")}</p>
-            <div className="cloudflared-quick-form">
-              <div className="input-group cloudflared-quick-url">
-                <label className="input-label">{t("localUrl")}</label>
-                <input
-                  className="input-field"
-                  value={localUrl}
-                  onChange={(e) => setLocalUrl(e.target.value)}
-                  placeholder={t("localUrlPlaceholder")}
-                  disabled={busy}
-                />
-                {recentPorts.length > 0 && (
-                  <div className="cloudflared-port-chips" aria-label={t("recentPorts")}>
-                    <span className="cloudflared-port-label">{t("recentPorts")}</span>
-                    {recentPorts.map((port) => {
-                      const selected = buildLocalUrl(localUrl) === `http://localhost:${port}`;
-                      return (
-                        <button
-                          key={port}
-                          type="button"
-                          className={`cloudflared-port-chip${selected ? " is-active" : ""}`}
-                          disabled={busy}
-                          onClick={() => setLocalUrl(`http://localhost:${port}`)}
-                        >
-                          :{port}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-              <div className="input-group cloudflared-quick-proto">
-                <label className="input-label" title={t("protocolHint")}>
+            <div className="cf-settings-grid">
+              <div>
+                <label className="input-label" htmlFor="cf-protocol">
                   {t("protocol")}
                 </label>
                 <select
                   className="input-field"
+                  id="cf-protocol"
                   value={protocol}
-                  onChange={(e) => handleProtocolChange(e.target.value)}
-                  disabled={busy}
-                  title={t("protocolHint")}
-                  aria-label={t("protocol")}
+                  onChange={(event) => handleProtocolChange(event.target.value)}
+                  disabled={disabled}
                 >
                   <option value="auto">{t("protocolAuto")}</option>
                   <option value="http2">{t("protocolHttp2")}</option>
                   <option value="quic">{t("protocolQuic")}</option>
                 </select>
+                <p className="cf-muted">{t("protocolHint")}</p>
               </div>
-            </div>
-            <p className="runtime-muted cloudflared-proto-hint">{t("protocolHint")}</p>
-            <div className="cloudflared-quick-run">
-              {!activeQuick ? (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={handleStartQuick}
-                  disabled={busy || installing || !status?.installed}
-                >
-                  {busy ? (
-                    <>
-                      <Loader2 size={14} className="spin" /> {t("starting")}
-                    </>
-                  ) : (
-                    <>
-                      <Globe size={14} /> {t("start")}
-                    </>
-                  )}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  onClick={() => handleStop(activeQuick.id)}
-                  disabled={busy}
-                >
-                  {busy ? (
-                    <>
-                      <Loader2 size={14} className="spin" /> {t("stopping")}
-                    </>
-                  ) : (
-                    <>
-                      <Square size={14} /> {t("stop")}
-                    </>
-                  )}
-                </button>
-              )}
-              <input
-                className="input-field cloudflared-public-url"
-                readOnly
-                value={activeQuick ? activeQuick.publicUrl || t("waitingUrl") : ""}
-                placeholder={t("publicUrl")}
-                aria-label={t("publicUrl")}
-              />
-              <button
-                type="button"
-                className="btn cloudflared-icon-btn"
-                onClick={() => void handleOpenUrl(activeQuick?.publicUrl)}
-                disabled={!activeQuick?.publicUrl}
-                title={t("openInBrowser")}
-                aria-label={t("openInBrowser")}
-              >
-                <ExternalLink size={13} />
-              </button>
-              <button
-                type="button"
-                className="btn cloudflared-icon-btn"
-                onClick={() => handleCopy(activeQuick?.publicUrl)}
-                disabled={!activeQuick?.publicUrl}
-                title={t("copyUrl")}
-                aria-label={t("copyUrl")}
-              >
-                <Copy size={13} />
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="cloudflared-side">
-        <div className="card cloudflared-log-card">
-          <div className="card-title cursor-card-title">
-            <span>{t("logsTitle")}</span>
-            <button
-              type="button"
-              className="btn btn-secondary btn-small"
-              onClick={() => {
-                setLogs([]);
-                setLogFilterId("all");
-                setLogQuery("");
-              }}
-            >
-              {t("clearLogs")}
-            </button>
-          </div>
-          <div className="cloudflared-log-tools">
-            <input
-              className="input-field"
-              type="search"
-              value={logQuery}
-              onChange={(e) => setLogQuery(e.target.value)}
-              placeholder={t("logsSearch")}
-              aria-label={t("logsSearch")}
-            />
-            <button
-              type="button"
-              className={`btn btn-secondary btn-small${autoScroll ? " is-active" : ""}`}
-              onClick={() => setAutoScroll((v) => !v)}
-              title={t("autoScroll")}
-              aria-pressed={autoScroll}
-            >
-              {t("autoScroll")}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-small"
-              onClick={() => void handleCopyLogs()}
-              disabled={visibleLogs.length === 0}
-              title={t("copyLogs")}
-            >
-              <Copy size={12} />
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-small"
-              onClick={() => void handleExportLogs()}
-              disabled={visibleLogs.length === 0}
-              title={t("exportLogs")}
-            >
-              <Download size={12} />
-            </button>
-          </div>
-          {(logSourceTabs.length > 0 || logs.length > 0) && (
-            <div className="scope-tabs cloudflared-log-tabs">
-              <button
-                type="button"
-                className={`scope-tab ${logFilterId === "all" ? "active" : ""}`}
-                onClick={() => setLogFilterId("all")}
-              >
-                {t("logsAll")}
-              </button>
-              {logSourceTabs.map((src) => (
-                <button
-                  key={src.id}
-                  type="button"
-                  className={`scope-tab ${logFilterId === src.id ? "active" : ""}`}
-                  onClick={() => setLogFilterId(src.id)}
-                  title={src.id}
-                >
-                  {src.label}
-                </button>
-              ))}
-            </div>
-          )}
-          <pre
-            className={`cloudflared-log ${visibleLogs.length === 0 ? "is-empty" : ""}`}
-          >
-            {visibleLogs.length === 0
-              ? logQueryNorm
-                ? t("logsNoMatch")
-                : t("noLogs")
-              : visibleLogs.map(formatLogLine).join("\n")}
-            <div ref={logEndRef} />
-          </pre>
-        </div>
-      </div>
-
-      {showModal && (
-        <div className="modal-overlay">
-          <div className="modal modal-md">
-            <ModalTitleRow title={editing ? t("namedEdit") : t("namedAdd")} onClose={() => setShowModal(false)} />
-            <div className="input-group">
-              <label className="input-label">{t("namedName")}</label>
-              <input
-                className="input-field"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder={t("namedNamePlaceholder")}
-              />
-            </div>
-            <div className="input-group">
-              <label className="input-label">{t("namedHostname")}</label>
-              <input
-                className="input-field"
-                value={form.hostname}
-                onChange={(e) => setForm({ ...form, hostname: e.target.value })}
-                placeholder={t("namedHostnamePlaceholder")}
-              />
-            </div>
-            <div className="input-group">
-              <label className="input-label">{t("localUrl")}</label>
-              <input
-                className="input-field"
-                value={form.localUrl}
-                onChange={(e) => setForm({ ...form, localUrl: e.target.value })}
-                placeholder={t("localUrlPlaceholder")}
-              />
-            </div>
-            <div className="input-group">
-              <label className="input-label">{t("authMode")}</label>
-              <div className="scope-tabs" style={{ marginTop: 4 }}>
-                <button
-                  type="button"
-                  className={`scope-tab ${form.authMode === "config" ? "active" : ""}`}
-                  onClick={() => setForm({ ...form, authMode: "config" })}
-                >
-                  {t("authModeConfig")}
-                </button>
-                <button
-                  type="button"
-                  className={`scope-tab ${form.authMode === "token" ? "active" : ""}`}
-                  onClick={() => setForm({ ...form, authMode: "token" })}
-                >
-                  {t("authModeToken")}
-                </button>
-              </div>
-            </div>
-            {form.authMode === "config" ? (
-              <div className="input-group">
-                <label className="input-label">{t("configPath")}</label>
-                <div className="qs-path-row">
-                  <input
-                    className="input-field"
-                    value={form.configPath}
-                    onChange={(e) => setForm({ ...form, configPath: e.target.value })}
-                    placeholder={t("configPathPlaceholder")}
-                  />
-                  <button type="button" className="btn btn-secondary" onClick={handlePickConfig}>
-                    {t("pickConfig")}
-                  </button>
-                </div>
-                <p className="runtime-muted" style={{ marginTop: 4, fontSize: 12 }}>
-                  {t("configPathNote")}
-                </p>
-              </div>
-            ) : (
-              <div className="input-group">
-                <label className="input-label">{t("namedToken")}</label>
-                <div className="cursor-password-input-wrap">
-                  <input
-                    className="input-field"
-                    type={showFormToken ? "text" : "password"}
-                    value={form.token}
-                    onChange={(e) => setForm({ ...form, token: e.target.value })}
-                    placeholder={t("namedTokenPlaceholder")}
-                    autoComplete="off"
-                  />
+              <div className="cf-binary-settings">
+                <strong>cloudflared</strong>
+                <code>{status?.path || t("notInstalled")}</code>
+                <span className="cf-muted">{formatCloudflaredVersion(status?.version || "—")}</span>
+                <div className="cf-detail-actions">
                   <button
-                    type="button"
-                    className="btn btn-secondary btn-small cursor-password-toggle"
-                    onClick={() => setShowFormToken((v) => !v)}
+                    className="btn btn-secondary btn-small"
+                    onClick={handlePickBinary}
+                    disabled={disabled}
                   >
-                    {showFormToken ? <EyeOff size={14} /> : <Eye size={14} />}
+                    {t("pickBinary")}
+                  </button>
+                  {status?.customPath && (
+                    <button
+                      className="btn btn-secondary btn-small"
+                      onClick={handleClearBinary}
+                      disabled={disabled}
+                    >
+                      {t("clearBinary")}
+                    </button>
+                  )}
+                  {status && !status.installed && (
+                    <button
+                      className="btn btn-primary btn-small"
+                      onClick={handleInstall}
+                      disabled={disabled}
+                    >
+                      {installing && <Loader2 size={12} className="spin" />}
+                      {t(installing ? "installing" : "installWinget")}
+                    </button>
+                  )}
+                  <button
+                    className="btn btn-secondary btn-small"
+                    onClick={() =>
+                      invokeCloudflaredOpenDownload().catch((error) =>
+                        showMsg("error", t("error", { error: String(error) })),
+                      )
+                    }
+                  >
+                    <Download size={12} />
+                    {t("openDownload")}
                   </button>
                 </div>
-                <p className="runtime-muted" style={{ marginTop: 4, fontSize: 12 }}>
-                  {t("namedTokenNote")}
-                </p>
               </div>
-            )}
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setShowModal(false)}
-              >
-                {tc("actions.cancel")}
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={handleSaveProfile}
-                disabled={
-                  !form.hostname.trim() ||
-                  (form.authMode === "config"
-                    ? !form.configPath.trim()
-                    : !form.token.trim())
-                }
-              >
-                {editing ? tc("actions.save") : tc("actions.add")}
-              </button>
             </div>
-          </div>
+          </section>
+        )}
+        {view === "named" ? (
+          <BindingList
+            profiles={profiles}
+            tunnels={tunnels}
+            installed={!!status?.installed}
+            disabled={disabled}
+            pendingIds={namedOperation?.ids ?? []}
+            operation={namedOperation}
+            onCancel={cancelNamedOperation}
+            onAdd={openAdd}
+            onEdit={openEdit}
+            onClone={openClone}
+            onDelete={handleDeleteProfile}
+            onToggle={handleToggleNamed}
+            onSetup={handleSetupNewDomain}
+            onCopy={handleCopy}
+            onOpen={handleOpenUrl}
+            onLogs={showLogs}
+          />
+        ) : (
+          <QuickTunnelPanel
+            localUrl={localUrl}
+            onChange={setLocalUrl}
+            recentPorts={recentPorts}
+            tunnels={quickTunnels}
+            busy={disabled}
+            installed={!!status?.installed}
+            pendingAction={pendingAction}
+            creatingShare={creatingShare}
+            retrySeconds={quickRetrySeconds}
+            retryLabel={quickRetryLabel}
+            failure={quickFailure}
+            onFixedDomains={() => setView("named")}
+            onStart={handleStartQuick}
+            onStop={handleStop}
+            onCopy={handleCopy}
+            onOpen={handleOpenUrl}
+            onLogs={showLogs}
+          />
+        )}
+        <div ref={logsRef}>
+          <TunnelLogs
+            open={logsOpen}
+            onToggle={() => setLogsOpen(!logsOpen)}
+            logs={logs}
+            sources={logSourceTabs}
+            filterId={logFilterId}
+            onFilter={setLogFilterId}
+            onClear={() => {
+              setLogs([]);
+              setLogFilterId("all");
+            }}
+            onCopy={handleCopy}
+            onExport={handleExportLogs}
+          />
         </div>
+        <p className="cf-page-note">
+          <Terminal size={12} />
+          {t("processStatusHint")}
+        </p>
+      </div>
+      {showModal && (
+        <BindingModal
+          editing={!!editing}
+          cloneSource={cloneSource}
+          form={form}
+          onChange={(next) => {
+            setForm(next);
+            setFormError("");
+          }}
+          saving={saving}
+          error={formError}
+          onClose={closeModal}
+          onSave={handleSaveProfile}
+          onPickConfig={handlePickConfig}
+        />
       )}
-
       {message && (
         <div className={`toast toast-${message.type}`} role="status">
           <span className="toast-icon">

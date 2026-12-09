@@ -1,15 +1,6 @@
 import type { WorkTask } from "../../core/types";
 
-export type KanbanColumnId = "backlog" | "today" | "scheduled" | "overdue" | "done";
-
-/** Left-to-right on kanban; active buckets follow dashboard metrics (today → backlog → overdue). */
-export const KANBAN_COLUMN_ORDER: KanbanColumnId[] = [
-  "today",
-  "scheduled",
-  "backlog",
-  "overdue",
-  "done",
-];
+export type TaskBucket = "backlog" | "today" | "scheduled" | "overdue" | "done";
 
 export function localDateKey(d = new Date()): string {
   const y = d.getFullYear();
@@ -38,12 +29,6 @@ export function shiftDateKey(key: string, deltaDays: number): string {
   if (!d) return key;
   d.setDate(d.getDate() + deltaDays);
   return localDateKey(d);
-}
-
-export function formatDayLabel(key: string, todayKey: string, t: (k: string) => string): string {
-  if (key === todayKey) return t("goToday");
-  const d = parseDateKey(key);
-  return d ? d.toLocaleDateString(undefined, { month: "short", day: "numeric", weekday: "short" }) : key;
 }
 
 export function formatMonthTitle(year: number, monthIndex: number, locale: string): string {
@@ -89,8 +74,8 @@ export function isEnterSubmit(e: { nativeEvent: { isComposing: boolean }; keyCod
   return e.key === "Enter" && !e.shiftKey;
 }
 
-/** Map a task into a kanban column relative to today. */
-export function bucketTask(task: WorkTask, todayKey: string): KanbanColumnId {
+/** Categorize a task by completion and its scheduled date. */
+export function bucketTask(task: WorkTask, todayKey: string): TaskBucket {
   if (task.status === "done") return "done";
   if (task.workDate == null) return "backlog";
   if (task.workDate === todayKey) return "today";
@@ -98,8 +83,4 @@ export function bucketTask(task: WorkTask, todayKey: string): KanbanColumnId {
   return "overdue";
 }
 
-export type WorkTodoView = "daily" | "kanban" | "dashboard";
-
-export const VIEW_STORAGE_KEY = "work-todo-view";
 export const UNDO_MS = 8000;
-export const DONE_COLUMN_CAP = 40;

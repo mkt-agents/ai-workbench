@@ -123,10 +123,10 @@ export interface Invocations {
   invokeCloudflaredClearBinaryPath: () => Promise<string>;
   invokeCloudflaredPickConfig: () => Promise<string | null>;
   invokeCloudflaredStartQuickTunnel: (localUrl: string, protocol?: string) => Promise<{ id: string; running: boolean; pid?: number | null; localUrl?: string | null; publicUrl?: string | null; mode?: string | null; profileId?: string | null }>;
-  invokeCloudflaredStartNamedTunnel: (params: { profileId: string; hostname: string; token?: string; configPath?: string; localUrl?: string; protocol?: string }) => Promise<{ id: string; running: boolean; pid?: number | null; localUrl?: string | null; publicUrl?: string | null; mode?: string | null; profileId?: string | null }>;
+  invokeCloudflaredSetNamedBindings: (params: { ids: string[]; enabled: boolean; protocol?: string; requestId: string }) => Promise<{ failed: { id: string; error: string }[]; cancelled: boolean }>;
   invokeCloudflaredStopTunnel: (id: string) => Promise<string>;
   invokeCloudflaredStopAllTunnels: () => Promise<string>;
-  invokeCloudflaredTunnelStatus: () => Promise<Array<{ id: string; running: boolean; pid?: number | null; localUrl?: string | null; publicUrl?: string | null; mode?: string | null; profileId?: string | null }>>;
+  invokeCloudflaredTunnelStatus: () => Promise<Array<{ id: string; running: boolean; pid?: number | null; localUrl?: string | null; publicUrl?: string | null; mode?: string | null; profileId?: string | null; logId?: string | null }>>;
   invokeCloudflaredSetupNewDomain: (params: { configPath: string; hostname: string; localUrl: string }) => Promise<string>;
   invokeSetGitConfig: (scope: string, name: string, email: string) => Promise<string>;
   invokeSetRepoGitConfig: (repoPath: string, name: string, email: string) => Promise<string>;
@@ -415,30 +415,13 @@ export const invocations: Invocations = {
       mode?: string | null;
       profileId?: string | null;
     }>('cloudflared_start_quick_tunnel', { localUrl, protocol }),
-  invokeCloudflaredStartNamedTunnel: (params: {
-    profileId: string;
-    hostname: string;
-    token?: string;
-    configPath?: string;
-    localUrl?: string;
+  invokeCloudflaredSetNamedBindings: (params: {
+    ids: string[];
+    enabled: boolean;
     protocol?: string;
+    requestId: string;
   }) =>
-    tauriInvoke<{
-      id: string;
-      running: boolean;
-      pid?: number | null;
-      localUrl?: string | null;
-      publicUrl?: string | null;
-      mode?: string | null;
-      profileId?: string | null;
-    }>('cloudflared_start_named_tunnel', {
-      profileId: params.profileId,
-      hostname: params.hostname,
-      token: params.token,
-      configPath: params.configPath,
-      localUrl: params.localUrl,
-      protocol: params.protocol,
-    }),
+    tauriInvoke<{ failed: { id: string; error: string }[]; cancelled: boolean }>('cloudflared_set_named_bindings', params),
   invokeCloudflaredStopTunnel: (id: string) =>
     tauriInvoke<string>('cloudflared_stop_tunnel', { id }),
   invokeCloudflaredStopAllTunnels: () =>
@@ -453,6 +436,7 @@ export const invocations: Invocations = {
         publicUrl?: string | null;
         mode?: string | null;
         profileId?: string | null;
+        logId?: string | null;
       }>
     >('cloudflared_tunnel_status'),
   invokeCloudflaredSetupNewDomain: (params: {

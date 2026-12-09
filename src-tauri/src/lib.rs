@@ -886,7 +886,7 @@ pub fn run() {
             cloudflared_commands::cloudflared_clear_binary_path,
             cloudflared_commands::cloudflared_pick_config,
             cloudflared_commands::cloudflared_start_quick_tunnel,
-            cloudflared_commands::cloudflared_start_named_tunnel,
+            cloudflared_commands::cloudflared_set_named_bindings,
             cloudflared_commands::cloudflared_stop_tunnel,
             cloudflared_commands::cloudflared_stop_all_tunnels,
             cloudflared_commands::cloudflared_tunnel_status,

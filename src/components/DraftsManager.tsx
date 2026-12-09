@@ -1,499 +1,169 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, LayoutDashboard, Columns3, CalendarDays, Search, Trash2, Undo2, X } from "lucide-react";
+import { Check, Plus, Search, Undo2, X } from "lucide-react";
 import { useGlobalStore } from "../core/store";
 import type { WorkTask } from "../core/types";
-import { readStoredString, writeStoredString } from "../core/localState";
+import type { WorkTaskChange } from "../core/workTaskChanges";
 import { useConfirm } from "./ConfirmModal";
-import ModalTitleRow from "./ModalTitleRow";
-import DailyView from "./workTodo/DailyView";
-import KanbanView from "./workTodo/KanbanView";
-import DashboardView, { type DashNavigate } from "./workTodo/DashboardView";
+import WorkTodoList, { type BulkTaskChange } from "./workTodo/WorkTodoList";
+import type { TaskDateScope } from "./workTodo/selectors";
+import WorkTodoComposer from "./workTodo/WorkTodoComposer";
+import WorkTodoEditor, { type WorkTodoTaskInput } from "./workTodo/WorkTodoEditor";
 import type { WorkTodoTaskActions } from "./workTodo/WorkTodoTaskRow";
-import { patchForColumnDrop } from "./workTodo/selectors";
-import {
-  localDateKey,
-  taskText,
-  UNDO_MS,
-  VIEW_STORAGE_KEY,
-  type WorkTodoView,
-} from "./workTodo/utils";
-import type { KanbanColumnId } from "./workTodo/utils";
+import { localDateKey, taskText, UNDO_MS } from "./workTodo/utils";
 
-function readView(): WorkTodoView {
-  const v = readStoredString(VIEW_STORAGE_KEY);
-  if (v === "kanban" || v === "dashboard" || v === "daily") return v;
-  return "dashboard";
-}
-
+type Undo = { text: string } & ({ kind: "delete"; items: WorkTask[] } | { kind: "change"; changes: WorkTaskChange[] });
 export default function DraftsManager() {
   const { t, i18n } = useTranslation("workTodo");
   const { t: tNav } = useTranslation("navigation");
   const confirm = useConfirm();
-  const [todayKey, setTodayKey] = useState(() => localDateKey());
-  const [viewDate, setViewDate] = useState(() => localDateKey());
-  const [pageView, setPageView] = useState<WorkTodoView>(() => readView());
-  const workTasks = useGlobalStore((s) => s.workTasks);
-  const addWorkTask = useGlobalStore((s) => s.addWorkTask);
-  const updateWorkTask = useGlobalStore((s) => s.updateWorkTask);
-  const deleteWorkTask = useGlobalStore((s) => s.deleteWorkTask);
-  const restoreWorkTasks = useGlobalStore((s) => s.restoreWorkTasks);
-  const invokeCopyToClipboard = useGlobalStore((s) => s.invokeCopyToClipboard);
-
+  const [todayKey, setTodayKey] = useState(localDateKey);
+  const [dateScope, setDateScope] = useState<TaskDateScope | null>(null);
+  const workTasks = useGlobalStore(s => s.workTasks);
+  const addWorkTask = useGlobalStore(s => s.addWorkTask);
+  const updateWorkTask = useGlobalStore(s => s.updateWorkTask);
+  const updateWorkTasks = useGlobalStore(s => s.updateWorkTasks);
+  const deleteWorkTask = useGlobalStore(s => s.deleteWorkTask);
+  const restoreWorkTasks = useGlobalStore(s => s.restoreWorkTasks);
+  const copyToClipboard = useGlobalStore(s => s.invokeCopyToClipboard);
   const [query, setQuery] = useState("");
-  const [showDone, setShowDone] = useState(false);
+  const [addedToken, setAddedToken] = useState(0);
   const [editing, setEditing] = useState<WorkTask | null>(null);
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [creating, setCreating] = useState<WorkTodoTaskInput | null>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [undo, setUndo] = useState<
-    | { kind: "delete"; items: WorkTask[]; text: string }
-    | { kind: "complete"; taskId: string; text: string }
-    | null
-  >(null);
-  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
-  const [highlightOverdue, setHighlightOverdue] = useState(false);
-  const [dashNavToken, setDashNavToken] = useState(0);
-  const [focusQuickAddToken, setFocusQuickAddToken] = useState(0);
-
-  const msgTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [undo, setUndo] = useState<Undo | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const undoTimer = useRef<ReturnType<typeof setTimeout>>();
+  const messageTimer = useRef<ReturnType<typeof setTimeout>>();
   const searchRef = useRef<HTMLInputElement>(null);
   const quickRef = useRef<HTMLInputElement>(null);
-  const pageRef = useRef<HTMLDivElement>(null);
-
+  const newButtonRef = useRef<HTMLButtonElement>(null);
   const locale = i18n.language || "zh-CN";
-
-  useEffect(() => writeStoredString(VIEW_STORAGE_KEY, pageView), [pageView]);
-
+  const openCreate = () => setCreating({ title: "", notes: "", tags: "", status: "open", pinned: false,
+    workDate: dateScope?.field === "scheduled" ? dateScope.date : todayKey });
+  const closeCreate = () => { setCreating(null); window.requestAnimationFrame(() => newButtonRef.current?.focus()); };
+  const taskAdded = (workDate: WorkTask["workDate"]) => {
+    setQuery("");
+    setAddedToken(value => value + 1);
+    if (dateScope) setDateScope(workDate ? { date: workDate, field: "scheduled" } : null);
+  };
+  useEffect(() => {
+    // Old view preferences no longer select a separate surface.
+    try { localStorage.removeItem("work-todo-view"); } catch { /* UI preference only */ }
+  }, []);
   useEffect(() => {
     const tick = () => setTodayKey(localDateKey());
-    const onVis = () => {
-      if (document.visibilityState === "visible") tick();
-    };
-    document.addEventListener("visibilitychange", onVis);
-    const id = window.setInterval(tick, 60_000);
-    return () => {
-      document.removeEventListener("visibilitychange", onVis);
-      window.clearInterval(id);
-    };
+    const visible = () => { if (document.visibilityState === "visible") tick(); };
+    document.addEventListener("visibilitychange", visible);
+    const timer = window.setInterval(tick, 60_000);
+    return () => { document.removeEventListener("visibilitychange", visible); clearInterval(timer); };
   }, []);
-
-  const onDashNavConsumed = useCallback(() => {
-    setHighlightOverdue(false);
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (msgTimer.current) clearTimeout(msgTimer.current);
-      if (undoTimer.current) clearTimeout(undoTimer.current);
-    },
-    []
-  );
-
-  const showMsg = (type: "success" | "error", text: string) => {
-    setMessage({ type, text });
-    if (msgTimer.current) clearTimeout(msgTimer.current);
-    msgTimer.current = setTimeout(() => setMessage(null), 3500);
+  useEffect(() => () => { clearTimeout(undoTimer.current); clearTimeout(messageTimer.current); }, []);
+  const showError = (error: string) => {
+    setMessage(error); clearTimeout(messageTimer.current);
+    messageTimer.current = setTimeout(() => setMessage(null), 5000);
   };
-
-  const offerUndoDelete = (items: WorkTask[], text: string) => {
-    setMessage(null);
-    setUndo({ kind: "delete", items, text });
-    if (undoTimer.current) clearTimeout(undoTimer.current);
+  const offerUndo = (value: Undo) => {
+    clearTimeout(undoTimer.current); setMessage(null); setUndo(value);
     undoTimer.current = setTimeout(() => setUndo(null), UNDO_MS);
   };
-
-  const offerUndoComplete = (taskId: string, text: string) => {
-    setMessage(null);
-    setShowDone(true);
-    setUndo({ kind: "complete", taskId, text });
-    if (undoTimer.current) clearTimeout(undoTimer.current);
-    undoTimer.current = setTimeout(() => setUndo(null), UNDO_MS);
+  const changeTasks = async (tasks: WorkTask[], updates: Partial<WorkTask>, text: string) => {
+    const snapshots = tasks.map(task => ({ id: task.id, updates: Object.fromEntries([
+      ...Object.keys(updates).map(key => [key, task[key as keyof WorkTask]]),
+      ["doneAt", task.doneAt ?? null], ["updatedAt", task.updatedAt],
+    ]) as Partial<WorkTask> }));
+    await updateWorkTasks(tasks.map(task => ({ id: task.id, updates })));
+    offerUndo({ kind: "change", changes: snapshots, text });
   };
-
-  const handleUndo = async () => {
-    if (!undo) return;
-    if (undoTimer.current) clearTimeout(undoTimer.current);
-    const current = undo;
-    setUndo(null);
-    try {
-      if (current.kind === "delete") await restoreWorkTasks(current.items);
-      else await updateWorkTask(current.taskId, { status: "open" });
-    } catch (e) {
-      showMsg("error", String(e));
-    }
+  const toggleExpand = useCallback((id: string) => setExpanded(previous => {
+    const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next;
+  }), []);
+  const reschedule = async (task: WorkTask, date: string | null) => {
+    try { await changeTasks([task], { workDate: date }, t("rescheduledToast", { count: 1 })); }
+    catch (error) { showError(String(error)); }
   };
-
-  const toggleExpand = useCallback((id: string) => {
-    setExpanded((s) => {
-      const n = new Set(s);
-      if (n.has(id)) n.delete(id);
-      else n.add(id);
-      return n;
-    });
-  }, []);
-
   const actions: WorkTodoTaskActions = {
-    onToggleDone: (task) => {
-      const next = task.status === "done" ? "open" : "done";
-      void updateWorkTask(task.id, { status: next })
-        .then(() => {
-          if (next === "done") {
-            offerUndoComplete(task.id, t("completedToast", { name: task.title || t("untitled") }));
-          }
-        })
-        .catch((e) => showMsg("error", String(e)));
+    onToggleDone: task => {
+      void changeTasks([task], { status: task.status === "done" ? "open" : "done" },
+        t(task.status === "done" ? "reopenedToast" : "completedToast", { name: task.title }))
+        .catch(error => showError(String(error)));
     },
-    onScheduleToday: async (task) => {
-      try {
-        await updateWorkTask(task.id, { workDate: todayKey });
-      } catch (e) {
-        showMsg("error", String(e));
-      }
-    },
-    onMoveBacklog: async (task) => {
-      try {
-        await updateWorkTask(task.id, { workDate: null });
-      } catch (e) {
-        showMsg("error", String(e));
-      }
-    },
-    onTogglePin: (task) => {
-      void updateWorkTask(task.id, { pinned: !task.pinned }).catch((e) => showMsg("error", String(e)));
-    },
-    onEdit: (task) => setEditing({ ...task }),
-    onInsertAiHub: (task) => {
-      void invoke("open_ai_hub_with_text", { text: taskText(task) }).catch((e) =>
-        showMsg("error", String(e))
-      );
-    },
-    onCopy: (task) => {
-      void invokeCopyToClipboard(taskText(task))
-        .then(() => {
-          setCopiedId(task.id);
-          window.setTimeout(() => setCopiedId((cur) => (cur === task.id ? null : cur)), 1500);
-        })
-        .catch((e) => showMsg("error", t("copyFailed", { error: String(e) })));
-    },
-    onDelete: (task) => {
-      void deleteWorkTask(task.id)
-        .then(() => offerUndoDelete([task], t("deletedToast", { name: task.title || t("untitled") })))
-        .catch((e) => showMsg("error", String(e)));
-    },
-    onRename: (task, title) => {
-      void updateWorkTask(task.id, { title }).catch((e) => showMsg("error", String(e)));
+    onReschedule: (task, date) => { void reschedule(task, date); },
+    onTogglePin: task => { void updateWorkTask(task.id, { pinned: !task.pinned }).catch(error => showError(String(error))); },
+    onEdit: task => setEditing({ ...task }),
+    onInsertAiHub: task => { void invoke("open_ai_hub_with_text", { text: taskText(task) }).catch(error => showError(String(error))); },
+    onCopy: task => { void copyToClipboard(taskText(task)).then(() => {
+      setCopiedId(task.id); window.setTimeout(() => setCopiedId(current => current === task.id ? null : current), 1500);
+    }).catch(error => showError(String(error))); },
+    onDelete: task => {
+      void (async () => {
+        if (!await confirm({ title: t("deleteTaskTitle"), message: t("deleteTaskConfirm", { title: task.title }),
+          confirmText: t("delete"), icon: "danger" })) return;
+        try { await deleteWorkTask(task.id); offerUndo({ kind: "delete", items: [task], text: t("deletedToast", { name: task.title }) }); }
+        catch (error) { showError(String(error)); }
+      })();
     },
   };
-
-  const editDirty =
-    !!editing &&
-    !!workTasks.find((x) => x.id === editing.id) &&
-    (editing.title !== workTasks.find((x) => x.id === editing.id)!.title ||
-      editing.notes !== workTasks.find((x) => x.id === editing.id)!.notes ||
-      (editing.tags || "") !== (workTasks.find((x) => x.id === editing.id)!.tags || ""));
-
-  const handleSaveEdit = async () => {
-    if (!editing || !editing.title.trim()) return;
-    if (!editDirty) {
-      setEditing(null);
-      return;
-    }
+  const bulkChange = async (tasks: WorkTask[], change: BulkTaskChange) => {
     try {
-      await updateWorkTask(editing.id, {
-        title: editing.title.trim(),
-        notes: editing.notes,
-        tags: editing.tags || "",
-      });
-      setEditing(null);
-    } catch (e) {
-      showMsg("error", String(e));
-    }
+      const affected = "status" in change ? tasks.filter(task => task.status !== change.status) : tasks;
+      if (!affected.length) return true;
+      await changeTasks(affected, change, t("status" in change ? "batchCompletedToast" : "rescheduledToast", { count: affected.length }));
+      return true;
+    } catch (error) { showError(String(error)); return false; }
   };
-
-  const requestCloseEdit = async () => {
-    if (editDirty) {
-      const ok = await confirm({
-        title: t("discardTitle"),
-        message: t("discardConfirm"),
-        confirmText: t("discard"),
-        icon: "warning",
-      });
-      if (!ok) return;
-    }
-    setEditing(null);
+  const undoChange = async () => {
+    if (!undo) return;
+    const value = undo; clearTimeout(undoTimer.current); setUndo(null);
+    try { if (value.kind === "delete") await restoreWorkTasks(value.items); else await updateWorkTasks(value.changes); }
+    catch (error) { showError(String(error)); }
   };
-
-  const switchView = (v: WorkTodoView) => {
-    setPageView(v);
-    setHighlightOverdue(false);
-  };
-
-  const onDashNavigate = (target: DashNavigate) => {
-    if (target.kind === "kanban") {
-      setPageView("kanban");
-      return;
-    }
-    setPageView("daily");
-    if (target.date) setViewDate(target.date);
-    if (target.showDone) setShowDone(true);
-    setHighlightOverdue(!!target.highlightOverdue);
-    if (target.focusQuickAdd) setFocusQuickAddToken((n) => n + 1);
-    setDashNavToken((n) => n + 1);
-  };
-
-  const onMoveToColumn = async (task: WorkTask, column: KanbanColumnId) => {
-    try {
-      await updateWorkTask(task.id, patchForColumnDrop(column, todayKey, task));
-    } catch (e) {
-      showMsg("error", String(e));
-    }
-  };
-
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      const inField =
-        tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable;
-      if (document.querySelector(".modal-overlay")) return;
-
-      if (e.key === "/" && !inField) {
-        e.preventDefault();
-        searchRef.current?.focus();
-        searchRef.current?.select();
-        return;
-      }
-      if (inField) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === "n" || e.key === "N") {
-        e.preventDefault();
-        if (pageView !== "daily") setPageView("daily");
-        window.setTimeout(() => quickRef.current?.focus(), 0);
-        return;
-      }
-      if (e.key === "t" || e.key === "T") {
-        e.preventDefault();
-        setViewDate(todayKey);
-        setPageView("daily");
-        return;
-      }
-      if (e.key === "1") {
-        e.preventDefault();
-        switchView("dashboard");
-      } else if (e.key === "2") {
-        e.preventDefault();
-        switchView("daily");
-      } else if (e.key === "3") {
-        e.preventDefault();
-        switchView("kanban");
-      }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement;
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable || document.querySelector('.modal-overlay, .wt-task-menu')) return;
+      if (event.key === "/") { event.preventDefault(); searchRef.current?.focus(); }
+      if (event.key.toLowerCase() === "n") { event.preventDefault(); quickRef.current?.focus(); }
+      if (event.key.toLowerCase() === "t") { event.preventDefault(); setDateScope({ date: todayKey, field: "scheduled" }); }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [pageView, todayKey]);
-
-  return (
-    <div className="drafts-page work-todo-page" ref={pageRef}>
-      <div
-        className={`work-todo-shell-bar${pageView !== "daily" ? " is-no-search" : ""}`}
-      >
-        <h1 className="work-todo-page-title">{tNav("drafts")}</h1>
-        <div className="work-todo-tabs" role="tablist" aria-label={t("views")}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={pageView === "dashboard"}
-            className={`work-todo-tab${pageView === "dashboard" ? " is-active" : ""}`}
-            onClick={() => switchView("dashboard")}
-          >
-            <LayoutDashboard size={13} />
-            {t("viewDashboard")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={pageView === "daily"}
-            className={`work-todo-tab${pageView === "daily" ? " is-active" : ""}`}
-            onClick={() => switchView("daily")}
-          >
-            <CalendarDays size={13} />
-            {t("viewDaily")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={pageView === "kanban"}
-            className={`work-todo-tab${pageView === "kanban" ? " is-active" : ""}`}
-            onClick={() => switchView("kanban")}
-          >
-            <Columns3 size={13} />
-            {t("viewKanban")}
-          </button>
+    window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey);
+  }, [todayKey]);
+  return <div className="drafts-page work-todo-page wt-page">
+    <header className="work-todo-shell-bar wt-shell">
+      <h1 className="work-todo-page-title">{tNav("drafts")}</h1>
+      <div className="wt-shell-actions">
+        <div className="work-todo-search"><Search size={13} className="work-todo-search-icon" />
+          <input ref={searchRef} className="input-field" aria-label={t("search")} placeholder={t("search")} value={query}
+            onChange={e => setQuery(e.target.value)} />
+          {query && <button type="button" className="snippets-search-clear" aria-label={t("clearSearch")} onClick={() => setQuery("")}><X size={12} /></button>}
         </div>
-        {pageView === "daily" && (
-          <div className="work-todo-search">
-            <Search size={13} className="work-todo-search-icon" />
-            <input
-              ref={searchRef}
-              className="input-field"
-              placeholder={t("search")}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              aria-label={t("search")}
-            />
-            {query && (
-              <button
-                type="button"
-                className="snippets-search-clear"
-                onClick={() => setQuery("")}
-                aria-label={t("clearSearch")}
-              >
-                <X size={11} />
-              </button>
-            )}
-          </div>
-        )}
+        <button ref={newButtonRef} type="button" className="btn btn-secondary btn-small wt-new-button" onClick={openCreate}>
+          <Plus size={14} />{t("newTask")}</button>
       </div>
-
-      {pageView === "daily" && (
-        <DailyView
-          todayKey={todayKey}
-          viewDate={viewDate}
-          onViewDate={setViewDate}
-          locale={locale}
-          workTasks={workTasks}
-          query={query}
-          showDone={showDone}
-          onShowDone={setShowDone}
-          copiedId={copiedId}
-          expanded={expanded}
-          onToggleExpand={toggleExpand}
-          actions={actions}
-          onAddTask={async (title, workDate, extras) => {
-            await addWorkTask({
-              title,
-              notes: extras?.notes ?? "",
-              tags: extras?.tags ?? "",
-              status: "open",
-              workDate,
-              pinned: false,
-            });
-          }}
-          onError={(msg) => showMsg("error", msg)}
-          dashNavToken={dashNavToken}
-          highlightOverdue={highlightOverdue}
-          onDashNavConsumed={onDashNavConsumed}
-          focusQuickAddToken={focusQuickAddToken}
-          quickAddRef={quickRef}
-        />
-      )}
-
-      {pageView === "kanban" && (
-        <KanbanView
-          todayKey={todayKey}
-          workTasks={workTasks}
-          query={query}
-          onQueryChange={setQuery}
-          searchRef={searchRef}
-          copiedId={copiedId}
-          expanded={expanded}
-          onToggleExpand={toggleExpand}
-          actions={actions}
-          onMoveToColumn={onMoveToColumn}
-        />
-      )}
-
-      {pageView === "dashboard" && (
-        <DashboardView
-          todayKey={todayKey}
-          locale={locale}
-          workTasks={workTasks}
-          onNavigate={onDashNavigate}
-          onToggleDone={(task) => actions.onToggleDone(task)}
-        />
-      )}
-
-      {editing && (
-        <div className="modal-overlay">
-          <div className="modal drafts-modal">
-            <ModalTitleRow title={t("editTask")} onClose={() => void requestCloseEdit()} />
-            <div className="work-todo-task-editor">
-              <label className="work-todo-edit-field">
-                <span className="work-todo-edit-label">{t("title")}</span>
-                <input
-                  className="input-field work-todo-edit-input"
-                  value={editing.title}
-                  onChange={(e) => setEditing({ ...editing, title: e.target.value })}
-                  placeholder={t("title")}
-                  autoFocus
-                />
-              </label>
-              <label className="work-todo-edit-field">
-                <span className="work-todo-edit-label">{t("tags")}</span>
-                <input
-                  className="input-field work-todo-edit-input"
-                  value={editing.tags || ""}
-                  onChange={(e) => setEditing({ ...editing, tags: e.target.value })}
-                  placeholder={t("tagsPlaceholder")}
-                />
-              </label>
-              <label className="work-todo-edit-field work-todo-edit-field-grow">
-                <span className="work-todo-edit-label">{t("notes")}</span>
-                <textarea
-                  className="input-field work-todo-edit-textarea"
-                  rows={10}
-                  value={editing.notes}
-                  onChange={(e) => setEditing({ ...editing, notes: e.target.value })}
-                  placeholder={t("notesPlaceholder")}
-                  spellCheck
-                />
-              </label>
-            </div>
-            <div className="modal-actions">
-              <button type="button" className="btn btn-secondary" onClick={() => void requestCloseEdit()}>
-                {t("cancel")}
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void handleSaveEdit()}
-                disabled={!editing.title.trim()}
-              >
-                {t("save")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {undo && (
-        <div
-          className={`toast ${undo.kind === "delete" ? "toast-warning" : "toast-success"}`}
-          role="status"
-        >
-          <span className="toast-icon">
-            {undo.kind === "delete" ? <Trash2 size={16} /> : <Check size={16} />}
-          </span>
-          <span className="toast-text">{undo.text}</span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-small toast-action"
-            onClick={() => void handleUndo()}
-          >
-            <Undo2 size={12} /> {t("undo")}
-          </button>
-        </div>
-      )}
-
-      {!undo && message && (
-        <div className={`toast toast-${message.type}`} role="status">
-          <span className="toast-icon">
-            {message.type === "success" ? <Check size={16} /> : <X size={16} />}
-          </span>
-          {message.text}
-        </div>
-      )}
-    </div>
-  );
+    </header>
+    <WorkTodoComposer todayKey={todayKey} defaultDate={dateScope?.field === "scheduled" ? dateScope.date : todayKey} inputRef={quickRef}
+      onAdd={async (title, workDate, extras) => {
+        await addWorkTask({ title, workDate, ...extras, status: "open", pinned: false });
+        taskAdded(workDate);
+      }} onError={showError} />
+    <WorkTodoList todayKey={todayKey} locale={locale} workTasks={workTasks} query={query}
+      dateScope={dateScope} onDateScope={setDateScope}
+      onClearQuery={() => setQuery("")} copiedId={copiedId} expanded={expanded} onToggleExpand={toggleExpand} actions={actions}
+      onCreate={openCreate} addedToken={addedToken} onBulkChange={bulkChange} />
+    {creating && <WorkTodoEditor mode="create" task={creating} onSave={async values => {
+      await addWorkTask(values);
+      taskAdded(values.workDate);
+    }} onClose={closeCreate} onError={showError} />}
+    {editing && <WorkTodoEditor key={editing.id} task={editing} onSave={async values => {
+      const { pinned: _pinned, ...updates } = values;
+      await changeTasks([editing], updates, t("savedToast"));
+    }} onClose={() => setEditing(null)} onError={showError} />}
+    {undo && !message && createPortal(<div className="toast toast-success" role="status"><Check size={16} /><span className="toast-text">{undo.text}</span>
+      <button type="button" className="btn btn-secondary btn-small toast-action" onClick={() => void undoChange()}><Undo2 size={12} />{t("undo")}</button></div>, document.body)}
+    {message && createPortal(<div className="toast toast-error" role="alert"><X size={16} />{message}</div>, document.body)}
+  </div>;
 }

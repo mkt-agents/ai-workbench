@@ -256,7 +256,7 @@ pub(crate) async fn tunnel(app: &AppHandle, args: &Value) -> Result<String, Stri
             if id.is_empty() {
                 return Err("stop 需要隧道 id（先用 status 查看）".into());
             }
-            cf::cloudflared_stop_tunnel(app.state::<cf::CloudflaredState>(), id).await
+            cf::cloudflared_stop_tunnel(app.clone(), id).await
         }
         other => Err(format!("tunnel 不支持 action={other}，可用 status / start_quick / stop")),
     }
