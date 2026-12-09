@@ -1,0 +1,38 @@
+# 智能互联：IM 消息与执行
+
+> 基线：2026-12-09，`4f50698e713644b8e7420090fe44ecb469e27524`。返回 [工程导航](../README.md)。历史细节保留在 [企微引擎专题](../wecom-dsh-engine.md)。
+
+## 职责与入口
+
+侧栏 `im-bots` 归智能互联。后端分别注册企微长连接/编排、微信 iLink/编排模块，不将两平台描述成同一个传输协议。企微编排器持有 DSH 引擎、会话准入等状态；微信运行配置含 token、baseUrl、绑定用户、回答模式、文档目录和天玑配置。
+
+证据：`src/lib/navStructure.tsx@4f50698e713644b8e7420090fe44ecb469e27524:L110-L117`、`src-tauri/src/lib.rs@4f50698e713644b8e7420090fe44ecb469e27524:L38-L89`、`src-tauri/src/wecom_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L113-L137`、`src-tauri/src/weixin_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L14-L32`。
+
+## 企微已确认的执行与回写链
+
+`handle_msg` 是入站分派入口；编排过程进行会话与执行准入，再处理媒体、构造引擎请求。天玑分支通过 `agent_run` 执行，并用 agent bridge 把终稿/错误回写原 stream；DSH 分支消费 `DshEvent::Update/Permission/Done`，不是直接复用桌面 WebView。
+
+- 入站与 DSH 事件分支：`src-tauri/src/wecom_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L249-L255`、`src-tauri/src/wecom_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L1419-L1428`、`src-tauri/src/wecom_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L1504-L1513`、`src-tauri/src/wecom_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L1555-L1564`
+- 天玑调用与终稿历史：`src-tauri/src/wecom_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L2167-L2189`
+
+全局执行名额不足时终结回复“当前全局并发已满”，终止预取媒体；拿到名额后登记 requestId 与审批归属。清理器释放该回合的 owner、输出目标和待处理审批，避免下一轮误接旧确认。共享任务结束会取消代理请求。模型错误或事件流意外关闭时只发送中断说明，不把未完成正文当正式答案；已有终稿可写入回复历史。
+
+证据：`src-tauri/src/wecom_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L900-L959`、`src-tauri/src/wecom_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L2152-L2189`。
+
+## 微信已确认的传输链
+
+`spawn_loop` 设置运行状态 → `poll_loop` 加载本地 cursor → 按配置创建 `IlinkClient` → `get_updates`。成功后重置重试退避；服务端错误码 `-14` 显示需重新扫码并退出轮询；客户端初始化失败保存 last_error，等待 3 秒继续。循环退出后 running 置 false。该通道不是企微 WebSocket 的别名。
+
+证据：`src-tauri/src/weixin_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L45-L85`。
+
+## 配置、数据流与集成边界
+
+- 企微使用的模型/媒体能力属于编排配置；`accepts_images` 是独立判定，不把“有图片落盘路径”等价于“模型收到了图片块”。本轮仅定位其判定入口及调用点，未重放真实图片消息。
+- 代理权限由共享策略决定；审批桥接拥有回合归属，不能把群内任意文本当成同一用户的审批。
+- 逆向工程的生成/质检/通知有独立模块与 IPC，不应从旧 `wecom_docgen` 命名推断当前所有文档任务都从企微触发。
+
+证据：`src-tauri/src/wecom_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L96-L106`、`src-tauri/src/wecom_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L1008-L1029`、`src-tauri/src/wecom_orchestrator.rs@4f50698e713644b8e7420090fe44ecb469e27524:L2192-L2199`、`src-tauri/src/agent_policy.rs@4f50698e713644b8e7420090fe44ecb469e27524:L63-L118`、`src-tauri/src/lib.rs@4f50698e713644b8e7420090fe44ecb469e27524:L811-L828`。
+
+## 待核实
+
+本轮未向企微、微信发送消息，未验证公网连接、真实多 bot 竞争、审批重放或日志查询后端。SkyWalking/业务 API 到具体业务微服务的调用关系尚未沿目标服务源码确认，统一记为待核实，不从模块名生成跨服务拓扑。
