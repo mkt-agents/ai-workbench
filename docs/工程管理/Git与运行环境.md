@@ -4,7 +4,9 @@
 
 ## 职责与入口
 
-工程管理包含运行时、Git 和逆向工程三个入口。Git IPC 的前端薄封装集中在 invocations；Rust 将 stage/unstage、commit、push/pull、创建/切换分支等操作交给阻塞工作线程，避免在异步命令线程执行 Git 进程等待。
+工程管理默认包含环境变量（运行时）与 Git 管理两个入口；2026-12-09 增量将逆向工程移至智能互联，本篇继续维护 Git 与运行环境，逆向工程专题保留原文档路径。此次仅调整默认入口归组，未改 Git 命令或运行时切换逻辑。对比证据：`src/lib/navStructure.tsx@83a641395b0b2d6ea2cca13e799eeccf06e71613:L100-L117` → `src/lib/navStructure.tsx@a9215020a4c5ef2196ab7be5f3feaebffa090b10:L100-L117`。
+
+Git IPC 的前端薄封装集中在 invocations；Rust 将 stage/unstage、commit、push/pull、创建/切换分支等操作交给阻塞工作线程，避免在异步命令线程执行 Git 进程等待。
 
 证据：`src/lib/navStructure.tsx@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L100-L108`、`src/core/store/invocations.ts@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L495-L500`、`src-tauri/src/git_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L2698-L2725`、`src-tauri/src/git_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L2932-L3005`。
 
