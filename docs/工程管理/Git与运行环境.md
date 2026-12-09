@@ -1,12 +1,12 @@
 # 工程管理：Git 与运行环境
 
-> 基线：2026-12-09，`7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0`。返回 [工程导航](../README.md)。
+> 基线：2026-12-09，`3d482c7cf12e9dcedc22e3323b8b4dd78a089c58`。返回 [工程导航](../README.md)。
 
 ## 职责与入口
 
 工程管理包含运行时、Git 和逆向工程三个入口。Git IPC 的前端薄封装集中在 invocations；Rust 将 stage/unstage、commit、push/pull、创建/切换分支等操作交给阻塞工作线程，避免在异步命令线程执行 Git 进程等待。
 
-证据：`src/lib/navStructure.tsx@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L100-L108`、`src/core/store/invocations.ts@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L495-L500`、`src-tauri/src/git_commands.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L2698-L2725`、`src-tauri/src/git_commands.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L2932-L3005`。
+证据：`src/lib/navStructure.tsx@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L100-L108`、`src/core/store/invocations.ts@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L495-L500`、`src-tauri/src/git_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L2698-L2725`、`src-tauri/src/git_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L2932-L3005`。
 
 ## Git 数据与错误边界
 
@@ -14,7 +14,7 @@
 
 合并冲突是写操作边界：push、pull、switch 的同步实现调用 `git_merge::ensure_repo_clear`；fetch/publish 远端分支的语义不同，不应把“读取或更新远端引用”一概描述成切换工作区。具体网络可达、凭证以及远端是否接受推送属于 Git 执行结果，业务元数据保存成功不代表远端完成。
 
-证据：`src/core/storage.ts@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L72-L95`、`src-tauri/src/git_commands.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L1493`、`src-tauri/src/git_commands.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L1656`、`src-tauri/src/git_commands.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L1869-L1898`、`src-tauri/src/git_commands.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L1940`。
+证据：`src/core/storage.ts@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L72-L95`、`src-tauri/src/git_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1493`、`src-tauri/src/git_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1656`、`src-tauri/src/git_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1869-L1898`、`src-tauri/src/git_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1940`。
 
 ## 变更报告的已确认调用链
 
@@ -22,11 +22,11 @@
 
 多仓 `collect_folder_report` 为每仓独立采集，汇总行带 error；单仓错误或没有变更不会让其它仓结果一起消失。它发 `test-report-collect-progress` 进度，AI 使用合并 reportId，而不是临时重新取一份不一致 diff。
 
-证据：`src/core/store/invocations.ts@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L574-L586`、`src-tauri/src/report_commands.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L96-L135`、`src-tauri/src/report_commands.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L557-L729`。
+证据：`src/core/store/invocations.ts@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L574-L586`、`src-tauri/src/report_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L96-L135`、`src-tauri/src/report_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L557-L729`。
 
 报告与自动化测试管理要分开理解：旧测试运行、场景、漏洞扫描数据表已在 setup 清理。旧文档的测试通过数不是报告产生的覆盖率，更不是本轮逆向文档执行结果。
 
-证据：`src-tauri/src/lib.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L488-L504`。
+证据：`src-tauri/src/lib.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L488-L504`。
 
 ## 运行环境的配置与切换链
 
@@ -37,7 +37,7 @@
 - 用户范围写入可能在系统范围成功后失败，此时明确提示部分已改，验证标记为 false；这不是跨注册表操作的原子事务。
 - 支持 Node/JDK/Maven/Python 的结果描述；安装下载的版本字符串先校验，下载 URL 由后端构建。
 
-证据：`src/core/store/invocations.ts@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L660-L662`、`src-tauri/src/runtime_commands.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L1781-L1879`、`src-tauri/src/runtime_commands.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L1914-L1926`、`src-tauri/src/runtime_commands.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L1970-L1979`。
+证据：`src/core/store/invocations.ts@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L660-L662`、`src-tauri/src/runtime_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1781-L1879`、`src-tauri/src/runtime_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1914-L1926`、`src-tauri/src/runtime_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1970-L1979`。
 
 ## 待核实
 

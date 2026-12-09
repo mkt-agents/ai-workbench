@@ -1,29 +1,29 @@
 # 智能互联：IM 消息与执行
 
-> 基线：2026-12-09，`7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0`。返回 [工程导航](../README.md)。历史细节保留在 [企微引擎专题](../wecom-dsh-engine.md)。
+> 基线：2026-12-09，`3d482c7cf12e9dcedc22e3323b8b4dd78a089c58`。返回 [工程导航](../README.md)。历史细节保留在 [企微引擎专题](../wecom-dsh-engine.md)。
 
 ## 职责与入口
 
 侧栏 `im-bots` 归智能互联。后端分别注册企微长连接/编排、微信 iLink/编排模块，不将两平台描述成同一个传输协议。企微编排器持有 DSH 引擎、会话准入等状态；微信运行配置含 token、baseUrl、绑定用户、回答模式、文档目录和天玑配置。
 
-证据：`src/lib/navStructure.tsx@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L110-L117`、`src-tauri/src/lib.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L38-L89`、`src-tauri/src/wecom_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L113-L137`、`src-tauri/src/weixin_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L14-L32`。
+证据：`src/lib/navStructure.tsx@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L110-L117`、`src-tauri/src/lib.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L38-L89`、`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L113-L137`、`src-tauri/src/weixin_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L14-L32`。
 
 ## 企微已确认的执行与回写链
 
 `handle_msg` 是入站分派入口；编排过程进行会话与执行准入，再处理媒体、构造引擎请求。天玑分支通过 `agent_run` 执行，并用 agent bridge 把终稿/错误回写原 stream；DSH 分支消费 `DshEvent::Update/Permission/Done`，不是直接复用桌面 WebView。
 
-- 入站与 DSH 事件分支：`src-tauri/src/wecom_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L249-L255`、`src-tauri/src/wecom_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L1419-L1428`、`src-tauri/src/wecom_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L1504-L1513`、`src-tauri/src/wecom_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L1555-L1564`
-- 天玑调用与终稿历史：`src-tauri/src/wecom_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L2167-L2189`
+- 入站与 DSH 事件分支：`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L249-L255`、`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1419-L1428`、`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1504-L1513`、`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1555-L1564`
+- 天玑调用与终稿历史：`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L2167-L2189`
 
 全局执行名额不足时终结回复“当前全局并发已满”，终止预取媒体；拿到名额后登记 requestId 与审批归属。清理器释放该回合的 owner、输出目标和待处理审批，避免下一轮误接旧确认。共享任务结束会取消代理请求。模型错误或事件流意外关闭时只发送中断说明，不把未完成正文当正式答案；已有终稿可写入回复历史。
 
-证据：`src-tauri/src/wecom_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L900-L959`、`src-tauri/src/wecom_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L2152-L2189`。
+证据：`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L900-L959`、`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L2152-L2189`。
 
 ## 微信已确认的传输链
 
 `spawn_loop` 设置运行状态 → `poll_loop` 加载本地 cursor → 按配置创建 `IlinkClient` → `get_updates`。成功后重置重试退避；服务端错误码 `-14` 显示需重新扫码并退出轮询；客户端初始化失败保存 last_error，等待 3 秒继续。`ret=-14` 同样停止轮询并提示重新扫码。其它服务端业务错误等待 2 秒再试，传输错误从 500ms 指数退避到最多 8 秒。非空更新游标先保存，再逐条处理消息；这段源码不能证明端到端恰好一次投递。循环退出后 running 置 false。该通道不是企微 WebSocket 的别名。
 
-证据：`src-tauri/src/weixin_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L53-L125`。
+证据：`src-tauri/src/weixin_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L53-L125`。
 
 ## 配置、数据流与集成边界
 
@@ -31,7 +31,7 @@
 - 代理权限由共享策略决定；审批桥接拥有回合归属，不能把群内任意文本当成同一用户的审批。
 - 逆向工程的生成/质检/通知有独立模块与 IPC，不应从旧 `wecom_docgen` 命名推断当前所有文档任务都从企微触发。
 
-证据：`src-tauri/src/wecom_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L96-L106`、`src-tauri/src/wecom_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L1008-L1029`、`src-tauri/src/wecom_orchestrator.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L2192-L2199`、`src-tauri/src/agent_policy.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L63-L118`、`src-tauri/src/lib.rs@7a64861dc3b8ddfd0c3a7381042f4e5c77817ef0:L811-L828`。
+证据：`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L96-L106`、`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1008-L1029`、`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L2192-L2199`、`src-tauri/src/agent_policy.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L63-L118`、`src-tauri/src/lib.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L811-L828`。
 
 ## 待核实
 
