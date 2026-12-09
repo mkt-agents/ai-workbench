@@ -1,4 +1,3 @@
-import type { QuickAppLauncher } from "../../core/types";
 import { TIANJI_SETTINGS_ROUTE } from "../../lib/navStructure";
 
 export type LocalAction =
@@ -32,9 +31,8 @@ const PAGES: Alias[] = [
   { tab: "cloudflared", label: "公网隧道", names: ["公网隧道", "内网穿透", "cloudflared", "穿透", "隧道"] },
   { tab: "hosts", label: "Hosts 管理", names: ["hosts 管理", "hosts"] },
   { tab: "devtools", label: "工具箱", names: ["工具箱", "小工具", "devtools"] },
-  { tab: "app-launcher", label: "快捷应用", names: ["快捷应用", "应用启动器"] },
   // 旧名「桌面应用」也要能跳：`cleanTarget` 会剥掉结尾的「应用」，所以别名留短的形式（桌面 / 嵌入）。
-  { tab: "desktop-apps", label: "协同办公", names: ["协同办公", "办公", "桌面", "嵌入"] },
+  { tab: "desktop-apps", label: "快捷应用", names: ["快捷应用", "快捷", "quick apps", "协同办公", "办公", "桌面", "嵌入"] },
   { tab: "settings", label: "设置", names: ["设置", "settings"] },
 ];
 
@@ -58,7 +56,7 @@ const BA_RE = /^(?:请|帮我|麻烦)?把\s*(.*?)\s*(?:打开|启动|运行)(?:�
 export type OpenSuggestion = {
   id: string;
   label: string;
-  group: "page" | "tool" | "app" | "installed";
+  group: "page" | "tool" | "installed";
   action: LocalAction;
 };
 
@@ -118,15 +116,6 @@ function pageSuggestion(page: Alias): OpenSuggestion {
   };
 }
 
-function appSuggestion(launcher: QuickAppLauncher): OpenSuggestion {
-  return {
-    id: `app:${launcher.id}`,
-    label: launcher.name,
-    group: "app",
-    action: { kind: "app", label: launcher.name, path: launcher.path, args: launcher.args || "" },
-  };
-}
-
 /**
  * How well a spoken name fits an installed program's display name (spaces and case
  * ignored): exact, name contains it, it contains the name, then its characters in
@@ -172,7 +161,6 @@ function bestAliasScore(target: string, page: Alias): number {
  */
 export function openSuggestions(
   text: string,
-  launchers: QuickAppLauncher[],
   installed: InstalledApp[] = [],
 ): OpenSuggestion[] | null {
   const parsed = parseOpenInput(text);
@@ -181,20 +169,14 @@ export function openSuggestions(
     item: pageSuggestion(page),
     score: parsed.target ? bestAliasScore(parsed.target, page) : 1,
   }));
-  const apps = launchers.map((launcher) => ({
-    item: appSuggestion(launcher),
-    score: parsed.target ? scoreName(parsed.target, launcher.name) : 1,
-  }));
-  const rows = parsed.launching ? [...apps, ...pages] : [...pages, ...apps];
+  const rows = pages;
   if (!parsed.target) return rows.map((row) => row.item);
   const local = rows
     .filter((row) => row.score >= 70)
     .sort((a, b) => b.score - a.score)
     .map((row) => row.item);
-  // Installed programs come after pages and quick apps; skip ones already saved as quick apps.
-  const saved = new Set(launchers.map((l) => l.path.toLowerCase()));
+  // Installed programs remain available independently of the removed Quick Apps page.
   const programs = installed
-    .filter((app) => !saved.has(app.path.toLowerCase()))
     .map((app) => ({ app, score: installedScore(parsed.target, app.name) }))
     .filter((row) => row.score > 0)
     .sort((a, b) => b.score - a.score || a.app.name.length - b.app.name.length)

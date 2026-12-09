@@ -1,4 +1,4 @@
-//! App launcher commands: launch / kill / detect external applications.
+//! Shared application commands for collaboration, Tianji and installation detection.
 //!
 //! Windows-only (matches the rest of the app). Uses `taskkill` for soft+force
 //! kill and `tasklist` for running detection.
@@ -463,23 +463,6 @@ pub async fn extract_app_icon(path: String) -> Result<String, String> {
     {
         let _ = path;
         Err("当前系统不支持图标提取".into())
-    }
-}
-
-/// Read the file version of an executable from its Win32 version resource.
-/// Runs on the blocking pool — reading the version resource touches disk.
-#[tauri::command]
-pub async fn get_app_version(path: String) -> Result<String, String> {
-    #[cfg(target_os = "windows")]
-    {
-        let task = tokio::task::spawn_blocking(move || get_app_version_sync(path));
-        task.await.map_err(|e| format!("版本任务失败: {}", e))?
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = path;
-        Err("当前系统不支持读取版本".into())
     }
 }
 

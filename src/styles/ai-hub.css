@@ -2661,7 +2661,7 @@
   color: var(--text-3);
   transition: var(--transition-colors-fast);
 }
-/* 磨砂主题下面板本身是半透明，边框改用叠层色（与 .al-search 同一配方） */
+/* 磨砂主题下面板本身是半透明，边框改用叠层色 */
 :is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .qa-sessions-filter {
   border-color: var(--overlay-3);
 }

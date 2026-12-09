@@ -475,11 +475,13 @@ export interface Snippet {
   /** JSON array of param names or comma-separated */
   params: string;
   useCount: number;
+  favorite?: boolean;
+  lastUsedAt?: string;
   createdAt: string;
   updatedAt: string;
   /** Always `'prompt'` after migration — reusable prompt template. */
   kind?: SnippetKind;
-  /** Scenario key (PROMPT_SCENARIOS in lib/snippets); default `general`. */
+  /** Legacy import compatibility. Non-general values merge into tags on load. */
   scenario?: string;
 }
 
@@ -708,7 +710,6 @@ export interface GlobalState {
   snippets: Snippet[];
   workTasks: WorkTask[];
   aiHubSessions: AiHubSession[];
-  quickAppLaunchers: QuickAppLauncher[];
   mcpServers: McpServer[];
 }
 
@@ -726,24 +727,6 @@ export interface McpServer {
   args: string;
   /** Disabled servers are not offered to the model at all. */
   enabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/** A saved application shortcut for quick launch / kill. */
-export interface QuickAppLauncher {
-  id: string;
-  name: string;
-  /** Full path to the executable. */
-  path: string;
-  /** Optional command-line arguments. */
-  args: string;
-  /** Sort order (lower = first). */
-  order: number;
-  /** Optional group label for filtering. */
-  group?: string;
-  /** File version of the executable, auto-detected on add (e.g. "1.2.3"). */
-  version?: string;
   createdAt: string;
   updatedAt: string;
 }

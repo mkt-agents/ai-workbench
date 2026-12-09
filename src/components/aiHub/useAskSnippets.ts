@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useGlobalStore } from "../../core/store";
 import type { Snippet } from "../../core/types";
-import { fillParams, parseParamNames } from "../../lib/snippets";
+import { fillParams, missingParamNames, parseParamNames } from "../../lib/snippets";
 import { SNIPPET_PICK_LIMIT } from "./config";
 
 /** Match a trailing `/query` on the last line (Continue-style slash insert). */
@@ -46,7 +46,8 @@ export function useAskSnippets(opts: AskSnippetsOptions) {
     setParamTarget(null);
     setSnippetQuery("");
     setActive(0);
-    await bumpSnippetUse(snippetId);
+    // The text is already inserted; a failed usage write must not repeat the insertion.
+    await bumpSnippetUse(snippetId).catch(() => undefined);
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [setInput, bumpSnippetUse, inputRef, slashMode]);
 
@@ -56,7 +57,7 @@ export function useAskSnippets(opts: AskSnippetsOptions) {
       void applySnippetText(s.content, s.id);
       return;
     }
-    const init: Record<string, string> = {};
+    const init: Record<string, string> = Object.create(null);
     names.forEach((n) => {
       init[n] = "";
     });
@@ -66,6 +67,7 @@ export function useAskSnippets(opts: AskSnippetsOptions) {
 
   const confirmSnippetParams = useCallback(async () => {
     if (!paramTarget) return;
+    if (missingParamNames(Object.keys(paramValues), paramValues).length) return;
     const text = fillParams(paramTarget.content, paramValues);
     await applySnippetText(text, paramTarget.id);
   }, [paramTarget, paramValues, applySnippetText]);
@@ -91,7 +93,7 @@ export function useAskSnippets(opts: AskSnippetsOptions) {
   const snippetChoices = useMemo(() => {
     const q = snippetQuery.trim().toLowerCase();
     const list = [...(snippets || [])]
-      .sort((a, b) => b.useCount - a.useCount || b.updatedAt.localeCompare(a.updatedAt));
+      .sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite) || b.useCount - a.useCount || (b.lastUsedAt || b.updatedAt).localeCompare(a.lastUsedAt || a.updatedAt));
     const filtered = q
       ? list.filter(
           (s) =>

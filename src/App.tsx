@@ -29,7 +29,6 @@ import DevTools from "./components/DevTools";
 import DesktopAppsPage from "./components/DesktopAppsPage";
 import ImBotPage from "./components/ImBotPage";
 import ReverseDocPage from "./components/ReverseDocPage";
-import AppLauncherTool from "./components/devtools/AppLauncherTool";
 import AppLogoMark from "./components/AppLogoMark";
 import { bootApp } from "./core/boot";
 import { applyWecomChannel } from "./lib/wecomChannel";
@@ -89,6 +88,7 @@ const MAIN_ROUTES: readonly MainRoute[] = [
 function resolveMainRoute(target: string): MainRoute | undefined {
   if (target === "tianji-assistant") return TIANJI_SETTINGS_ROUTE;
   if (target === "ai-prompt") return "snippets";
+  if (target === "app-launcher" || target === "/app-launcher") return "devtools";
   return MAIN_ROUTES.find((route) => route === target);
 }
 
@@ -182,7 +182,7 @@ function App() {
     setSettings({ sidebarCollapsed: next });
   };
   const [openGroups, setOpenGroups] = useState<Set<string>>(
-    () => new Set<string>(["ai", "account", "version", "network", "smart", "system"])
+    () => new Set(NAV_NODES.flatMap((node) => "group" in node && node.defaultOpen ? [node.group] : []))
   );
   const [isReady, setIsReady] = useState(false);
   const [trayToast, setTrayToast] = useState<string | null>(null);
@@ -632,7 +632,7 @@ function App() {
 
         <main className="main-content">
           <div
-            className={`main-header ${["ai-chat", "ai-models", "desktop-apps", "drafts"].includes(activeTab) ? "hidden" : ""}`}
+            className={`main-header ${["ai-chat", "ai-models", "desktop-apps", "drafts", "snippets"].includes(activeTab) ? "hidden" : ""}`}
           >
             <h1>{NAV_MAP[activeTab]}</h1>
           </div>
@@ -667,13 +667,6 @@ function App() {
               {activeTab === "cloudflared" && <CloudflaredManager />}
               {activeTab === "devtools" && (
                 <DevTools active={activeTab === "devtools"} />
-              )}
-              {activeTab === "app-launcher" && (
-                <div className="page-panel is-active">
-                  <div className="page-scrollable al-page-host">
-                    <AppLauncherTool />
-                  </div>
-                </div>
               )}
               {activeTab === "desktop-apps" && (
                 <div className="page-panel is-active">

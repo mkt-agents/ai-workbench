@@ -194,7 +194,7 @@ export default function PortKillerTool() {
             autoFocus
           />
         </div>
-        <button type="button" className="al-btn al-btn-primary" onClick={handleQuery} disabled={loading}>
+        <button type="button" className="ports-btn ports-btn-primary" onClick={handleQuery} disabled={loading}>
           {loading ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
           <span>{t("ports.query")}</span>
         </button>
@@ -204,7 +204,7 @@ export default function PortKillerTool() {
             <button
               key={key}
               type="button"
-              className={`al-btn al-btn-ghost ${proto === key ? "al-btn-active" : ""}`}
+              className={`ports-btn ports-btn-ghost ${proto === key ? "ports-btn-active" : ""}`}
               onClick={() => setProto(key)}
             >
               {t(`ports.proto_${key}`)}
@@ -217,7 +217,7 @@ export default function PortKillerTool() {
         </label>
         <button
           type="button"
-          className="al-icon-btn"
+          className="ports-icon-btn"
           onClick={() => void runQuery(queriedPorts)}
           disabled={loading || queriedPorts.length === 0}
           title={t("ports.refresh")}
@@ -230,34 +230,34 @@ export default function PortKillerTool() {
       <p className="ports-hint">{t("ports.hint")}</p>
 
       {error && (
-        <div className="al-toast error" role="alert">
+        <div className="ports-toast error" role="alert">
           <span>{error}</span>
         </div>
       )}
       {heldWarning && (
-        <div className="al-toast error" role="alert">
+        <div className="ports-toast error" role="alert">
           <span>{heldWarning}</span>
         </div>
       )}
       {notice && (
-        <div className="al-toast success">
+        <div className="ports-toast success">
           <span>{notice}</span>
         </div>
       )}
 
       {loading && listeners === null ? (
-        <div className="al-scan-loading">
+        <div className="ports-loading">
           <Loader2 size={28} className="spin" />
           <span>{t("ports.loading")}</span>
         </div>
       ) : listeners === null ? (
-        <div className="al-empty al-empty-sm">
-          <Search size={22} className="al-empty-icon" />
+        <div className="ports-empty ports-empty-sm">
+          <Search size={22} className="ports-empty-icon" />
           <span>{t("ports.emptyIntro")}</span>
         </div>
       ) : visible.length === 0 ? (
-        <div className="al-empty al-empty-sm">
-          <ShieldAlert size={22} className="al-empty-icon" />
+        <div className="ports-empty ports-empty-sm">
+          <ShieldAlert size={22} className="ports-empty-icon" />
           <span>
             {listeners.length === 0
               ? t("ports.emptyNoHit", { ports: queriedPorts.join(", ") })
@@ -279,7 +279,7 @@ export default function PortKillerTool() {
                   {killableItems.length > 1 && (
                     <button
                       type="button"
-                      className="al-action al-action-kill is-active"
+                      className="ports-action ports-action-kill is-active"
                       disabled={killing}
                       onClick={() => void killTargets(port, killableItems)}
                     >
@@ -316,7 +316,7 @@ export default function PortKillerTool() {
                           {l.protection === "" ? (
                             <button
                               type="button"
-                              className="al-action al-action-kill is-active"
+                              className="ports-action ports-action-kill is-active"
                               disabled={killing}
                               onClick={() => void killTargets(port, [l])}
                             >

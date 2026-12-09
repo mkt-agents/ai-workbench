@@ -146,7 +146,6 @@ pub async fn run_turn(
         history: Vec::new(),
         messages: vec![crate::agent_protocol::Message::text("user", &req.user_text)],
         mode: req.agent.mode,
-        apps: Vec::new(),
         permission,
         tools: req.agent.tools,
         vision: req.agent.vision,

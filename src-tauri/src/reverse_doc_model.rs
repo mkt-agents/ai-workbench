@@ -1352,7 +1352,6 @@ async fn run_turn(
                 history: Vec::new(),
                 messages: Vec::new(),
                 mode: "doc".into(),
-                apps: Vec::new(),
                 permission: if readonly { "read" } else { "workspace" }.into(),
                 tools: true,
                 vision: false,

@@ -118,7 +118,6 @@ function AiHubApp() {
   const setSettings = useGlobalStore((s) => s.setSettings);
   const invokeGenerateText = useGlobalStore((s) => s.invokeGenerateText);
   const aiModels = useGlobalStore((s) => s.aiModels);
-  const quickAppLaunchers = useGlobalStore((s) => s.quickAppLaunchers);
   const mcpServers = useGlobalStore((s) => s.mcpServers);
   const invokeLaunchApp = useGlobalStore((s) => s.invokeLaunchApp);
   const invokeScanDesktopApps = useGlobalStore((s) => s.invokeScanDesktopApps);
@@ -369,11 +368,6 @@ function AiHubApp() {
       mcpEnabled: settings.agentMcpEnabled !== false,
       repoPath: repo.agentRoot,
       services: repo.agentServices,
-      apps: quickAppLaunchers.map((app) => ({
-        name: app.name,
-        path: app.path,
-        args: app.args || "",
-      })),
       // 只送启用的、填全了的：后端每轮会去列一次工具，烂配置只会浪费一轮的等待
       mcp: mcpServers
         .filter((s) => s.enabled && s.name.trim() && s.command.trim())
@@ -850,8 +844,8 @@ function AiHubApp() {
   };
 
   const openList = useMemo(
-    () => openSuggestions(input, quickAppLaunchers, installedApps),
-    [input, quickAppLaunchers, installedApps],
+    () => openSuggestions(input, installedApps),
+    [input, installedApps],
   );
   useEffect(() => setOpenDismissed(false), [input]);
   const visibleOpenList = openDismissed ? null : openList;

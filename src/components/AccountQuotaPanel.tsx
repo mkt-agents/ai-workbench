@@ -198,7 +198,7 @@ const RAIL_COLLAPSED_KEY = "aq-rail-collapsed";
 
 const AUTH_PRODUCT: Record<AuthProvider, string> = {
   codex: "Codex",
-  cursor: "Cursor",
+  cursor: "Grok Build",
   "grok-bot": "Grok Bot",
   qoder: "Qoder",
   trae: "Trae CN",
@@ -1868,7 +1868,7 @@ function AccountQuotaPanel() {
       const account = authAccounts.find((a) => a.provider === prefix && a.id === id);
       if (!account) {
         return prefix === "cursor" ? (
-          <QuotaCardShell key={key} brand="cursor" product="Cursor" onHide={hideProvider} frame={frame}>
+          <QuotaCardShell key={key} brand="cursor" product="Grok Build" onHide={hideProvider} frame={frame}>
             {authPrompt("cursor")}
           </QuotaCardShell>
         ) : (
@@ -3046,7 +3046,7 @@ function CursorCard({
   return (
     <QuotaCardShell
       brand="cursor"
-      product="Cursor"
+      product="Grok Build"
       tag={<SeatTag team={cursorIsTeam(quota)} title={quota?.teamName ?? undefined} />}
       at={quota?.at}
       loading={loading}

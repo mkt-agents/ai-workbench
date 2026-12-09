@@ -27,7 +27,6 @@ body:is(.resizing, .sidebar-collapsing) :is(
   .prompt-model-menu,
   .ai-model-menu,
   .prompt-template-menu,
-  .al-toolbar,
   .mm-toolbar,
   .plugin-command-bar,
   .aq-toolbar-buttons::before,

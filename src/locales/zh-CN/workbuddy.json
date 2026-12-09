@@ -29,7 +29,7 @@
   "scanHelp": {
     "opening": "登录窗即将弹出，请在其中用手机的 CodeBuddy 扫码授权。",
     "waiting": "登录成功后捕获脚本会从登录回包里自动抓到登录令牌（Bearer JWT，实测可重放），窗口会随后跳到「API 管理」页供查看。凭证出现在这里后核对入库即可；只有页内会话校验通过时才会自动抓取 Cookie，没验证过的会话不会入库。",
-    "verifying": "凭证会写入本机 SQLite（明文，与 Cursor / 模型密钥一致），并立即调用协议里的探测端点验证。",
+    "verifying": "凭证会写入本机 SQLite（明文，与 Grok Build / 模型密钥一致），并立即调用协议里的探测端点验证。",
     "confirming": "这一步不会自动保存：核对名称与凭证，点「确认入库」才写进账号池。",
     "saved": "可以继续添加下一个账号，或完成返回账号池。",
     "failed": "自动捕获依赖页面把令牌放进请求头或响应体（web 端登录态是 httpOnly Cookie，页面脚本读不到值）。若一直没抓到，用「粘贴凭证纳管」手动录入同样可用；如果登录页本身没弹出，先去「协议配置」填 loginUrl。"
@@ -47,7 +47,7 @@
   "credential": "凭证",
   "credentialPlaceholderToken": "粘贴 access token / JWT",
   "credentialPlaceholderCookie": "粘贴完整 Cookie 请求头串",
-  "credentialHint": "凭证保存在本机 SQLite（明文，与 Cursor / 模型密钥一致），不会上传。",
+  "credentialHint": "凭证保存在本机 SQLite（明文，与 Grok Build / 模型密钥一致），不会上传。",
   "credentialEditHint": "留空表示不修改现有凭证。",
   "email": "邮箱",
   "notes": "备注",

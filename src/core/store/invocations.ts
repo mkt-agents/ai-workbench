@@ -91,6 +91,7 @@ export type WecomChannelStatus = {
 };
 
 export interface Invocations {
+  invokeOpenAiHubWithText: (text: string) => Promise<void>;
   invokeTestModelConnection: (config: AIModelConfig) => Promise<{ success: boolean; message: string }>;
   invokeGenerateText: (params: { config: AIModelConfig; system: string; user: string }) => Promise<string>;
   invokeListProviderModels: (params: { provider: string; apiKey: string; baseUrl: string }) => Promise<{ success: boolean; models: { id: string; label?: string; modality: string; maxOutputTokens?: number; contextWindowTokens?: number }[]; message?: string }>;
@@ -276,7 +277,6 @@ export interface Invocations {
   invokeScanInstalledApps: () => Promise<InstalledAppInfo[]>;
   invokeScanDesktopApps: () => Promise<InstalledAppInfo[]>;
   invokeScanStorePackages: () => Promise<string[]>;
-  invokeGetAppVersion: (path: string) => Promise<string>;
   invokeExtractAppIcon: (path: string) => Promise<string>;
   invokeDesktopEmbedFind: (processName: string) => Promise<DesktopWindowInfo | null>;
   invokeDesktopEmbedAttach: (params: { processName: string; x: number; y: number; width: number; height: number; dpr?: number }) => Promise<DesktopWindowInfo>;
@@ -331,6 +331,7 @@ export interface Invocations {
 }
 
 export const invocations: Invocations = {
+  invokeOpenAiHubWithText: (text: string) => tauriInvoke<void>('open_ai_hub_with_text', { text }),
   // AI
   invokeTestModelConnection: (config: AIModelConfig) =>
     tauriInvoke<{ success: boolean; message: string }>('test_model_connection', { config }),
@@ -683,8 +684,6 @@ export const invocations: Invocations = {
     tauriInvoke<InstalledAppInfo[]>('scan_desktop_apps'),
   invokeScanStorePackages: () =>
     tauriInvoke<string[]>('scan_store_packages'),
-  invokeGetAppVersion: (path: string) =>
-    tauriInvoke<string>('get_app_version', { path }),
   invokeExtractAppIcon: (path: string) =>
     tauriInvoke<string>('extract_app_icon', { path }),
   invokeDesktopEmbedFind: (processName: string) =>

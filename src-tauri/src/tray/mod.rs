@@ -407,7 +407,6 @@ pub fn open_main_tab(app: AppHandle, tab: String) -> Result<(), String> {
         "devtools",
         "drafts",
         "account-quota",
-        "app-launcher",
         "desktop-apps",
         "settings",
         "settings/tianji",

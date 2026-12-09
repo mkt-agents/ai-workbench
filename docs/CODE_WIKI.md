@@ -2,6 +2,8 @@
 
 > 完整的项目代码知识百科，覆盖架构、模块、关键类函数、依赖关系与运行方式。
 
+2026-12-09 导航更新：`src/lib/navStructure.tsx` 中的 `ai` 依次包含 Harness 与 `ai-models`（模型广场），随后 `collaboration` 分组依次包含 `desktop-apps`（快捷应用，原协同办公窗口接入页）、`drafts`、`snippets`。`App.tsx` 按 `defaultOpen` 初始化分组展开；`navCustomize.ts` 在旧用户组序中按相邻默认组插入新组。旧 `app-launcher` 启动器仍已删除。
+
 ---
 
 ## 目录
@@ -30,7 +32,7 @@
 | 能力域 | 功能 |
 |--------|------|
 | **AI 工作台** | DeepSeek Harness 本地服务托管、模型广场（多厂商）、天玑（含流式 + 多轮）、代码片段与工作暂存、快捷应用（本机应用扫描 / 启动 / 运行态，2026-10-21 从系统工具移进这一组）、协同办公（接管本机应用窗口并嵌入，原名「桌面应用」；2026-11-07 起支持可取消启动等待、白话错误卡 + 手动选窗、应用库统一搜索流与扫描失败重试、多槽位单屏/并排布局，内置应用仅 DeepSeek Harness）；提示词优化已整体删除 |
-| **账号资产** | Cursor 多身份一键切换（独立 profile 目录）、账号配额看板（多服务商授权额度；WorkBuddy 独立页已下线，扫码/签到入口在额度页，代码保留） |
+| **账号资产** | Grok Build（原 Cursor）多身份一键切换（独立 profile 目录）、账号配额看板（多服务商授权额度；WorkBuddy 独立页已下线，扫码/签到入口在额度页，代码保留） |
 | **工程管理** | Git 仓库批量管理 / 扫描 / 提交 / 静态+按需 AI 报告、Node.js / JDK / Maven / Python 运行时切换（改注册表 PATH，页面名「环境变量」） |
 | **网络管理** | 常用站点（书签 + 用户脚本 + 独立弹窗浏览器）、公网隧道 Cloudflare Tunnel（临时 / 命名）；Hosts 已迁到系统工具 |
 | **系统工具** | 工具箱页 10 个本地开发工具（顶部工具条，分转换/生成/解析/计算/系统五组；含「端口查杀」，HTTP 客户端已移除）；侧栏这一组 2026-10-21 起只剩它 |
@@ -91,7 +93,7 @@ ai-workbench/
 │   │   ├── base.css / layout.css # 基础元素、body.resizing 清单 / 标题栏、侧栏、滚动条
 │   │   ├── components.css / controls.css / modal.css / dropdown.css …  # 通用件
 │   │   ├── <页面>.css            # git-pages / ai-hub / models / snippets / hosts / account-manager …
-│   │   └── devtools.css          # 工具箱页 + 快捷应用页（`.dt-*` / `.al-*`），最后加载
+│   │   └── devtools.css          # 工具箱页（`.dt-*` / `.ports-*`）
 │   ├── tauri.d.ts / vite-env.d.ts
 │   │
 │   ├── core/                     # 核心业务层
@@ -132,7 +134,6 @@ ai-workbench/
 │   │   ├── devtools/             # 工具实现：JsonTool / EncoderTool / TimestampTool / CronTool /
 │   │   │                         #   UuidTool / HashTool / JwtTool / RegexTool / CalculatorTool /
 │   │   │                         #   PortKillerTool（端口查杀，本页唯一带后端命令的工具）
-│   │   │                         #   + AppLauncherTool（快捷应用页，根节点复用 `.devtools-tool`）
 │   │   ├── aiHub/             # 天玑窗子组件：AskPanel（布局）→ AskThread / AskComposer / AskEmpty / AskErrorCard；
 │   │   │                      #   AiHubHeader、PermissionPicker（四档权限）、AgentActivity（步骤详情 / diff 审批）；
 │   │   │                      #   hooks：useAskStream / useRepoFocus / useAnswerActions / useAiHubWindow 等
@@ -209,7 +210,7 @@ ai-workbench/
 │   │   ├── hosts_commands.rs      # 系统 Hosts（读 / 写 / 备份 / 还原 / 原子替换）
 │   │   ├── runtime_commands.rs    # Node.js / JDK / Maven / Python 版本切换（修改注册表 PATH）
 │   │   ├── plugin_commands.rs     # 常用站点（建带浮动工具栏的弹窗 + 注入脚本 + 脚本抓取）
-│   │   ├── app_launcher_commands.rs # 快捷应用：开始菜单 / Program Files 扫描、.lnk 解析、图标提取
+│   │   ├── app_launcher_commands.rs # 共用应用能力：扫描、.lnk 解析、启动、进程检测与图标提取
 │   │   ├── port_commands.rs      # netstat/taskkill 共享原语 + 端口查杀命令（DSH 也 use 这里）
 │   │   ├── update_commands.rs    # 应用内升级：GitHub release 详情 + 流式下载 + 看门狗装新版
 │   │   ├── tool_commands.rs       # 工具类：auto-start / 剪贴板 / 数据导入导出 / 文件对话框
@@ -466,7 +467,7 @@ type DbTable = 'git_accounts' | 'git_repo_configs' | 'git_host_configs'
   | 'host_profiles' | 'web_plugins' | 'user_scripts' | 'script_templates' | 'plugin_states'
   | 'recent_projects' | 'git_workspaces' | 'cursor_accounts' | 'ai_models'
   | 'cloudflared_profiles' | 'snippets' | 'ai_hub_sessions'
-  | 'json_tool_history' | 'quick_app_launchers'
+  | 'json_tool_history'
 ```
 
 
@@ -543,10 +544,9 @@ invoke 错误的统一处理（提取 `ErrorCode` + 显示用户友好消息）�
 ### 6.11 页面内容宽度与自适应（2026-09-30 统一）
 
 - **宽度单一来源**：`src/styles/tokens.css` `:root { --page-max-width: 1440px }`。引用方：`.page-scrollable`（`@media (min-width:1400px)`）、`.snippets-page` / `.runtime-page` / `.models-container` / `.git-manager-column`、工具页 `.devtools-tool`。**新增页面不要再写 `max-width` 常量**。注意 `.git-manager-column` 的声明实际被 `GitManager.tsx` 硬编码的 `.git-manager-column.is-wide{max-width:none}` 覆盖，Git 页一直是全宽。`.settings-page` 720px 是有意窄表单列；`.userscript-list`（≥1100 强制两列）尚未并入。
-- **卡片网格一律 `repeat(auto-fill, minmax(min(100%, Npx), 1fr))`**：快捷应用 `.al-grid` 260、提示词 `.snippets-list` 320、模型广场与环境变量（`.models-*` / `.runtime-list`）340。
+- **卡片网格一律 `repeat(auto-fill, minmax(min(100%, Npx), 1fr))`**：提示词 `.snippets-list` 320、模型广场与环境变量（`.models-*` / `.runtime-list`）340。
 - **工具箱页（`DevTools.tsx` + `src/styles/devtools.css`）**：`.dt-layout` 为上下两层——`.dt-toolbar`（工具 chip 一行 + 当前工具说明 + 搜索框，窄窗口 chip 行横向滚动并 `scrollIntoView` 当前项）+ `.dt-main`（`.dt-content`）。**原先的左侧 184px 工具栏和"当前工具"独立横条都已删除**，信息改由 chip 高亮 / chip 的 title / chip 上的数字徽标承担。
 - **纵向填满**：`.dt-content` 是 flex 列，`.devtools-tool{flex:1 0 auto}`（长高但不低于自然高，内容多时页面照常滚动），各工具主区 `flex:1 1 auto; min-height:<原 px>`；原 `max-height: 280/340/360/420px`、`60vh` 等死上限改成地板值。有意保持自然高的只有时间戳（只有单行 input）。工具内 textarea 统一 `resize: none`。
-- **吸顶 + 磨砂**（快捷应用 `.al-toolbar`）：`position:sticky; top:0` 之外，宿主 `.al-page-host` 必须 `padding-top:0`（间距挪到吸顶元素的 `margin-top`），否则内容会从宿主上内边距露在吸顶条上方；磨砂配方与侧栏一致（`--chrome-bg` + `blur(20px) saturate(1.08)`），并已登记进 `body.resizing` 关闭清单。
 
 ---
 
@@ -581,7 +581,11 @@ openGroups: Set<string>       // 分组展开状态
 |------|------|----------|
 | `DeepSeekHarness` | iframe 托管 DSH | 启动/停止/端口/认证补丁状态 |
 | `AIAssistant` | 模型广场 | CRUD + 连接测试 + 同步 DSH + 批量操作 + 分组；`--page-max-width` + 340 网格；品牌图 `src/assets/ai-providers/` + 最长输出自动预填 |
-| `SnippetsManager` | 提示词库（AI 工作台独立页） | `#snippets` 直接打开，旧 `#ai-prompt` 同样兼容；`{{param}}` 编辑 + JSON 导入导出 + 场景标签 + 卡片拖拽排序（「手动排序」，顺序存 localStorage `snippets-order`）；类型统一为 prompt；模型广场只保留列表 / 对比 |
+| `SnippetsManager` | 提示词库（AI 工作台独立页） | `#snippets` 直接打开，旧 `#ai-prompt` 兼容；`promptLibrary/` 下列表 / 全文详情 / 大编辑器 / 参数 / 导入预览单组件；中文变量共用 `snippets.ts`，缺参不执行；JSON 导入单次落库；统一标签分类，收藏 / 标签 / 最近使用筛选，批量追加标签；类型统一为 prompt |
+
+提示词库使用单外壳双栏，页内标题与检索栏由 `SnippetsManager` 提供；`PromptMatch` 高亮搜索匹配，`PromptDetail` 默认使用 `MarkdownView` 阅读正文并保留纯文本切换与展开阅读操作。修改时间/使用次数在固定详情头部，底部固定复制/插入动作；浮动反馈不参与布局。Markdown 只用于展示，复制/插入仍基于纯文本模板。
+
+提示词分类仅使用标签。`promptLibrary.ts` 的 `mergePromptTags` 将旧的非通用 `scenario` 合并为标签，保存后将兼容列置 `general`，旧数据/草稿/JSON 导入共用去重转换。迁移不更改 `updated_at`，移除标签后不会在下次加载时重新出现；场景不参与模型调用或工具行为。编辑与批量操作都只修改标签。
 | `AccountQuotaPanel` | 账号额度看板 | 多服务商授权额度；工具条固定、卡片区 `.aq-board` 独立滚动；品牌图 `providerLogos.ts`；网络失败文案走 `friendly_http_error` |
 | `QuotaProviderRail` | 额度页右侧栏 | 单一「服务商与账号」列表：服务商行（未安装 / 折叠时账号数胶囊、悬停换眼睛 / `+` 添加）下挂已连接账号，有账号的服务商点行可折叠（localStorage `aq-rail-folded`）；顺序 = `QUOTA_PROVIDERS` 数组序、有账号提前，收起态同序；安装检测 = 注册表显示名 + 商店包名（`scan_store_packages`） |
 | `AiHubApp` | 天玑主窗口（`#/ai-hub`） | 流式 + 多轮 + 上下文 chip + 片段选择器 + Profile；会话上限 `MAX_AI_HUB_SESSIONS = 50`（淘汰会提示丢了哪条）、拖拽附件、Esc 分层 |
@@ -768,7 +772,9 @@ TunnelSession { id, pid, mode, local_url, public_url?, profile_id?, child }
 
 **config.yml 编辑**: `patch_ingress_text` 纯文本 patch，保留注释格式，Insert catch-all 之前。
 
-### 8.8 `cursor/mod.rs` — Cursor 多身份
+### 8.8 `cursor/mod.rs` — Grok Build（原 Cursor）多身份
+
+2026-12-09 起侧栏、账号管理页与配额看板的中英文显示名称统一为 Grok Build；`cursor-accounts` 路由、`cursor` 服务商 / 卡片 id、命令、数据路径与 `CURSOR_PATH` / `Cursor.exe` 保留，继续兼容已有账号数据。配额栏仅保留一个 Grok Build 条目，安装检测同时匹配新旧名称。
 
 **核心机制**:
 - 每个账号独立 `--user-data-dir`（profile 目录）
@@ -923,8 +929,12 @@ cancel_request(request_id)    // 前端调用取消
 | tags | TEXT | DEFAULT '' |
 | params | TEXT | DEFAULT '' |
 | use_count | INTEGER | DEFAULT 0 |
+| favorite | INTEGER | DEFAULT 0；`migrate_snippet_library_columns` 幂等补列 |
+| last_used_at | TEXT | 可空；复制/插入成功才更新，不修改 updated_at |
 | created_at | TEXT | NOT NULL |
 | updated_at | TEXT | NOT NULL |
+
+提示词库查询、选中项、列表滚动位置暂存在当前窗口的 sessionStorage `prompt-library-ui-v1`；编辑草稿独立存本机 localStorage `prompt-library-drafts-v1`，只显式保存才更新 SQLite 正文，存储失败会显示警告并在窗口内存中保留。旧 `snippets-sort` / `snippets-order` 继续可读；参数填写值仅保留在页面内存。`favorite` / `last_used_at` 经 `storage.ts` 映射，提示词导出沿用 v3 并添加元数据，全量备份按表列导出兼容。
 
 #### web_plugins
 | 列 | 类型 | 约束 |
@@ -1203,21 +1213,23 @@ let _ = conn.execute_batch("ALTER TABLE web_plugins ADD COLUMN \"group\" TEXT NO
 | 额度 | `wb_quota_status`（只读查 creditSummary 端点，按积分包拆分容量；事件 `wb-quota-done` 逐账号推送，账号额度页用） · `cursor_oauth_start(provider)` / `cursor_oauth_cancel`（Cursor 浏览器登录 `loginDeepControl`（参数须对齐官方客户端，含 `supportsSelectedTeamLogin=true`，否则团队账号网页端报 "Unable to complete sign-in"）+ 轮询 `auth/poll`，Cursor 与 Grok Bot 共用，令牌存 `quota_accounts`） · `deepseek_add_key`（先验余额再存 API Key） · `quota_accounts_list` / `quota_account_delete` · `cursor_quota_fetch(id)`（→ `DashboardService/GetCurrentPeriodUsage`） · `grok_bot_quota_fetch(id)`（→ `DashboardService/GetSandUsageStatus`） · `deepseek_balance_fetch(id)`（→ `api.deepseek.com/user/balance`） · `codex_oauth_start` / `codex_oauth_cancel`（链接授权：auth.openai.com PKCE，本机 `127.0.0.1:1455` 收回调，令牌存 `codex_accounts` 表） · `codex_list_accounts` / `codex_delete_account` · `codex_quota_fetch(id)`（临期自动续期 → `chatgpt.com/backend-api/wham/usage`，5 小时 / 每周限额） |
 | 扫码登录 | `wb_open_cb_login_window` · `wb_close_cb_login_window` · `wb_capture_cb_login_cookies` · `wb_read_cb_login_probe` · `wb_cb_login_selftest` |
 
-### 10.16 快捷应用 Commands（8 条，`app_launcher_commands.rs`）
+### 10.16 共用应用 Commands（9 条，`app_launcher_commands.rs`）
+
+2026-12-09 快捷应用独立页已移除。此模块继续供协同办公、天玑、账号配额与端口查杀使用。新库不再创建 `quick_app_launchers`，已有记录保留但不再读写；旧页面路由回落工具箱。
 
 | 命令 | 用途 |
 |------|------|
 | `scan_installed_apps` | 注册表 + 安装目录 + 开始菜单/桌面 `.lnk` 扫描（直接解析二进制，含 per-user CLI 精选清单） |
+| `scan_desktop_apps` | 开始菜单 / 桌面快捷方式扫描；天玑搜索与启动本机程序 |
 | `scan_store_packages` | 当前用户的微软商店（MSIX）包名（`PackageManager`，免管理员）；账号额度侧栏用它检测 OpenAI Codex / ChatGPT 等商店应用 |
 | `launch_app` / `kill_app` | 启动 / 关闭（先正常退出，超时再强杀） |
 | `is_app_running` / `check_apps_running` | 单个 / 批量运行态（tasklist 一次查询 + 缓存） |
 | `extract_app_icon` | 提取真实图标（PNG 落临时文件回传路径） |
-| `get_app_version` | 读 Win32 文件版本资源 |
 | `browse_app_file` | 原生文件选择器选 exe |
 
 ### 10.16b 端口查杀 Commands（2 条，`port_commands.rs`）
 
-挂在**工具箱页的 `group.system` 分组**（`src/components/devtools/PortKillerTool.tsx`；2026-10-21 从快捷应用页的那个第二视图搬过来，快捷应用页现在只有应用网格）。该文件同时是 netstat/taskkill 的**共享原语层**：`dsh_commands.rs` 的 `find_pid_by_port` / `kill_pid` / `is_port_in_use` / `wait_for_port_release` 都搬到了这里并改 `pub(crate)`，改解析等于改 DSH 停止逻辑。
+挂在**工具箱页的 `group.system` 分组**（`src/components/devtools/PortKillerTool.tsx`；2026-10-21 从快捷应用页迁入，原快捷应用页现已下线）。该文件同时是 netstat/taskkill 的**共享原语层**：`dsh_commands.rs` 的 `find_pid_by_port` / `kill_pid` / `is_port_in_use` / `wait_for_port_release` 都搬到了这里并改 `pub(crate)`，改解析等于改 DSH 停止逻辑。
 
 | 命令 | 用途 |
 |------|------|

@@ -29,7 +29,7 @@
   "scanHelp": {
     "opening": "The login window is opening — scan the QR code with the CodeBuddy app.",
     "waiting": "After sign-in the capture script grabs the login token from the sign-in response body (bearer JWT, measured as replayable); the window then jumps to the “API Keys” page for reference. Once the credential shows up here, review and store it; cookies are only grabbed automatically after the in-page session check passes.",
-    "verifying": "The credential is written to the local SQLite database (plaintext, like Cursor / model keys) and immediately probed.",
+    "verifying": "The credential is written to the local SQLite database (plaintext, like Grok Build / model keys) and immediately probed.",
     "confirming": "Nothing is stored yet: check the name and credential, then hit “Add to pool”.",
     "saved": "Add another account, or finish and return to the pool.",
     "failed": "Auto-capture relies on the page putting a token into a request header or response body (the web session is httpOnly cookies, which page scripts cannot read). If nothing shows up, “Paste credential” works just as well; if the login window never opened, set loginUrl in Protocol config first."
@@ -47,7 +47,7 @@
   "credential": "Credential",
   "credentialPlaceholderToken": "Paste access token / JWT",
   "credentialPlaceholderCookie": "Paste the full Cookie header",
-  "credentialHint": "Stored in the local SQLite database (plaintext, like Cursor / model keys). Never uploaded.",
+  "credentialHint": "Stored in the local SQLite database (plaintext, like Grok Build / model keys). Never uploaded.",
   "credentialEditHint": "Leave empty to keep the current credential.",
   "email": "Email",
   "notes": "Notes",

@@ -19,7 +19,6 @@ import {
   Layers,
   Network,
   Puzzle,
-  Rocket,
   ListTodo,
   Sparkles,
   Terminal,
@@ -38,11 +37,10 @@ export type Tab =
   | "cloudflared"
   /** 智能互联 → IM 机器人（企业微信 / 后续微信等通道） */
   | "im-bots"
-  /** AI 工作台 → 提示词库。沿用 snippets id 与本机提示词数据。 */
+  /** 协同办公 → 提示词库。沿用 snippets id 与本机提示词数据。 */
   | "snippets"
   | "drafts"
   | "devtools"
-  | "app-launcher"
   | "desktop-apps"
   /** 智能互联 → 逆向工程（原「IM 机器人 → 文档自动更新与推送」，已独立成页） */
   | "reverse-docs";
@@ -84,9 +82,16 @@ export const NAV_NODES: NavNode[] = [
           />
         ),
       },
+      { id: "ai-models", labelKey: "modelConfig", icon: <Cpu size={16} /> },
+    ],
+  },
+  {
+    group: "collaboration",
+    labelKey: "collaboration",
+    defaultOpen: true,
+    children: [
       { id: "desktop-apps", labelKey: "desktopApps", icon: <AppWindow size={16} /> },
       { id: "drafts", labelKey: "drafts", icon: <ListTodo size={16} /> },
-      { id: "ai-models", labelKey: "modelConfig", icon: <Cpu size={16} /> },
       { id: "snippets", labelKey: "snippets", icon: <Sparkles size={16} /> },
     ],
   },
@@ -95,8 +100,8 @@ export const NAV_NODES: NavNode[] = [
     labelKey: "accountManagement",
     defaultOpen: true,
     children: [
-      { id: "cursor-accounts", labelKey: "cursorAccounts", icon: <KeyRound size={16} /> },
       { id: "account-quota", labelKey: "accountQuota", icon: <Gauge size={16} /> },
+      { id: "cursor-accounts", labelKey: "cursorAccounts", icon: <KeyRound size={16} /> },
     ],
   },
   {
@@ -104,8 +109,8 @@ export const NAV_NODES: NavNode[] = [
     labelKey: "versionManagement",
     defaultOpen: true,
     children: [
-      { id: "runtime", labelKey: "runtimeVersion", icon: <Layers size={16} /> },
       { id: "git", labelKey: "gitManagement", icon: <GitBranch size={16} /> },
+      { id: "runtime", labelKey: "runtimeVersion", icon: <Layers size={16} /> },
     ],
   },
   {
@@ -113,8 +118,8 @@ export const NAV_NODES: NavNode[] = [
     labelKey: "smartConnect",
     defaultOpen: true,
     children: [
-      { id: "im-bots", labelKey: "imBots", icon: <Bot size={16} /> },
       { id: "reverse-docs", labelKey: "reverseDocs", icon: <FileText size={16} /> },
+      { id: "im-bots", labelKey: "imBots", icon: <Bot size={16} /> },
     ],
   },
   {
@@ -132,7 +137,6 @@ export const NAV_NODES: NavNode[] = [
     defaultOpen: true,
     children: [
       { id: "devtools", labelKey: "devtools", icon: <Terminal size={16} /> },
-      { id: "app-launcher", labelKey: "quickApps", icon: <Rocket size={16} /> },
       { id: "hosts", labelKey: "hosts", icon: <Network size={16} /> },
     ],
   },

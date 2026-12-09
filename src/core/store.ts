@@ -6,7 +6,6 @@ import type {
   RecentProject, WebPlugin, UserScript, ScriptTemplate, HostProfile, CursorAccount,
   AIModelConfig, CloudflaredNamedProfile, GitWorkspace,
   Snippet, WorkTask, CursorUpdateState, CursorCleanupResult,
-  QuickAppLauncher,
   McpServer,
 } from './types';
 import { storage } from './storage';
@@ -14,6 +13,7 @@ import { matchCursorAccount } from './cursorMatch';
 import { normalizePath, pathKey, projectNameFromPath } from './pathUtils';
 import { compareVersions } from '../lib/version';
 import { takeLegacyCustomTemplates } from '../lib/snippets';
+import { mergePromptTags, recordPromptUse, type PromptInput } from '../lib/promptLibrary';
 import {
   buildExampleSnippet,
   EXAMPLE_SNIPPET_SEEDED_KEY,
@@ -125,11 +125,6 @@ export const PRESET_WEB_PLUGINS: Omit<WebPlugin, 'id' | 'addedAt' | 'lastOpenedA
   { name: 'Google', url: 'https://www.google.com', group: '工具', tags: 'search', order: 11, hotkey: '', isPreset: true },
   { name: 'YouTube', url: 'https://www.youtube.com', group: '工具', tags: 'video', order: 12, hotkey: '', isPreset: true },
 ];
-
-/** Normalise an app path for duplicate detection (case + separator insensitive). */
-export function normalizeAppPath(path: string): string {
-  return path.trim().toLowerCase().replace(/[\\/]+/g, "\\");
-}
 
 /** `quickAsk*` keys and the `quickAsk` scene predate the 天玑 (aiHub) rename. */
 function renameLegacyAiHubKeys(raw: Record<string, unknown>): Record<string, unknown> {
@@ -349,6 +344,11 @@ interface StoreState extends GlobalState, Invocations {
   // Snippets
   loadSnippets: () => Promise<void>;
   addSnippet: (snippet: Omit<Snippet, 'id' | 'createdAt' | 'updatedAt' | 'useCount'>) => Promise<void>;
+  importSnippets: (snippets: PromptInput[]) => Promise<Snippet[]>;
+  setSnippetFavorite: (id: string, favorite: boolean) => Promise<void>;
+  organizeSnippets: (ids: string[], patch: { favorite?: boolean; tags?: string }) => Promise<void>;
+  removeSnippets: (ids: string[]) => Promise<Snippet[]>;
+  restoreSnippets: (snippets: Snippet[]) => Promise<void>;
   updateSnippet: (id: string, updates: Partial<Snippet>) => Promise<void>;
   deleteSnippet: (id: string) => Promise<void>;
   /** Re-insert a full snippet (e.g. undo delete) keeping its id. */
@@ -369,13 +369,6 @@ interface StoreState extends GlobalState, Invocations {
   deleteAiHubSession: (id: string) => Promise<void>;
   /** 批量删除：一次落库，不要循环调用单条删除（每次都会整表重写）。 */
   deleteAiHubSessions: (ids: string[]) => Promise<void>;
-
-  // Quick app launchers
-  loadQuickAppLaunchers: () => Promise<void>;
-  addQuickAppLauncher: (launcher: Omit<QuickAppLauncher, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
-  updateQuickAppLauncher: (id: string, updates: Partial<QuickAppLauncher>) => Promise<void>;
-  deleteQuickAppLauncher: (id: string) => Promise<void>;
-  reorderQuickAppLaunchers: (orderedIds: string[]) => Promise<void>;
 
   // MCP servers
   loadMcpServers: () => Promise<void>;
@@ -421,7 +414,6 @@ export const useGlobalStore = create<StoreState>()(
       snippets: [],
       workTasks: [],
       aiHubSessions: [],
-      quickAppLaunchers: [],
       mcpServers: [],
 
       // Settings
@@ -1270,15 +1262,17 @@ export const useGlobalStore = create<StoreState>()(
             await storage.snippets.save(snippets);
           }
         }
-        // Unify types: every row is a prompt; fill missing scenario as general.
+        // One classification system: preserve old scenarios as tags and retire their UI field.
         let kindDirty = false;
         snippets = snippets.map((s) => {
-          if (s.kind === 'prompt' && s.scenario) return s;
+          const tags = mergePromptTags(s.tags, s.scenario);
+          if (s.kind === 'prompt' && s.scenario === 'general' && s.tags === tags) return s;
           kindDirty = true;
           return {
             ...s,
             kind: 'prompt' as const,
-            scenario: s.scenario || 'general',
+            scenario: 'general',
+            tags,
           };
         });
         if (kindDirty) await storage.snippets.save(snippets);
@@ -1289,6 +1283,8 @@ export const useGlobalStore = create<StoreState>()(
         const now = new Date().toISOString();
         const next: Snippet = {
           ...snippet,
+          tags: mergePromptTags(snippet.tags, snippet.scenario),
+          scenario: 'general',
           id: `snip-${crypto.randomUUID()}`,
           useCount: 0,
           createdAt: now,
@@ -1303,6 +1299,50 @@ export const useGlobalStore = create<StoreState>()(
         const snippets = get().snippets.map((s) =>
           s.id === id ? { ...s, ...updates, updatedAt: new Date().toISOString() } : s
         );
+        await storage.snippets.save(snippets);
+        set({ snippets });
+      }),
+
+      importSnippets: async (inputs) => withTable("snippets", async () => {
+        const now = new Date().toISOString();
+        const created: Snippet[] = inputs.map(input => ({ ...input, tags: mergePromptTags(input.tags, input.scenario), scenario: 'general', id: `snip-${crypto.randomUUID()}`, useCount: input.useCount || 0, createdAt: now, updatedAt: now }));
+        const snippets = [...created, ...get().snippets];
+        await storage.snippets.save(snippets);
+        set({ snippets });
+        return created;
+      }),
+
+      setSnippetFavorite: async (id, favorite) => withTable("snippets", async () => {
+        const snippets = get().snippets.map(snippet => snippet.id === id ? { ...snippet, favorite } : snippet);
+        await storage.snippets.save(snippets);
+        set({ snippets });
+      }),
+
+      organizeSnippets: async (ids, patch) => withTable("snippets", async () => {
+        const selected = new Set(ids);
+        const now = new Date().toISOString();
+        const snippets = get().snippets.map(snippet => {
+          if (!selected.has(snippet.id)) return snippet;
+          const tags = patch.tags === undefined ? snippet.tags : mergePromptTags(`${snippet.tags}, ${patch.tags}`);
+          return { ...snippet, ...(patch.favorite !== undefined ? { favorite: patch.favorite } : {}), tags, updatedAt: tags !== snippet.tags ? now : snippet.updatedAt };
+        });
+        await storage.snippets.save(snippets);
+        set({ snippets });
+      }),
+
+      removeSnippets: async (ids) => withTable("snippets", async () => {
+        const selected = new Set(ids);
+        const removed = get().snippets.filter(snippet => selected.has(snippet.id));
+        const snippets = get().snippets.filter(snippet => !selected.has(snippet.id));
+        await storage.snippets.save(snippets);
+        set({ snippets });
+        return removed;
+      }),
+
+      restoreSnippets: async (removed) => withTable("snippets", async () => {
+        const current = get().snippets;
+        const known = new Set(current.map(snippet => snippet.id));
+        const snippets = [...removed.filter(snippet => !known.has(snippet.id)), ...current];
         await storage.snippets.save(snippets);
         set({ snippets });
       }),
@@ -1323,7 +1363,7 @@ export const useGlobalStore = create<StoreState>()(
       bumpSnippetUse: async (id) => withTable("snippets", async () => {
         const snippets = get().snippets.map((s) =>
           s.id === id
-            ? { ...s, useCount: (s.useCount || 0) + 1, updatedAt: new Date().toISOString() }
+            ? recordPromptUse(s)
             : s
         );
         await storage.snippets.save(snippets);
@@ -1416,52 +1456,6 @@ export const useGlobalStore = create<StoreState>()(
       deleteAiHubSessions: async (ids) => withTable("ai_hub_sessions", async () => {
         await removeAiHubSessions(ids);
         set({ aiHubSessions: await listAiHubSessions() });
-      }),
-
-      // Quick app launchers
-      loadQuickAppLaunchers: async () => withTable("quick_app_launchers", async () => {
-        const launchers = await storage.quickAppLaunchers.load();
-        set({ quickAppLaunchers: launchers });
-      }),
-
-      addQuickAppLauncher: async (launcher) => withTable("quick_app_launchers", async () => {
-        const dup = get().quickAppLaunchers.find((l) => normalizeAppPath(l.path) === normalizeAppPath(launcher.path));
-        if (dup) throw new Error(`DUPLICATE_APP:${dup.id}`);
-        const now = new Date().toISOString();
-        const maxOrder = get().quickAppLaunchers.reduce((m, l) => Math.max(m, l.order ?? 0), 0);
-        const newLauncher: QuickAppLauncher = {
-          ...launcher,
-          id: crypto.randomUUID(),
-          order: maxOrder + 1,
-          createdAt: now,
-          updatedAt: now,
-        };
-        const next = [newLauncher, ...get().quickAppLaunchers];
-        await storage.quickAppLaunchers.save(next);
-        set({ quickAppLaunchers: next });
-      }),
-
-      updateQuickAppLauncher: async (id, updates) => withTable("quick_app_launchers", async () => {
-        const launchers = get().quickAppLaunchers.map((l) =>
-          l.id === id ? { ...l, ...updates, updatedAt: new Date().toISOString() } : l
-        );
-        await storage.quickAppLaunchers.save(launchers);
-        set({ quickAppLaunchers: launchers });
-      }),
-
-      deleteQuickAppLauncher: async (id) => withTable("quick_app_launchers", async () => {
-        const launchers = get().quickAppLaunchers.filter((l) => l.id !== id);
-        await storage.quickAppLaunchers.save(launchers);
-        set({ quickAppLaunchers: launchers });
-      }),
-
-      reorderQuickAppLaunchers: async (orderedIds: string[]) => withTable("quick_app_launchers", async () => {
-        const orderMap = new Map(orderedIds.map((id, i) => [id, i]));
-        const launchers = get().quickAppLaunchers
-          .map((l) => ({ ...l, order: orderMap.get(l.id) ?? l.order }))
-          .sort((a, b) => a.order - b.order);
-        await storage.quickAppLaunchers.save(launchers);
-        set({ quickAppLaunchers: launchers });
       }),
 
       // MCP servers: enabled ones are sent with every question
@@ -1582,7 +1576,6 @@ export const useGlobalStore = create<StoreState>()(
           get().loadSnippets(),
           get().loadWorkTodos(),
           get().loadAiHubSessions(),
-          get().loadQuickAppLaunchers(),
           get().loadMcpServers(),
         ]);
       },

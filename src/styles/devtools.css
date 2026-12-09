@@ -5166,252 +5166,18 @@
     min-height: 180px;
   }
 }
-/* ── App Launcher Modal ── */
+/* ── 端口查杀控件 ── */
 
-.app-launcher-tool .modal-card {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, transparent 38%),
-    var(--float-bg);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-xl);
-  width: 90%;
-  max-width: min(var(--modal-sm), calc(100vw - 32px));
-  box-shadow: var(--surface-highlight), var(--float-shadow);
-  animation: slideUp 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
-  overflow: hidden;
-}
-
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .app-launcher-tool .modal-card {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.015) 36%),
-    var(--float-bg);
-  border-color: var(--overlay-3);
-}
-
-.app-launcher-tool .modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.app-launcher-tool .modal-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-0);
-  border: none;
-  margin: 0;
-  padding: 0;
-}
-
-.app-launcher-tool .modal-close-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  background: none;
-  border: none;
-  border-radius: var(--radius-md);
-  color: var(--text-2);
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-  flex-shrink: 0;
-}
-
-.app-launcher-tool .modal-close-btn:hover {
-  color: var(--text-0);
-  background: var(--bg-hover);
-}
-
-.app-launcher-tool .modal-body {
-  padding: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.app-launcher-tool .modal-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 18px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-/* Push the "manual add" shortcut to the left, keep confirm buttons right. */
-.modal-footer-spacer {
-  flex: 1;
-}
-
-.app-launcher-tool .form-row {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.app-launcher-tool .form-label {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-2);
-}
-
-.app-launcher-tool .form-error {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 14px;
-  border-radius: var(--radius-md);
-  font-size: 12px;
-  font-weight: 500;
-  background: color-mix(in srgb, var(--red) 12%, transparent);
-  color: var(--red);
-  border: 1px solid color-mix(in srgb, var(--red) 25%, transparent);
-}
-
-/* ── App Launcher (Quick Apps) ── */
-
-.app-launcher-tool {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  width: 100%;
-  /* 不随内容长高：高度锁在滚动宿主内，只让 .al-scroll 内部滚动，工具条与分组行不动 */
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.app-launcher-tool > :not(.al-scroll) {
-  flex-shrink: 0;
-}
-
-.al-scroll {
-  flex: 1 1 0;
-  /* 窗口极矮时保底，宿主 .page-scrollable 会接管外层滚动 */
-  min-height: 160px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  /* 留出卡片聚焦描边的位置，否则会被 overflow 裁掉 */
-  padding: 3px;
-  margin: -3px calc(-1 * var(--space-2)) -3px -3px;
-  padding-right: var(--space-1);
-}
-
-/* ── Toolbar ── */
-
-/* 滚动宿主去掉上内边距，让吸顶的工具条能贴住滚动区顶端（否则卡片会从
-   那 12px 缝里露在工具条上方）；间距改由工具条自己的 margin 提供。 */
-.al-page-host {
-  padding-top: 0;
-}
-
-.al-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  column-gap: 10px;
-  row-gap: 8px;
-  padding: 4px;
-  background: var(--bg-1);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-highlight);
-  /* 吸顶固定：卡片从下面滚过时藏在它后面 */
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  margin-top: 12px;
-}
-
-/* 磨砂主题下，吸顶工具条用与侧栏/标题栏同一套 chrome 配方：
-   卡片从下面滚过时是透过磨砂玻璃看到模糊轮廓，而不是撞上一块实心板。
-   light/dark 主题的 --bg-1 本就接近不透明，保持原样不加模糊。 */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .al-toolbar {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, transparent 58%),
-    rgba(255, 255, 255, 0.055);
-  border-color: var(--overlay-3);
-  backdrop-filter: blur(20px) saturate(1.08);
-  -webkit-backdrop-filter: blur(20px) saturate(1.08);
-}
-
-/* 左：搜索 + 排序（搜索吃掉剩余宽度，空态只有搜索）；右：状态与次要操作，主按钮「添加应用」收尾 */
-.al-toolbar-left {
-  display: flex;
-  align-items: center;
-  column-gap: 6px;
-  flex: 1 1 320px;
-  min-width: 0;
-}
-
-.al-toolbar-left .al-search {
-  max-width: 280px;
-}
-
-/* 一个应用都没有时排序不渲染，搜索框是左组唯一的孩子——这时放宽，别让工具条左半空着一片。
-   有应用时排序紧跟其后，:last-child 不匹配，宽度仍是上面的 280px。 */
-.al-toolbar-left .al-search:last-child {
-  max-width: 460px;
-}
-
-.al-toolbar-right {
-  display: flex;
-  align-items: center;
-  /* Never wrap inside the group or shrink below its content — when the row
-     gets tight the whole right side drops under the left buttons as one
-     clean line instead of scattering selects/icons across ragged rows. */
-  flex-wrap: nowrap;
-  column-gap: 6px;
-  flex: 0 0 auto;
-  margin-left: auto;
-  justify-content: flex-end;
-}
-
-.al-icon-group {
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  flex-shrink: 0;
-  padding: 1px;
-  border-radius: var(--radius-md);
-  background: var(--overlay-1);
-  border: 1px solid var(--border-subtle);
-}
-
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .al-icon-group {
-  background: var(--overlay-2);
-  border-color: var(--overlay-3);
-}
-
-.al-toolbar-spacer {
-  flex: 1;
-}
-
-.al-divider {
-  width: 1px;
-  height: 14px;
-  background: var(--border-subtle);
-  flex-shrink: 0;
-}
-
-/* ── Buttons ── */
-
-/* `.al-*` 控件有两个宿主：快捷应用网格与工具箱里的端口查杀。控件高度定义在宿主上，
-   两处都要声明，否则面板搬出 .app-launcher-tool 就没有高度。 */
-.app-launcher-tool,
 .ports-panel {
-  --al-control-h: 28px;
+  --ports-control-h: 28px;
 }
 
-.al-btn {
+.ports-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: var(--al-control-h);
+  height: var(--ports-control-h);
   padding: 0 10px;
   font-size: 12px;
   font-weight: 500;
@@ -5425,18 +5191,18 @@
   white-space: nowrap;
 }
 
-.al-btn:hover:not(:disabled) {
+.ports-btn:hover:not(:disabled) {
   color: var(--text-0);
   border-color: var(--overlay-4);
   background: var(--overlay-3);
 }
 
-.al-btn:disabled {
+.ports-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
 }
 
-.al-btn-primary {
+.ports-btn-primary {
   color: var(--on-accent);
   background: linear-gradient(
     180deg,
@@ -5447,66 +5213,27 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
-.al-btn-primary:hover:not(:disabled) {
+.ports-btn-primary:hover:not(:disabled) {
   color: var(--on-accent);
   background: linear-gradient(180deg, var(--accent) 0%, var(--accent-strong) 100%);
   border-color: color-mix(in srgb, var(--accent-strong) 70%, black);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
-.al-btn-danger-outline {
-  color: var(--red);
-  border-color: color-mix(in srgb, var(--red) 30%, var(--border));
-}
-
-.al-btn-danger-outline:hover:not(:disabled) {
-  color: var(--red);
-  background: color-mix(in srgb, var(--red) 8%, transparent);
-  border-color: color-mix(in srgb, var(--red) 50%, var(--border));
-}
-
-.al-btn-icon {
-  width: var(--al-control-h);
-  padding: 0;
-}
-
-.al-icon-group .al-btn-icon {
-  width: 26px;
-  height: 26px;
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-2);
-}
-
-.al-icon-group .al-btn-icon:hover:not(:disabled) {
-  color: var(--text-0);
-  background: var(--overlay-3);
-  border-color: transparent;
-}
-
-.al-icon-group .al-btn-active {
-  color: var(--accent);
-  background: var(--accent-dim);
-  border-color: transparent;
-  box-shadow: inset 0 0 0 1px var(--accent-border);
-}
-
-.al-btn-ghost {
+.ports-btn-ghost {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
 }
 
-/* Toggle pressed state (auto refresh) — accent language, not a solid fill. */
-.al-btn-active {
+.ports-btn-active {
   color: var(--accent);
   background: var(--accent-dim);
   border-color: var(--accent-border);
   box-shadow: none;
 }
 
-.al-icon-btn {
+.ports-icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5521,190 +5248,13 @@
   flex-shrink: 0;
 }
 
-.al-icon-btn:hover:not(:disabled) {
+.ports-icon-btn:hover:not(:disabled) {
   color: var(--text-0);
   background: var(--bg-hover);
   border-color: var(--border);
 }
 
-.al-icon-btn-danger:hover:not(:disabled) {
-  color: var(--red);
-  background: color-mix(in srgb, var(--red) 8%, transparent);
-  border-color: color-mix(in srgb, var(--red) 25%, transparent);
-}
-
-/* ── Search ── */
-
-.al-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: var(--al-control-h);
-  padding: 0 10px;
-  background: var(--overlay-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
-  transition: border-color var(--transition-colors-fast), box-shadow var(--transition-colors-fast);
-  flex: 1;
-  min-width: 96px;
-  max-width: 180px;
-}
-
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .al-search {
-  background: var(--overlay-2);
-  border-color: var(--overlay-3);
-}
-
-/* Compact QuickSelect trigger for the group filter and sort selector. */
-.al-group-select,
-.al-sort-select,
-.al-batch-group-select {
-  /* Keep the trigger at its full label width — let the search box shrink and
-     the toolbar wrap instead of ellipsizing "全部分组" / "自定义（可拖动）". */
-  flex-shrink: 0;
-}
-
-.al-group-select .qa-focus-btn,
-.al-sort-select .qa-focus-btn,
-.al-batch-group-select .qa-focus-btn {
-  height: var(--al-control-h);
-  padding: 0 10px;
-  font-size: 12px;
-  border-radius: var(--radius-md);
-  white-space: nowrap;
-}
-
-.al-group-select .qa-focus-pop,
-.al-sort-select .qa-focus-pop,
-.al-batch-group-select .qa-focus-pop {
-  width: 200px;
-}
-
-/* ── Group manager modal ── */
-.al-group-add {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-.al-group-add .devtools-input {
-  flex: 1;
-  min-width: 0;
-}
-.al-group-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 320px;
-  overflow-y: auto;
-}
-.al-group-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-1);
-}
-.al-group-row-name {
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
-  color: var(--text-0);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.al-group-row-count {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-3);
-  background: var(--bg-2);
-  border-radius: var(--radius-full);
-  padding: 1px 8px;
-}
-.al-group-rename-input {
-  flex: 1;
-  min-width: 0;
-}
-
-/* Path input with browse button (add/edit modal). */
-.al-path-input {
-  display: flex;
-  gap: 8px;
-}
-
-.al-path-input .devtools-input {
-  flex: 1;
-  min-width: 0;
-}
-
-.al-path-input .al-btn {
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.al-search:focus-within {
-  border-color: var(--accent-border);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 3px var(--accent-dim);
-}
-
-.al-search-icon {
-  color: var(--text-3);
-  flex-shrink: 0;
-}
-
-.al-search-input {
-  flex: 1;
-  border: none;
-  background: transparent;
-  padding: 0;
-  min-height: auto;
-  font-size: 12px;
-  font-size: 12.5px;
-  color: var(--text-0);
-  outline: none;
-}
-
-.al-search-input::placeholder {
-  color: var(--text-3);
-}
-
-/* ── Running badge ── */
-
-.al-running-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: var(--al-control-h);
-  padding: 0 10px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--green);
-  background: color-mix(in srgb, var(--green) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--green) 25%, transparent);
-  border-radius: var(--radius-md);
-  white-space: nowrap;
-}
-
-.al-running-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--green);
-  animation: al-pulse 2s ease-in-out infinite;
-}
-
-@keyframes al-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
-}
-
-/* ── Toast ── */
-
-.al-toast {
+.ports-toast {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -5712,29 +5262,22 @@
   border-radius: var(--radius-md);
   font-size: 12px;
   font-weight: 500;
-  animation: al-fade-in 0.15s ease;
+  animation: ports-fade-in 0.15s ease;
 }
 
-.al-toast.success {
+.ports-toast.success {
   background: color-mix(in srgb, var(--green) 12%, transparent);
   color: var(--green);
   border: 1px solid color-mix(in srgb, var(--green) 25%, transparent);
 }
 
-.al-toast.error {
+.ports-toast.error {
   background: color-mix(in srgb, var(--red) 12%, transparent);
   color: var(--red);
   border: 1px solid color-mix(in srgb, var(--red) 25%, transparent);
 }
 
-@keyframes al-fade-in {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-/* ── Empty state ── */
-
-.al-empty {
+.ports-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -5744,424 +5287,15 @@
   text-align: center;
 }
 
-/* 首屏空态随窗口高度居中；筛选无结果的小空态保持紧凑 */
-.al-empty:not(.al-empty-sm) {
-  flex: 1 1 auto;
-  min-height: 260px;
-}
-
-.al-empty-icon-wrap {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 56px;
-  border-radius: var(--radius-xl);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  color: var(--accent);
-  margin-bottom: 4px;
-}
-
-.al-empty-icon {
+.ports-empty-icon {
   color: var(--text-3);
 }
 
-.al-empty-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-1);
-}
-
-.al-empty-hint {
-  font-size: 11.5px;
-  color: var(--text-3);
-  margin-bottom: 8px;
-}
-
-.al-empty-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.al-empty-sm {
+.ports-empty-sm {
   padding: 24px;
 }
 
-/* ── Grid ─ */
-
-.al-grid-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0 2px;
-  min-width: 0;
-}
-
-.al-count {
-  margin-left: auto;
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-}
-
-.al-group-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
-}
-
-.al-group-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 9px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-full);
-  background: transparent;
-  color: var(--text-2);
-  font-size: 11.5px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: var(--transition-colors-fast);
-}
-
-.al-group-chip:hover {
-  background: var(--overlay-2);
-  color: var(--text-0);
-}
-
-.al-group-chip.is-active {
-  border-color: var(--accent-border);
-  background: var(--accent-dim);
-  color: var(--accent);
-}
-
-.al-group-chip-label {
-  max-width: 140px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.al-group-chip-count {
-  font-size: 10.5px;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-}
-
-.al-group-chip.is-active .al-group-chip-count {
-  color: inherit;
-  opacity: 0.75;
-}
-
-.al-search-clear {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-full);
-  background: var(--overlay-2);
-  color: var(--text-2);
-  cursor: pointer;
-  transition: var(--transition-colors-fast);
-}
-
-.al-search-clear:hover {
-  background: var(--overlay-4);
-  color: var(--text-0);
-}
-
-.al-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
-  gap: var(--space-2);
-}
-
-/* ── Card ── */
-
-.al-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-  padding: 10px 12px;
-  background: var(--bg-1);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.al-card:hover {
-  border-color: color-mix(in srgb, var(--accent) 25%, var(--border-subtle));
-}
-
-.al-card:focus-visible {
-  outline: 2px solid var(--accent-border);
-  outline-offset: 1px;
-}
-
-/* Checkbox floats over the icon corner and stays hidden until the card is
-   hovered/focused, or while a selection is in progress (then every checkbox
-   must be reachable). Tool buttons take the path's place on hover. */
-.al-card-checkbox {
-  opacity: 0;
-  transition: var(--transition-colors-fast);
-}
-
-.al-card-tools {
-  display: none;
-  flex-shrink: 0;
-  gap: 1px;
-}
-
-.al-card:hover .al-card-checkbox,
-.al-card:focus-within .al-card-checkbox,
-.al-card.is-selected .al-card-checkbox,
-.al-grid.is-selecting .al-card-checkbox {
-  opacity: 1;
-}
-
-.al-card:hover .al-card-tools,
-.al-card:focus-within .al-card-tools {
-  display: inline-flex;
-}
-
-.al-card-tools .al-icon-btn {
-  width: 24px;
-  height: 24px;
-}
-
-.al-card.is-running {
-  border-color: color-mix(in srgb, var(--green) 20%, var(--border-subtle));
-}
-
-.al-card.is-selected {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
-}
-
-.al-card-main {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.al-card-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-md);
-  background: linear-gradient(135deg, var(--bg-2) 0%, var(--bg-1) 100%);
-  color: var(--text-2);
-  flex-shrink: 0;
-  border: 1px solid var(--border-subtle);
-  overflow: hidden;
-}
-
-.al-card-icon svg {
-  width: 20px;
-  height: 20px;
-}
-
-.al-card-info {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-  min-height: 36px;
-}
-
-.al-card-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-0);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 运行中 · 版本 · 分组：一行小字，放不下时只截分组 */
-.al-card-meta {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--text-3);
-  white-space: nowrap;
-}
-
-.al-card-meta > * + *::before {
-  content: "·";
-  margin: 0 5px;
-  color: var(--text-3);
-}
-
-.al-card-running {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  color: var(--green);
-  font-weight: 500;
-}
-
-.al-card-version {
-  flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  max-width: 110px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.al-card-group {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text-2);
-}
-
-.al-card-path {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex: 1;
-  min-width: 0;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--text-3);
-}
-
-.al-card-path > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.al-card-path svg {
-  flex-shrink: 0;
-  opacity: 0.7;
-}
-
-.al-card-badge {
-  flex-shrink: 0;
-}
-
-.al-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  font-size: 10px;
-  font-weight: 600;
-  border-radius: var(--radius-lg);
-  white-space: nowrap;
-}
-
-.al-badge-green {
-  color: var(--green);
-  background: color-mix(in srgb, var(--green) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--green) 25%, transparent);
-}
-
-.al-badge-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--green);
-  animation: al-pulse 2s ease-in-out infinite;
-}
-
-.al-badge-muted {
-  color: var(--text-3);
-  background: var(--bg-2);
-  border: 1px solid var(--border-subtle);
-}
-
-/* Idle state: a quiet dot instead of a full "未运行" badge. */
-.al-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--text-3);
-  opacity: 0.45;
-  flex-shrink: 0;
-  margin-right: 2px;
-}
-
-/* Letter-avatar tile (icon fallback) — theme tokens, no hardcoded colors. */
-.al-tile {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg-2));
-  color: var(--accent);
-  font-weight: 600;
-  line-height: 1;
-  user-select: none;
-}
-
-.al-app-icon-img {
-  width: 78%;
-  height: 78%;
-  object-fit: contain;
-}
-
-.al-app-icon-loading {
-  color: var(--text-3);
-}
-
-.al-card-args {
-  padding: 4px 8px;
-  background: var(--bg-0);
-  border-radius: var(--radius-sm);
-  font-size: 10px;
-  color: var(--text-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.al-card-args code {
-  font-family: var(--font-mono);
-}
-
-.al-card-footer {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 24px;
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--border-subtle);
-}
-
-.al-card-footer .al-action {
-  flex-shrink: 0;
-}
-
-.al-card-spacer {
-  flex: 1;
-}
-
-/* ── Action buttons ── */
-
-.al-action {
+.ports-action {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -6177,32 +5311,22 @@
   white-space: nowrap;
 }
 
-.al-action:hover:not(:disabled) {
+.ports-action:hover:not(:disabled) {
   background: var(--bg-2);
   color: var(--text-0);
 }
 
-.al-action:disabled {
+.ports-action:disabled {
   opacity: 0.3;
   cursor: not-allowed;
 }
 
-.al-action-launch.is-active {
-  color: var(--green);
-  background: color-mix(in srgb, var(--green) 10%, transparent);
-}
-
-.al-action-launch.is-active:hover:not(:disabled) {
-  color: var(--green);
-  background: color-mix(in srgb, var(--green) 18%, transparent);
-}
-
-.al-action-kill.is-active {
+.ports-action-kill.is-active {
   color: var(--red);
   background: color-mix(in srgb, var(--red) 10%, transparent);
 }
 
-.al-icon-btn {
+.ports-icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -6217,98 +5341,12 @@
   padding: 0;
 }
 
-.al-icon-btn:hover {
+.ports-icon-btn:hover {
   background: var(--bg-2);
   color: var(--text-0);
 }
 
-.al-icon-btn-danger:hover {
-  background: color-mix(in srgb, var(--red) 10%, transparent);
-  color: var(--red);
-}
-
-/* ── Drag & drop ── */
-
-.al-card.dragging {
-  opacity: 0.4;
-  transform: scale(0.98);
-}
-
-.al-card.drag-over {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
-}
-
-.al-card[draggable="true"] {
-  cursor: grab;
-}
-
-.al-card[draggable="true"]:active {
-  cursor: grabbing;
-}
-
-.al-card-checkbox {
-  position: absolute;
-  top: 4px;
-  left: 4px;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-2);
-  cursor: pointer;
-}
-
-.al-card-checkbox input[type="checkbox"] {
-  width: 14px;
-  height: 14px;
-  cursor: pointer;
-  accent-color: var(--accent);
-}
-
-/* ── Select all (grid head) ── */
-
-.al-select-all {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-2);
-  cursor: pointer;
-  user-select: none;
-}
-
-.al-select-all input[type="checkbox"] {
-  width: 14px;
-  height: 14px;
-  cursor: pointer;
-  accent-color: var(--accent);
-}
-
-.al-select-all:hover {
-  color: var(--text-0);
-}
-
-.al-selected-count {
-  font-size: 11px;
-  color: var(--text-3);
-}
-
-.al-group-badge {
-  display: inline-block;
-  padding: 1px 6px;
-  font-size: 10px;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--text-2) 12%, transparent);
-  color: var(--text-2);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.al-scan-loading {
+.ports-loading {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -6318,169 +5356,10 @@
   font-size: 13px;
 }
 
-.al-scan-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 12px;
+@keyframes ports-fade-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
-
-/* The page toolbar caps the search box at 180px; inside the modal it should
-   own the whole row instead of leaving dead space beside 全选. */
-.al-scan-toolbar .al-search {
-  max-width: none;
-  flex: 1;
-}
-
-.al-scan-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-height: 200px;
-  max-height: min(52vh, 520px);
-  overflow-y: auto;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-0);
-}
-
-.al-scan-item {
-  display: grid;
-  grid-template-columns: 22px 28px 1fr;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 12px;
-  font-size: 12.5px;
-  cursor: pointer;
-  border-bottom: 1px solid var(--border-subtle);
-  transition: background 0.12s ease;
-}
-
-.al-scan-item:last-child {
-  border-bottom: none;
-}
-
-.al-scan-item:hover {
-  background: var(--bg-hover);
-}
-
-.al-scan-item.selected {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-}
-
-.al-scan-check {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border: 1.5px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: #fff;
-  flex-shrink: 0;
-}
-
-.al-scan-item.selected .al-scan-check {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-
-.al-scan-item.is-saved {
-  cursor: default;
-}
-
-.al-scan-item.is-saved .al-scan-check {
-  visibility: hidden;
-}
-
-.al-scan-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-3);
-  flex-shrink: 0;
-  overflow: hidden;
-  border-radius: var(--radius-sm);
-}
-
-.al-scan-icon img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-
-/* One line per app: name takes the slack, publisher + version sit right-aligned
-   like table columns — the old stacked layout wasted the row's right half. */
-.al-scan-info {
-  display: flex;
-  flex-direction: row;
-  align-items: baseline;
-  gap: 12px;
-  min-width: 0;
-}
-
-.al-scan-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  color: var(--text-0);
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.al-scan-meta {
-  display: flex;
-  flex-shrink: 0;
-  gap: 8px;
-  font-size: 10.5px;
-  color: var(--text-3);
-  overflow: hidden;
-}
-
-.al-scan-publisher {
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.al-scan-version {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.al-scan-footer {
-  padding: 8px 2px 0;
-  font-size: 11.5px;
-  color: var(--text-2);
-}
-
-/* ── Modal card wide（扫描应用等）；选择器须压过 .app-launcher-tool .modal-card 的 sm 上限 ── */
-
-.app-launcher-tool .modal-card.modal-card-wide {
-  max-width: min(var(--modal-lg), calc(100vw - 32px));
-  max-height: var(--modal-max-vh);
-  display: flex;
-  flex-direction: column;
-}
-
-.app-launcher-tool .modal-card.modal-card-wide .modal-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.app-launcher-tool .modal-card.modal-card-wide .al-scan-list {
-  flex: 1 1 auto;
-  max-height: min(60vh, 560px);
-}
-
-/* 卡片网格交给 auto-fill 自己收敛列数，不再用断点强制单列：
-   900px 视口下侧栏展开也还有 ~670px 内容宽，能放两张 330px 的卡。 */
 
 /* ── 端口查杀工具（工具箱「系统」分组） ── */
 

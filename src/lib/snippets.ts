@@ -62,21 +62,30 @@ export function takeLegacyCustomTemplates(): LegacyPromptTemplate[] {
 }
 
 export function fillParams(content: string, values: Record<string, string>): string {
-  return content.replace(/\{\{(\w+)\}\}/g, (_, key: string) => values[key] ?? `{{${key}}}`);
+  return content.replace(/\{\{\s*([\p{L}\p{N}_-]+)\s*\}\}/gu, (match, key: string) => {
+    const value = Object.prototype.hasOwnProperty.call(values, key) ? values[key] : undefined;
+    return typeof value === "string" && value.trim() ? value : match;
+  });
 }
 
 export function parseParamNames(params: string, content: string): string[] {
+  const found = new Set<string>();
+  for (const match of content.matchAll(/\{\{\s*([\p{L}\p{N}_-]+)\s*\}\}/gu)) found.add(match[1]);
+  if (found.size) return [...found];
+  // Legacy rows may name variables separately. Prefer the actual template when present.
+  try {
+    const list: unknown = JSON.parse(params);
+    if (Array.isArray(list)) return [...new Set(list.filter((v): v is string => typeof v === "string" && !!v.trim()).map(v => v.trim()))];
+  } catch { /* Older rows use a comma-separated list. */ }
   const fromField = params
     .split(/[,，\s]+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  if (fromField.length) return fromField;
-  const found = new Set<string>();
-  content.replace(/\{\{(\w+)\}\}/g, (_, k: string) => {
-    found.add(k);
-    return "";
-  });
-  return [...found];
+  return [...new Set(fromField)];
+}
+
+export function missingParamNames(names: string[], values: Record<string, string>): string[] {
+  return names.filter(name => !Object.prototype.hasOwnProperty.call(values, name) || typeof values[name] !== "string" || !values[name].trim());
 }
 
 /** Split comma/space tags from a snippet tags field. */

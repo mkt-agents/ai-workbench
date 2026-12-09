@@ -1,7 +1,7 @@
 /**
  * SQLite storage adapter — routes through typed Tauri db_load / db_save commands.
  */
-import type { GitAccount, GitRepoConfig, GitHostConfig, HostProfile, WebPlugin, UserScript, ScriptTemplate, RecentProject, CursorAccount, AIModelConfig, CloudflaredNamedProfile, GitWorkspace, Snippet, WorkTask, JsonToolHistoryItem, QuickAppLauncher, McpServer } from './types';
+import type { GitAccount, GitRepoConfig, GitHostConfig, HostProfile, WebPlugin, UserScript, ScriptTemplate, RecentProject, CursorAccount, AIModelConfig, CloudflaredNamedProfile, GitWorkspace, Snippet, WorkTask, JsonToolHistoryItem, McpServer } from './types';
 import { readModelCapabilityCache } from '../lib/aiProviders';
 
 function finiteOr(value: unknown, fallback: number): number {
@@ -29,7 +29,6 @@ type DbTable =
   | 'work_tasks'
   | 'ai_hub_sessions'
   | 'json_tool_history'
-  | 'quick_app_launchers'
   | 'mcp_servers';
 
 async function loadRows(table: DbTable): Promise<Record<string, unknown>[]> {
@@ -448,6 +447,8 @@ export const storage = {
         tags: (r['tags'] as string) || '',
         params: (r['params'] as string) || '',
         useCount: Number(r['use_count'] ?? 0),
+        favorite: r['favorite'] === true || Number(r['favorite']) === 1,
+        lastUsedAt: typeof r['last_used_at'] === 'string' ? r['last_used_at'] : undefined,
         createdAt: r['created_at'] as string,
         updatedAt: r['updated_at'] as string,
         kind: r['kind'] === 'prompt' ? 'prompt' : 'text',
@@ -464,6 +465,8 @@ export const storage = {
           tags: item.tags || '',
           params: item.params || '',
           use_count: item.useCount ?? 0,
+          favorite: item.favorite ? 1 : 0,
+          last_used_at: item.lastUsedAt ?? null,
           created_at: item.createdAt,
           updated_at: item.updatedAt,
           kind: item.kind ?? 'text',
@@ -531,38 +534,6 @@ export const storage = {
           nodes: item.nodes ?? 0,
           chars: item.chars ?? 0,
           created_at: new Date(item.timestamp).toISOString(),
-        }))
-      );
-    },
-  },
-  quickAppLaunchers: {
-    load: async (): Promise<QuickAppLauncher[]> => {
-      const rows = await loadRows('quick_app_launchers');
-      return rows.map((r) => ({
-        id: r['id'] as string,
-        name: (r['name'] as string) || '',
-        path: (r['path'] as string) || '',
-        args: (r['args'] as string) || '',
-        order: Number(r['order'] ?? 0),
-        group: (r['group'] as string) || undefined,
-        version: (r['version'] as string) || undefined,
-        createdAt: (r['created_at'] as string) || '',
-        updatedAt: (r['updated_at'] as string) || '',
-      }));
-    },
-    save: async (items: QuickAppLauncher[]): Promise<void> => {
-      await saveRows(
-        'quick_app_launchers',
-        items.map((item) => ({
-          id: item.id,
-          name: item.name,
-          path: item.path,
-          args: item.args || '',
-          order: item.order ?? 0,
-          group: item.group ?? '',
-          version: item.version ?? '',
-          created_at: item.createdAt,
-          updated_at: item.updatedAt,
         }))
       );
     },

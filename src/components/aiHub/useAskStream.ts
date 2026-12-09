@@ -119,7 +119,6 @@ export type AgentRunOptions = {
   repoPath: string;
   /** Service repos picked inside a workspace folder `repoPath`. */
   services: string[];
-  apps: { name: string; path: string; args: string }[];
   /** The selected model accepts images (unlocks operating the computer at 完全权限). */
   vision: boolean;
   /** 编辑档的写入也先看 diff（设置项）。 */
@@ -893,7 +892,6 @@ export function useAskStream(opts: AskStreamOptions) {
           // 上下文序列化两遍（长会话里这份重复是实打实的 IPC 成本）。
           // 图片附件作为 image 块跟在正文后面：文本附件已经拼进 `user`，不重复发
           messages: [buildUserMessage(user, imageAttachmentsOf(sentAttachments))],
-          apps: agent.apps,
           permission: agent.permission,
           // The daily notes are already collected: the report needs no repo tools.
           tools: wantTools || !!resume,

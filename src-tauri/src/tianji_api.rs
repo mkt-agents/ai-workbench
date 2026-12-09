@@ -560,7 +560,6 @@ fn build_agent_request(
         history: Vec::new(),
         messages: msgs,
         mode: agent.mode.clone(),
-        apps: Vec::new(),
         permission,
         tools: agent.tools,
         vision: agent.vision,

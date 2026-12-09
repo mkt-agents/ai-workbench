@@ -430,17 +430,6 @@ pub fn run() {
                     chars INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS quick_app_launchers (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    path TEXT NOT NULL,
-                    args TEXT NOT NULL DEFAULT '',
-                    "order" INTEGER NOT NULL DEFAULT 0,
-                    "group" TEXT NOT NULL DEFAULT '',
-                    version TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
                 CREATE TABLE IF NOT EXISTS drafts (
                     id TEXT PRIMARY KEY,
                     title TEXT NOT NULL DEFAULT '',
@@ -460,11 +449,6 @@ pub fn run() {
                     updated_at TEXT NOT NULL
                 );
             "#).expect("failed to init schema");
-
-            // Migration: add order/group columns for existing databases (ignore if already present)
-            let _ = conn.execute("ALTER TABLE quick_app_launchers ADD COLUMN \"order\" INTEGER NOT NULL DEFAULT 0", []);
-            let _ = conn.execute("ALTER TABLE quick_app_launchers ADD COLUMN \"group\" TEXT NOT NULL DEFAULT ''", []);
-            let _ = conn.execute("ALTER TABLE quick_app_launchers ADD COLUMN version TEXT NOT NULL DEFAULT ''", []);
 
             // The AI history is the one report-related thing that is persisted;
             // its schema lives next to its own code (see report_history.rs).
@@ -539,6 +523,7 @@ pub fn run() {
             let _ = conn.execute_batch("ALTER TABLE snippets ADD COLUMN kind TEXT NOT NULL DEFAULT 'text';");
             let _ = conn.execute_batch("ALTER TABLE snippets ADD COLUMN scenario TEXT;");
             let _ = conn.execute_batch("ALTER TABLE snippets ADD COLUMN task_bind TEXT;");
+            db_commands::migrate_snippet_library_columns(&conn)?;
             {
                 agent_task::init(&conn)?;
                 agent_transcript::init(&conn)?;
@@ -915,7 +900,6 @@ pub fn run() {
             app_launcher_commands::scan_desktop_apps,
             app_launcher_commands::scan_store_packages,
             app_launcher_commands::extract_app_icon,
-            app_launcher_commands::get_app_version,
             port_commands::find_port_listeners,
             port_commands::kill_port_listeners,
             desktop_embed::desktop_embed_find,

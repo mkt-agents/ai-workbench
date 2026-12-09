@@ -54,16 +54,6 @@ const REVIEW_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentAppShortcut {
-    pub name: String,
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub args: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AgentRunRequest {
     pub config: AIModelConfig,
     /// 备用模型（可选）：主模型这一轮彻底失败、而且一个字都没吐给用户时，换它把这一轮重来，
@@ -87,8 +77,6 @@ pub struct AgentRunRequest {
     /// 空 = 按 `code` 处理（老前端不传时行为不变）。
     #[serde(default)]
     pub mode: String,
-    #[serde(default)]
-    pub apps: Vec<AgentAppShortcut>,
     /// `read` / `workspace` / `review` / `full`, see `agent_policy::Permission`.
     #[serde(default)]
     pub permission: String,
@@ -456,10 +444,10 @@ pub(crate) fn tool_specs() -> Value {
           "description": "Stop a background process (and its child processes).",
           "parameters": obj(json!({ "id": n("Process id from start_process") }), &["id"]) },
         { "name": "open_page",
-          "description": "Open a page in AI Workbench. tab is one of: ai-chat, ai-models, snippets, drafts (work todo / daily tasks), cursor-accounts, account-quota, git, runtime, plugins, cloudflared, hosts, devtools, app-launcher, settings. gitSub is optional: repos, commit, report.",
+          "description": "Open a page in AI Workbench. tab is one of: ai-chat, ai-models, snippets, drafts (work todo / daily tasks), cursor-accounts, account-quota, git, runtime, plugins, cloudflared, hosts, devtools, desktop-apps, settings. gitSub is optional: repos, commit, report.",
           "parameters": obj(json!({ "tab": s("Page id"), "gitSub": s("Git sub page") }), &["tab"]) },
         { "name": "launch_app",
-          "description": "Launch a quick app or a program installed on this computer (Start Menu / Desktop shortcut) by its name. If several programs match, the error lists them: call again with one exact name.",
+          "description": "Launch a program installed on this computer (Start Menu / Desktop shortcut) by its name. If several programs match, the error lists them: call again with one exact name.",
           "parameters": obj(json!({ "name": s("Program name, e.g. 360浏览器 or 微信") }), &["name"]) },
         { "name": "open_target",
           "description": "Open a file, folder or http(s) / mailto URL with its default program.",
@@ -1356,18 +1344,8 @@ fn start_program(path: &str, args: Option<String>, label: &str) -> Result<String
     }
 }
 
-/// Quick apps first; nothing there → programs found in the Start Menu / on the Desktop.
-fn launch_named(apps: &[AgentAppShortcut], name: &str) -> Result<String, String> {
-    let quick: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
-    let hits = match_app_name(name, &quick);
-    if let Some(i) = unique_hit(&hits, &quick) {
-        let app = &apps[i];
-        let args = (!app.args.trim().is_empty()).then(|| app.args.clone());
-        return start_program(&app.path, args, &app.name);
-    }
-    if !hits.is_empty() {
-        return Err(candidates_error(&hits, &quick));
-    }
+/// Match programs found in the Start Menu / on the Desktop.
+fn launch_named(name: &str) -> Result<String, String> {
     #[cfg(windows)]
     {
         let installed = installed_apps();
@@ -1380,7 +1358,7 @@ fn launch_named(apps: &[AgentAppShortcut], name: &str) -> Result<String, String>
             return Err(candidates_error(&hits, &names));
         }
     }
-    Err("快捷应用和本机已安装的程序（开始菜单 / 桌面快捷方式）里都没有这个名字".into())
+    Err("本机已安装的程序（开始菜单 / 桌面快捷方式）里没有这个名字".into())
 }
 
 #[derive(Debug, PartialEq)]
@@ -1793,7 +1771,6 @@ struct ToolCtx<'a> {
     app: &'a AppHandle,
     scope: &'a Scope,
     protected: &'a Protected,
-    apps: &'a [AgentAppShortcut],
     request_id: &'a str,
     checkpoint: Option<&'a crate::agent_task::TaskRun>,
     /// `web_fetch` 只认这些域名（空 + open 档 = 放行公网）。
@@ -2479,7 +2456,7 @@ async fn execute_tool(
         "process_output" => proc::process_output(args)?,
         "stop_process" => proc::stop_process(args)?,
         "open_page" => open_page(ctx.app, args)?,
-        "launch_app" => launch_named(ctx.apps, &arg_str(args, "name"))?,
+        "launch_app" => launch_named(&arg_str(args, "name"))?,
         "open_target" => sys::open_target(ctx.scope, args)?,
         "clipboard_read" => sys::clipboard_read()?,
         "web_fetch" => {
@@ -4114,7 +4091,6 @@ async fn agent_run_inner(
         app: &app,
         scope: if review_locked { &review_scope } else { &scope },
         protected: &protected,
-        apps: &req.apps,
         request_id: &request_id,
         checkpoint,
         web_allow: &req.web_allow,

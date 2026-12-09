@@ -2017,7 +2017,6 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
                 msgs
             },
             mode: agent_cfg.mode,
-            apps: Vec::new(),
             permission,
             tools: agent_cfg.tools,
             vision: accepts_images,

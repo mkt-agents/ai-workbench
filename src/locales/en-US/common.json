@@ -28,8 +28,8 @@
   "trayMinimizedHint": "Minimized to system tray — the app is still running",
   "errors": {
     "INVALID_ACCOUNT_ID": "Invalid account ID",
-    "CURSOR_NOT_FOUND": "Cursor installation not found",
-    "CURSOR_DB_TOO_LARGE": "Cursor database too large, skipping read",
+    "CURSOR_NOT_FOUND": "Grok Build installation not found",
+    "CURSOR_DB_TOO_LARGE": "Grok Build database too large, skipping read",
     "BACKUP_INCOMPLETE": "Backup is incomplete",
     "AUTH_MISSING": "Missing login credentials",
     "AI_MODEL_NOT_CONFIGURED": "AI model Base URL or model name not configured",

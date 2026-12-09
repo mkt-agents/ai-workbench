@@ -34,7 +34,8 @@ export interface QuotaProvider {
 /** 顺序即右侧栏顺序（栏内再把有账号的提前，组内保持此序）：
  *  编程 IDE / 插件（Grok Bot 共用 Cursor 账号，紧跟其后）→ 模型订阅 → API 余额。 */
 export const QUOTA_PROVIDERS: QuotaProvider[] = [
-  { id: "cursor", name: "Cursor", domain: "cursor.com", url: "https://cursor.com", keywords: ["cursor"], card: "cursor" },
+  // Display the new name while retaining the existing account/card id and legacy install detection.
+  { id: "cursor", name: "Grok Build", domain: "cursor.com", url: "https://cursor.com", keywords: ["cursor", "grok build"], card: "cursor" },
   { id: "grok-bot", name: "Grok Bot", domain: "x.ai", url: "https://x.ai", keywords: ["grok bot"], card: "grok-bot" },
   { id: "qoder", name: "Qoder", domain: "qoder.cn", url: "https://qoder.cn", keywords: ["qoder"], card: "qoder" },
   { id: "workbuddy", name: "WorkBuddy", domain: "www.codebuddy.cn", url: "https://www.codebuddy.cn", keywords: ["codebuddy", "workbuddy"], card: "workbuddy" },
@@ -50,7 +51,6 @@ export const QUOTA_PROVIDERS: QuotaProvider[] = [
   { id: "custom", name: "自定义 / 中转站", domain: "", url: "", keywords: [], card: "custom" },
   { id: "workbuddy-ai", name: "WorkBuddy AI", domain: "www.workbuddy.ai", url: "https://www.workbuddy.ai", keywords: ["workbuddy ai"], card: null },
   { id: "antigravity", name: "Antigravity", domain: "antigravity.google", url: "https://antigravity.google", keywords: ["antigravity"], card: null },
-  { id: "grok-build", name: "Grok Build", domain: "x.ai", url: "https://x.ai", keywords: ["grok build"], card: null },
 ];
 
 const ALL_CARDS: QuotaCardId[] = [

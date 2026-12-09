@@ -1,6 +1,16 @@
 use serde::{Deserialize, Serialize};
 use crate::DbState;
 
+pub(crate) fn migrate_snippet_library_columns(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(snippets)")?;
+    let columns = stmt.query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+    for (name, definition) in [("favorite", "INTEGER NOT NULL DEFAULT 0"), ("last_used_at", "TEXT")] {
+        if !columns.contains(name) { conn.execute(&format!("ALTER TABLE snippets ADD COLUMN {name} {definition}"), [])?; }
+    }
+    Ok(())
+}
+
 /// Idempotent migration for old databases and fresh installs alike. Keep these
 /// additive: legacy max_tokens is the manual request and must not be rewritten.
 pub(crate) fn migrate_model_budget_columns(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
@@ -71,7 +81,6 @@ pub enum DbTable {
     WebPluginHistory,
     AiHubSessions,
     JsonToolHistory,
-    QuickAppLaunchers,
     McpServers,
     // Test assistant. Order here is only the enum order; import follows the
     // file. FKs are not enforced at runtime (PRAGMA foreign_keys is off), so
@@ -99,7 +108,6 @@ pub fn table_from_key(key: &str) -> Option<DbTable> {
         "web_plugin_history" => Some(DbTable::WebPluginHistory),
         "ai_hub_sessions" => Some(DbTable::AiHubSessions),
         "json_tool_history" => Some(DbTable::JsonToolHistory),
-        "quick_app_launchers" => Some(DbTable::QuickAppLaunchers),
         "mcp_servers" => Some(DbTable::McpServers),
         _ => None,
     }
@@ -128,7 +136,6 @@ pub(crate) fn load_sql(table: DbTable) -> &'static str {
         DbTable::WebPluginHistory => "SELECT * FROM web_plugin_history ORDER BY opened_at DESC LIMIT 100",
         DbTable::AiHubSessions => "SELECT * FROM ai_hub_sessions ORDER BY updated_at DESC LIMIT 30",
         DbTable::JsonToolHistory => "SELECT * FROM json_tool_history ORDER BY id DESC LIMIT 20",
-        DbTable::QuickAppLaunchers => r#"SELECT * FROM quick_app_launchers ORDER BY "order" ASC, created_at DESC"#,
         DbTable::McpServers => "SELECT * FROM mcp_servers ORDER BY created_at ASC",
         // Runs keep their tails (64KB each), so the export side caps how many go
         // out; the newest ones are the useful ones.
@@ -156,7 +163,6 @@ fn delete_sql(table: DbTable) -> &'static str {
         DbTable::WebPluginHistory => "DELETE FROM web_plugin_history",
         DbTable::AiHubSessions => "DELETE FROM ai_hub_sessions",
         DbTable::JsonToolHistory => "DELETE FROM json_tool_history",
-        DbTable::QuickAppLaunchers => "DELETE FROM quick_app_launchers",
         DbTable::McpServers => "DELETE FROM mcp_servers",
     }
 }
@@ -425,7 +431,7 @@ fn insert_row(tx: &rusqlite::Transaction<'_>, table: DbTable, obj: &serde_json::
         }
         DbTable::Snippets => {
             tx.execute(
-                "INSERT INTO snippets (id, name, content, tags, params, use_count, created_at, updated_at, kind, scenario, task_bind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO snippets (id, name, content, tags, params, use_count, created_at, updated_at, kind, scenario, task_bind, favorite, last_used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 rusqlite::params![
                     json_str(obj, "id")?,
                     json_str(obj, "name")?,
@@ -438,6 +444,8 @@ fn insert_row(tx: &rusqlite::Transaction<'_>, table: DbTable, obj: &serde_json::
                     json_opt_str(obj, "kind").unwrap_or_else(|| "text".to_string()),
                     json_opt_str(obj, "scenario"),
                     json_opt_str(obj, "task_bind"),
+                    if obj.get("favorite").and_then(|value| value.as_bool()).unwrap_or(false) || json_i64(obj, "favorite", 0) != 0 { 1 } else { 0 },
+                    json_opt_str(obj, "last_used_at"),
                 ],
             ).map_err(|e| e.to_string())?;
         }
@@ -507,22 +515,6 @@ fn insert_row(tx: &rusqlite::Transaction<'_>, table: DbTable, obj: &serde_json::
                     json_i64(obj, "nodes", 0),
                     json_i64(obj, "chars", 0),
                     json_str(obj, "created_at")?,
-                ],
-            ).map_err(|e| e.to_string())?;
-        }
-        DbTable::QuickAppLaunchers => {
-            tx.execute(
-                r#"INSERT INTO quick_app_launchers (id, name, path, args, "order", "group", version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
-                rusqlite::params![
-                    json_str(obj, "id")?,
-                    json_str(obj, "name")?,
-                    json_str(obj, "path")?,
-                    json_opt_str(obj, "args").unwrap_or_default(),
-                    json_i64(obj, "order", 0),
-                    json_opt_str(obj, "group").unwrap_or_default(),
-                    json_opt_str(obj, "version").unwrap_or_default(),
-                    json_str(obj, "created_at")?,
-                    json_str(obj, "updated_at")?,
                 ],
             ).map_err(|e| e.to_string())?;
         }
@@ -710,6 +702,42 @@ pub(crate) fn migrate_renamed_tables(conn: &rusqlite::Connection) -> rusqlite::R
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn prompt_library_metadata_migrates_and_round_trips() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE snippets (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, content TEXT NOT NULL,
+            tags TEXT DEFAULT '', params TEXT DEFAULT '', use_count INTEGER DEFAULT 0,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            kind TEXT DEFAULT 'prompt', scenario TEXT, task_bind TEXT
+        ); INSERT INTO snippets (id,name,content,created_at,updated_at) VALUES ('old','旧模板','正文','2026-01-01','2026-01-02');").unwrap();
+        migrate_snippet_library_columns(&conn).unwrap();
+        migrate_snippet_library_columns(&conn).unwrap();
+        let row = load_rows(&conn, DbTable::Snippets).unwrap().remove(0).columns;
+        assert_eq!(row["favorite"], 0);
+        assert!(row["last_used_at"].is_null());
+        let mut row = row;
+        row.insert("favorite".into(), serde_json::json!(1));
+        row.insert("last_used_at".into(), serde_json::json!("2026-12-09"));
+        let tx = conn.unchecked_transaction().unwrap();
+        tx.execute("DELETE FROM snippets", []).unwrap();
+        insert_row(&tx, DbTable::Snippets, &row).unwrap();
+        tx.commit().unwrap();
+        let row = load_rows(&conn, DbTable::Snippets).unwrap().remove(0).columns;
+        assert_eq!(row["favorite"], 1);
+        assert_eq!(row["last_used_at"], "2026-12-09");
+        assert_eq!(row["updated_at"], "2026-01-02");
+        let mut legacy = row;
+        legacy.remove("favorite"); legacy.remove("last_used_at");
+        let tx = conn.unchecked_transaction().unwrap();
+        tx.execute("DELETE FROM snippets", []).unwrap();
+        insert_row(&tx, DbTable::Snippets, &legacy).unwrap();
+        tx.commit().unwrap();
+        let row = load_rows(&conn, DbTable::Snippets).unwrap().remove(0).columns;
+        assert_eq!(row["favorite"], 0);
+        assert!(row["last_used_at"].is_null());
+    }
 
     #[test]
     fn renamed_tables_keep_their_rows() {

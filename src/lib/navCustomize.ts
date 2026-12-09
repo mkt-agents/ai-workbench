@@ -1,8 +1,8 @@
 /**
  * 侧栏菜单自定义（菜单管理页的纯逻辑层，不含 React / IO）：
  * - 改名：导航项按 id、分组按 `group:<id>` 覆盖 `navigation.json` 文案；
- * - 排序：`itemOrder` / `groupOrder` 是完整顺序，缺失的（新版本新增页签）
- *   按默认顺序补在后面，所以升级不会丢布局；
+ * - 排序：保留 `itemOrder` / `groupOrder` 中的用户顺序；新页签追加，
+ *   新默认分组按相邻关系插入，所以升级不会丢布局；
  * - 分组：`itemGroups` 覆盖默认分组，`customGroups` 是用户新建的组。
  *
  * 权威结构永远来自 `navStructure.NAV_NODES`；这里只做投影与编辑。
@@ -97,7 +97,7 @@ export function effectiveItemOrder(nodes: NavNode[], custom: NavCustomization): 
   return order;
 }
 
-/** 完整的分组顺序：用户顺序 ∩ 现存组 → 其余默认组按默认顺序 → 自定义组。 */
+/** 保留用户组序；新增默认组跟随最近的前序默认组，再追加其余自定义组。 */
 export function effectiveGroupOrder(nodes: NavNode[], custom: NavCustomization): string[] {
   const defaults = defaultGroups(nodes);
   const all = [...defaults.map((g) => g.group), ...custom.customGroups];
@@ -109,10 +109,12 @@ export function effectiveGroupOrder(nodes: NavNode[], custom: NavCustomization):
       order.push(gid);
     }
   }
-  for (const g of defaults) {
+  for (const [index, g] of defaults.entries()) {
     if (!seen.has(g.group)) {
       seen.add(g.group);
-      order.push(g.group);
+      const previous = defaults.slice(0, index).reverse().find((entry) => seen.has(entry.group));
+      const at = previous ? order.indexOf(previous.group) + 1 : 0;
+      order.splice(at, 0, g.group);
     }
   }
   for (const gid of custom.customGroups) {
