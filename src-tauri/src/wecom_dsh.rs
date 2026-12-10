@@ -863,7 +863,7 @@ impl DshEngine {
                 g.workspace.clone(),
                 existing,
                 validated,
-                acp_mcp_servers(&g.mcp),
+                acp_mcp_servers(&scoped_skywalking_specs(&g.mcp, &self.tag, key)?),
             )
         };
         // Even reuse requires a live current runtime, never just a persisted mapping.
@@ -923,6 +923,20 @@ impl DshEngine {
             .to_string(),
         );
         Ok((id, action.into()))
+    }
+
+    /// A marker belongs to this engine and conversation, never another bot's
+    /// otherwise identical OAP config. ACP binds the matching spec per session.
+    pub async fn mark_skywalking_turn(&self, key: &str, token: &str) -> Result<(), String> {
+        if token.trim().is_empty() { return Ok(()); }
+        let specs = self.inner.lock().await.mcp.clone();
+        for spec in scoped_skywalking_specs(&specs, &self.tag, key)? {
+            if let Some(path) = skywalking_spec_config(&spec) {
+                std::fs::write(skywalking_turn_path(&path), token.trim())
+                    .map_err(|_| "写入 SkyWalking 会话令牌失败".to_string())?;
+            }
+        }
+        Ok(())
     }
 
     #[allow(dead_code)]
@@ -1936,7 +1950,7 @@ pub(crate) fn engine_dir() -> Option<PathBuf> {
 
 /// 内置 SkyWalking MCP：OAP 已配置时返回随会话下发的 MCP server spec，未配置返回 None。
 ///
-/// 脚本（`wecom_skywalking_mcp.mjs`，随二进制内嵌）与配置 JSON 写到应用数据目录
+/// 配置 JSON 写到应用数据目录，以当前程序的 `--skywalking-mcp` 模式启动。
 /// `wecom-dsh\mcp\`。配置内容哈希进文件名：地址 / 鉴权 header / 时区任一变化都会
 /// 改变 spec 的 args，`set_mcp` 的比较随之触发退役，活动会话不会沿用旧配置。
 /// 写入失败只让本轮日志能力缺失，不阻断通道 apply。
@@ -1949,14 +1963,19 @@ pub(crate) fn ensure_skywalking_mcp_spec(
     if addr.is_empty() {
         return Ok(None);
     }
-    // ACP 校验 `mcpServers[].command` 必须是绝对路径（裸 "node" 会被 session/new
-    // 以 -32602 拒绝），所以用 DSH 自己那份 PATH 解析出的 node.exe。
-    let node = crate::dsh_commands::node_exe(&crate::dsh_commands::dsh_path_value())
-        .ok_or("未找到 node.exe：DSH 依赖的 Node 运行时不可用")?;
+    let executable = std::env::current_exe().map_err(|_| "无法定位 SkyWalking MCP 程序")?;
     let dir = engine_dir()
         .ok_or("找不到应用数据目录")?
         .join("mcp");
-    ensure_skywalking_mcp_spec_in(&dir, &node, addr, header, tz_offset_minutes)
+    ensure_skywalking_mcp_spec_in(&dir, &executable, addr, header, tz_offset_minutes)
+}
+
+/// Profile-bound enterprise business API. Remote writes are available only for
+/// Full; the server itself checks the sealed permission on every invocation.
+pub(crate) fn ensure_business_mcp_spec(corp_id:&str,corp_secret:&str,permission:&str)->Result<Option<crate::mcp::McpServerSpec>,String>{
+    let executable=std::env::current_exe().map_err(|_|"无法定位企微业务 MCP 程序")?;
+    let directory=engine_dir().ok_or("找不到应用数据目录")?.join("mcp");
+    crate::im_business_mcp::ensure_spec(&directory,&executable,corp_id,corp_secret,permission)
 }
 
 /// 内置只读 git MCP：让 DSH 文档任务自己查完整 diff / 历史 / blame，
@@ -2007,56 +2026,20 @@ fn skywalking_config_path(
     });
     let body = serde_json::to_vec(&config).map_err(|e| e.to_string())?;
     let digest = sha2::Sha256::digest(&body);
-    let tag: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    let tag: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
     Ok((dir.join(format!("skywalking-mcp-{tag}.json")), body))
 }
 
-/// 回合令牌路径：与配置 JSON 同目录、同前缀，脚本侧用 `CONFIG_PATH + '.turn'` 拼。
+/// 回合令牌路径：与配置 JSON 同目录、同前缀。
 fn skywalking_turn_path(config_path: &std::path::Path) -> std::path::PathBuf {
     let mut name = config_path.as_os_str().to_os_string();
     name.push(".turn");
     std::path::PathBuf::from(name)
 }
 
-/// 每次用户 prompt 前重写回合令牌，内嵌 MCP 进程据此把 24 次 HTTP 预算按轮重置。
-///
-/// ACP 只在 `session/new|resume` 绑定 MCP，进程会跨多轮存活；没有令牌时预算是进程级的，
-/// 整个企微会话共用 24 次。令牌只含请求标识与毫秒时间戳，不含地址/密钥。
-/// 同一 OAP 配置下多个 DSH 会话共用一个令牌文件：并发时可能互相提前重置，只会放松
-/// 上限、不会误拒。失败由调用方记日志，不阻断本轮。
-pub(crate) fn mark_skywalking_turn(
-    addr: &str,
-    header: &str,
-    tz_offset_minutes: Option<i32>,
-    token: &str,
-) -> Result<(), String> {
-    let dir = engine_dir()
-        .ok_or("找不到应用数据目录")?
-        .join("mcp");
-    mark_skywalking_turn_in(&dir, addr, header, tz_offset_minutes, token)
-}
-
-/// 生产路径用 `engine_dir()`；测试走这里落临时目录。
-fn mark_skywalking_turn_in(
-    dir: &std::path::Path,
-    addr: &str,
-    header: &str,
-    tz_offset_minutes: Option<i32>,
-    token: &str,
-) -> Result<(), String> {
-    let token = token.trim();
-    if addr.trim().is_empty() || token.is_empty() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(dir).map_err(|e| format!("创建 mcp 目录失败：{e}"))?;
-    let (config_path, _) = skywalking_config_path(dir, addr, header, tz_offset_minutes)?;
-    std::fs::write(skywalking_turn_path(&config_path), token)
-        .map_err(|e| format!("写入 SkyWalking 回合令牌失败：{e}"))
-}
-
 fn ensure_skywalking_mcp_spec_in(
     dir: &std::path::Path,
-    node_exe: &std::path::Path,
+    executable: &std::path::Path,
     addr: &str,
     header: &str,
     tz_offset_minutes: Option<i32>,
@@ -2066,44 +2049,40 @@ fn ensure_skywalking_mcp_spec_in(
         return Ok(None);
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("创建 mcp 目录失败：{e}"))?;
-    let script = dir.join("skywalking-mcp.mjs");
-    std::fs::write(&script, include_str!("wecom_skywalking_mcp.mjs"))
-        .map_err(|e| format!("写入 SkyWalking MCP 脚本失败：{e}"))?;
     let (config_path, body) = skywalking_config_path(dir, addr, header, tz_offset_minutes)?;
-    std::fs::write(&config_path, &body)
+    // The filename fingerprints plaintext content; the file itself protects secrets.
+    let mut config: Value = serde_json::from_slice(&body).map_err(|_| "SkyWalking 配置无效")?;
+    config["header"] = json!(crate::secret_protect::protect_secret(header.trim())?);
+    if !config_path.exists() { std::fs::write(&config_path, config.to_string())
         .map_err(|e| format!("写入 SkyWalking MCP 配置失败：{e}"))?;
-    let current = config_path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let current_turn = skywalking_turn_path(&config_path)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    // 清理旧配置与孤儿令牌（best-effort：被占用就留给下次；hash 文件名保证不会误删当前配置）。
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !name.starts_with("skywalking-mcp-") {
-                continue;
-            }
-            let stale = if name.ends_with(".json.turn") {
-                name != current_turn
-            } else if name.ends_with(".json") {
-                name != current
-            } else {
-                false
-            };
-            if stale {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
     }
+    // Other accounts may still own their config. Never delete another active
+    // endpoint's file merely because this account was reconfigured.
     Ok(Some(crate::mcp::McpServerSpec {
         name: "skywalking".into(),
-        command: node_exe.to_string_lossy().to_string(),
-        args: format!("\"{}\" \"{}\"", script.display(), config_path.display()),
+        command: executable.to_string_lossy().to_string(),
+        args: format!("--skywalking-mcp \"{}\"", config_path.display()),
     }))
+}
+
+fn skywalking_spec_config(spec: &crate::mcp::McpServerSpec) -> Option<std::path::PathBuf> {
+    let args = crate::mcp::split_args(&spec.args);
+    (spec.name == "skywalking" && args.first().is_some_and(|arg| arg == "--skywalking-mcp") && args.len() == 2)
+        .then(|| std::path::PathBuf::from(&args[1]))
+}
+
+fn scoped_skywalking_specs(specs: &[crate::mcp::McpServerSpec], engine: &str, key: &str) -> Result<Vec<crate::mcp::McpServerSpec>, String> {
+    use sha2::{Digest, Sha256};
+    specs.iter().map(|spec| {
+        let Some(config) = skywalking_spec_config(spec) else { return Ok(spec.clone()); };
+        let parent = config.parent().ok_or("SkyWalking 配置路径无效")?;
+        let body = std::fs::read(&config).map_err(|_| "SkyWalking 配置读取失败")?;
+        let hash = Sha256::digest(serde_json::to_vec(&(engine, key, config.file_name())).map_err(|e| e.to_string())?);
+        let path = parent.join("sessions").join(format!("skywalking-{:x}.json", hash));
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|_| "创建 SkyWalking 会话目录失败")?;
+        if !path.exists() { std::fs::write(&path, body).map_err(|_| "写入 SkyWalking 会话配置失败")?; }
+        Ok(crate::mcp::McpServerSpec { name: spec.name.clone(), command: spec.command.clone(), args: format!("--skywalking-mcp \"{}\"", path.display()) })
+    }).collect()
 }
 
 /// 每次启动重写：`--patch` 是「追加覆盖」，但单个条目是整体赋值（config 不深合并），
@@ -3416,176 +3395,52 @@ mod tests {
 
     #[test]
     fn skywalking_mcp_spec_tracks_config_changes() {
-        let base = std::env::temp_dir().join(format!("wecom-sw-mcp-{}-{}", std::process::id(), line!()));
-        let dir = base.join("mcp");
-        let node = std::path::Path::new(r"C:\Program Files\nodejs\node.exe");
-        let spec = |addr: &str, header: &str, tz: Option<i32>| {
-            ensure_skywalking_mcp_spec_in(&dir, node, addr, header, tz)
-                .unwrap()
-                .unwrap()
-        };
+        let base = std::env::temp_dir().join(format!("wecom-sw-native-{:x}", rand::random::<u128>()));
+        let exe = std::path::Path::new(r"C:\Program Files\AI Workbench\ai_workbench.exe");
+        let spec = |addr: &str, header: &str, offset| ensure_skywalking_mcp_spec_in(&base, exe, addr, header, offset).unwrap().unwrap();
         let first = spec("http://oap.example/graphql", "Auth: x", Some(480));
-        assert_eq!(first.name, "skywalking");
-        // ACP 校验 command 必须是绝对路径（裸 "node" 会被 -32602 拒绝）。
-        assert_eq!(first.command, node.to_string_lossy());
-        assert!(std::path::Path::new(&first.command).is_absolute());
-        // 真正下发给 DSH 的线上格式：command 必须是绝对路径，args 是数组。
+        assert_eq!(first.command, exe.to_string_lossy());
+        assert!(first.args.starts_with("--skywalking-mcp "));
         let wire = acp_mcp_servers(std::slice::from_ref(&first));
-        assert!(std::path::Path::new(wire[0]["command"].as_str().unwrap()).is_absolute());
-        assert!(wire[0]["args"].as_array().is_some_and(|a| a.len() == 2));
-        assert!(first.args.contains("skywalking-mcp.mjs"), "{}", first.args);
-        assert!(first.args.contains("\""), "args 里的路径要带引号：{}", first.args);
-        // 地址 / 鉴权 / 时区任一变化都要改变 args（set_mcp 靠它触发退役）。
-        let same = spec("  http://oap.example/graphql  ", "Auth: x", Some(480));
-        assert_eq!(first.args, same.args);
+        assert_eq!(wire[0]["args"][0], "--skywalking-mcp");
+        assert_eq!(wire[0]["args"].as_array().unwrap().len(), 2);
+        assert_eq!(first.args, spec("  http://oap.example/graphql  ", "Auth: x", Some(480)).args);
         assert_ne!(first.args, spec("http://oap2.example", "Auth: x", Some(480)).args);
         assert_ne!(first.args, spec("http://oap.example/graphql", "Auth: y", Some(480)).args);
         assert_ne!(first.args, spec("http://oap.example/graphql", "Auth: x", Some(0)).args);
-        // 未配置地址 = 不下发（None）。
-        assert!(ensure_skywalking_mcp_spec_in(&dir, node, "   ", "", None).unwrap().is_none());
-        // 配置文件已按内容落盘；脚本可被 node 解析。
-        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
-        assert!(entries.iter().any(|e| e.file_name().to_string_lossy().starts_with("skywalking-mcp-")));
-        let script_path = dir.join("skywalking-mcp.mjs");
-        let parsed = std::process::Command::new("node")
-            .arg("--check")
-            .arg(&script_path)
-            .output();
-        match parsed {
-            Ok(out) if out.status.success() => {}
-            Ok(out) => panic!("node --check 失败：{}", String::from_utf8_lossy(&out.stderr)),
-            Err(_) => eprintln!("skip: node not found"),
-        }
-        let _ = std::fs::remove_dir_all(&base);
+        assert!(ensure_skywalking_mcp_spec_in(&base, exe, " ", "", None).unwrap().is_none());
+        // A second account's configuration must never delete the first account's file.
+        let first_path = skywalking_spec_config(&first).unwrap();
+        assert!(first_path.is_file());
+        let config:Value=serde_json::from_slice(&std::fs::read(&first_path).unwrap()).unwrap();
+        assert_eq!(crate::secret_protect::unprotect_secret(config["header"].as_str().unwrap()).unwrap(), "Auth: x");
+        assert!(!base.join("skywalking-mcp.mjs").exists());
+        let _=std::fs::remove_dir_all(base);
     }
 
-    /// spec.args 形如 `"<script>" "<config>"`：取配置路径，确认令牌与 MCP 读的是同一个文件。
-    fn spec_config_path(args: &str) -> std::path::PathBuf {
-        let parts: Vec<&str> = args.split('"').collect();
-        std::path::PathBuf::from(parts.get(3).copied().unwrap_or_default())
-    }
-
-    /// 发一条 `skywalking_query` 调用并读回应答（脚本每行一个 JSON-RPC）。
-    fn mcp_logs_call(
-        stdin: &mut std::process::ChildStdin,
-        stdout: &mut std::io::BufReader<std::process::ChildStdout>,
-        id: u64,
-    ) -> String {
-        use std::io::{BufRead, Write};
-        let line = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "tools/call",
-            "params": { "name": "skywalking_query", "arguments": { "minutes": 5 } }
-        });
-        writeln!(stdin, "{line}").expect("写 MCP 请求");
-        stdin.flush().expect("flush MCP 请求");
-        let mut resp = String::new();
-        let read = stdout.read_line(&mut resp).expect("读 MCP 应答");
-        assert!(read > 0, "MCP 进程提前退出");
-        resp
-    }
-
-    #[test]
-    fn skywalking_turn_marker_sits_beside_config_and_reclaims_orphans() {
-        let base = std::env::temp_dir().join(format!(
-            "wecom-sw-turn-{}-{}",
-            std::process::id(),
-            line!()
-        ));
-        let dir = base.join("mcp");
-        let node = std::path::Path::new(r"C:\Program Files\nodejs\node.exe");
-        let addr = "http://oap.example/graphql";
-        let spec = ensure_skywalking_mcp_spec_in(&dir, node, addr, "Auth: x", Some(480))
-            .unwrap()
-            .unwrap();
-        let config = spec_config_path(&spec.args);
-        assert!(config.exists(), "配置应已落盘：{}", config.display());
-
-        mark_skywalking_turn_in(&dir, addr, "Auth: x", Some(480), "req-1|1000").unwrap();
-        let turn_file = skywalking_turn_path(&config);
-        assert_eq!(std::fs::read_to_string(&turn_file).unwrap(), "req-1|1000");
-        // 空地址 / 空令牌都不写文件，也不清掉已有令牌。
-        mark_skywalking_turn_in(&dir, "   ", "Auth: x", Some(480), "req-2|2000").unwrap();
-        mark_skywalking_turn_in(&dir, addr, "Auth: x", Some(480), "   ").unwrap();
-        assert_eq!(std::fs::read_to_string(&turn_file).unwrap(), "req-1|1000");
-
-        // 配置换名后旧配置与孤儿令牌一起回收，当前令牌不能被误删。
-        let stale_config = dir.join("skywalking-mcp-deadbeef.json");
-        let stale_turn = dir.join("skywalking-mcp-deadbeef.json.turn");
-        std::fs::write(&stale_config, b"{}").unwrap();
-        std::fs::write(&stale_turn, b"old").unwrap();
-        ensure_skywalking_mcp_spec_in(&dir, node, addr, "Auth: x", Some(480)).unwrap();
-        assert!(!stale_config.exists(), "旧配置应被回收");
-        assert!(!stale_turn.exists(), "孤儿令牌应被回收");
-        assert!(turn_file.exists(), "当前令牌不能被误删");
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn skywalking_mcp_turn_token_resets_request_budget() {
-        if std::process::Command::new("node")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            eprintln!("skip: node not found");
-            return;
-        }
-        let base = std::env::temp_dir().join(format!(
-            "wecom-sw-budget-{}-{}",
-            std::process::id(),
-            line!()
-        ));
-        let dir = base.join("mcp");
-        let node = std::path::Path::new("node");
-        // 端口 1 没有 OAP：每次查询都立刻 transport_error，但仍扣一次预算。
-        let addr = "http://127.0.0.1:1/graphql";
-        let spec = ensure_skywalking_mcp_spec_in(&dir, node, addr, "", None)
-            .unwrap()
-            .unwrap();
-        let config = spec_config_path(&spec.args);
-        let script = dir.join("skywalking-mcp.mjs");
-        let mut child = std::process::Command::new("node")
-            .arg(&script)
-            .arg(&config)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("启动 skywalking MCP");
-        let mut stdin = child.stdin.take().expect("stdin");
-        let mut stdout = std::io::BufReader::new(child.stdout.take().expect("stdout"));
-
-        for i in 0..24 {
-            let resp = mcp_logs_call(&mut stdin, &mut stdout, i + 1);
-            assert!(
-                !resp.contains("budget_exceeded"),
-                "第 {} 次不该耗尽预算：{resp}",
-                i + 1
-            );
-            assert!(
-                resp.contains("transport_error"),
-                "第 {} 次应是网络失败：{resp}",
-                i + 1
-            );
-        }
-        let exhausted = mcp_logs_call(&mut stdin, &mut stdout, 100);
-        assert!(
-            exhausted.contains("budget_exceeded"),
-            "第 25 次应耗尽预算：{exhausted}"
-        );
-        // 宿主开新回合写新令牌 → 计数归零，错误回到真实的网络失败。
-        mark_skywalking_turn_in(&dir, addr, "", None, "req-2|2000").unwrap();
-        let after = mcp_logs_call(&mut stdin, &mut stdout, 101);
-        assert!(
-            after.contains("transport_error"),
-            "新回合应恢复预算：{after}"
-        );
-
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = std::fs::remove_dir_all(&base);
+    #[tokio::test]
+    async fn skywalking_turn_markers_are_engine_and_session_scoped() {
+        let base = std::env::temp_dir().join(format!("wecom-sw-scope-{:x}", rand::random::<u128>()));
+        let exe = std::path::Path::new(r"C:\Program Files\AI Workbench\ai_workbench.exe");
+        let template = ensure_skywalking_mcp_spec_in(&base, exe, "http://oap.example", "", Some(480)).unwrap().unwrap();
+        let engine=DshEngine::with_tag("scope-bot-a");
+        engine.inner.lock().await.mcp=vec![template.clone()];
+        let a=scoped_skywalking_specs(&[template.clone()],"scope-bot-a","session-a").unwrap();
+        let b=scoped_skywalking_specs(&[template.clone()],"scope-bot-a","session-b").unwrap();
+        let other=scoped_skywalking_specs(&[template],"scope-bot-b","session-a").unwrap();
+        let path_a=skywalking_spec_config(&a[0]).unwrap();
+        let path_b=skywalking_spec_config(&b[0]).unwrap();
+        assert_ne!(path_a,path_b);
+        assert_ne!(a[0].args,other[0].args);
+        engine.mark_skywalking_turn("session-a","turn-one").await.unwrap();
+        assert_eq!(std::fs::read_to_string(skywalking_turn_path(&path_a)).unwrap(),"turn-one");
+        assert!(!skywalking_turn_path(&path_b).exists());
+        engine.mark_skywalking_turn("session-a"," ").await.unwrap();
+        assert_eq!(std::fs::read_to_string(skywalking_turn_path(&path_a)).unwrap(),"turn-one");
+        engine.mark_skywalking_turn("session-b","turn-two").await.unwrap();
+        assert_eq!(std::fs::read_to_string(skywalking_turn_path(&path_b)).unwrap(),"turn-two");
+        assert_eq!(std::fs::read_to_string(skywalking_turn_path(&path_a)).unwrap(),"turn-one");
+        let _=std::fs::remove_dir_all(base);
     }
 
     #[test]

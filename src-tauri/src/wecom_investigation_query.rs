@@ -1566,6 +1566,8 @@ mod tests {
         assert!(q.level.is_none());
         assert!(q.exclude_keyword.is_empty());
         assert_eq!(q.page, 1);
+        let literal=parse_query("起新会话，service=new-api keyword=只看",Some(&previous),now()).unwrap();
+        assert_eq!(literal.keywords,vec!["只看"]); // Explicit user literals are not verb inference.
     }
     #[test]
     fn explicit_keyword_and_business_fields_remain_separate() {

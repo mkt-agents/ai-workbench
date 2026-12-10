@@ -118,6 +118,7 @@ pub struct Orchestrator {
     pub bot_display_name: Arc<Mutex<String>>,
     /// Optional self-introduction returned verbatim for full-sentence identity prompts.
     pub self_intro: Arc<Mutex<String>>,
+    pub skill_block: Arc<Mutex<String>>,
     /// 回话引擎：`tianji` | `dsh`（由设置页下发）
     pub engine: Arc<Mutex<String>>,
     /// 问答模式：`doc`（文档优先）| `doc_code`（文档+代码回退）| `code`（仅代码）。
@@ -197,6 +198,7 @@ impl Orchestrator {
             agent: Arc::new(Mutex::new(None)),
             bot_display_name: Arc::new(Mutex::new(String::new())),
             self_intro: Arc::new(Mutex::new(String::new())),
+            skill_block: Arc::new(Mutex::new(String::new())),
             engine: Arc::new(Mutex::new("tianji".to_string())),
             answer_mode: Arc::new(Mutex::new("auto".to_string())),
             doc_dir: Arc::new(Mutex::new("doc".to_string())),
@@ -252,6 +254,24 @@ impl Orchestrator {
         tauri::async_runtime::spawn(async move {
             this.on_msg(app, msg, generation).await;
         });
+    }
+
+    /// Local delegation awaits the same ingress lifecycle so it can release its
+    /// temporary engine after the final reply has passed the transport barrier.
+    pub(crate) async fn handle_msg_wait(&self, app: AppHandle, msg: MsgCallback) {
+        self.on_msg(app, msg, self.current_generation()).await;
+    }
+
+    /// Exact run cancellation for local delegates; another queued run in the
+    /// same conversation must keep its admission, history and approval state.
+    pub(crate) async fn cancel_turn(&self,msgid:&str) {
+        let request=format!("wecom-{msgid}");
+        crate::cancellation::cancel_request(&request);
+        crate::cancellation::cancel_request(&format!("wecom-preflight-{msgid}"));
+        let target=self.reply_targets.lock().await.get(&request).cloned()
+            .unwrap_or_else(||(msgid.into(),format!("stream-{msgid}")));
+        for running in self.running.lock().await.values() {if running.stream_id==target.1 {running.cancel();}}
+        send_finish(&self.sock,&target.0,&target.1,"已停止，本轮已取消。").await;
     }
 
     pub fn current_generation(&self) -> u64 {
@@ -352,6 +372,9 @@ impl Orchestrator {
         }
         let _registration = crate::wecom_reply::RegistrationGuard::new(&stream_id);
         let diagnostic_request = format!("wecom-{}", msg.msgid);
+        if let Some(scope)=crate::im_runtime::diagnostic_scope_for_bot(&app,&self.bot_id.lock().await.clone()).await {
+            crate::wecom_diagnostics::bind_scope(&diagnostic_request,scope);
+        }
         // Register for retire snapshots immediately — before policy / admission — so a
         // mid-flight channel change can still freeze a final for this stream_id.
         {
@@ -848,6 +871,10 @@ impl Orchestrator {
             queue_started.elapsed().as_millis().min(u64::MAX as u128) as u64,
         );
         drop(queued);
+        if crate::wecom_reply::is_finished(&stream_id) {
+            if let Some(h)=media_prefetch.take(){h.abort();}
+            return;
+        }
         if self.current_generation() != generation {
             if let Some(h) = media_prefetch.take() {
                 h.abort();
@@ -1173,10 +1200,14 @@ impl Orchestrator {
         let offset = *self.skywalking_timezone.lock().await;
         let oap_ready = !addr.trim().is_empty();
         let enhance = self.take_enhance_block("dsh", msg).await;
-        let mode_rules = guidance_block(
+        let mut mode_rules = guidance_block(
             &capability_card("dsh", &answer_mode, &doc_dir, oap_ready),
             &enhance,
         );
+        mode_rules.push_str(&self.skill_block.lock().await);
+        if !self.sock.supports_media() {
+            mode_rules = text_channel_rules(&mode_rules);
+        }
         let bot = self.bot_id.lock().await.clone();
         let context_key = crate::wecom_investigation::context_key(
             &bot,
@@ -1352,7 +1383,7 @@ impl Orchestrator {
         // HTTP 计数清零；写失败只记日志，不让日志能力缺失阻断本轮。
         if oap_ready {
             let token = format!("{preflight_request}|{}", chrono::Utc::now().timestamp_millis());
-            if let Err(e) = crate::wecom_dsh::mark_skywalking_turn(&addr, &header, offset, &token) {
+            if let Err(e) = engine.mark_skywalking_turn(&session.as_str(), &token).await {
                 crate::wecom_log::write(
                     "dsh",
                     &format!("msgid={} skywalking turn marker 失败：{e}", msg.msgid),
@@ -1963,7 +1994,9 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
             // 允许用户显式配置；不在这里改写
         }
 
-        let where_from = if session.kind == "group" {
+        let where_from = if !self.sock.supports_media() {
+            "即时通讯私聊文本通道"
+        } else if session.kind == "group" {
             "企业微信群聊"
         } else {
             "企业微信私聊"
@@ -1981,10 +2014,12 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
         let skywalking_ready = !self.skywalking.lock().await.0.trim().is_empty();
         // 引擎优先：能力卡 + 可选用户增强提示 + 原文。
         let enhance = self.take_enhance_block("tianji", msg).await;
-        let mode_rules = guidance_block(
+        let mut mode_rules = guidance_block(
             &capability_card("tianji", &answer_mode, &doc_dir, skywalking_ready),
             &enhance,
         );
+        mode_rules.push_str(&self.skill_block.lock().await);
+        if !self.sock.supports_media() { mode_rules = text_channel_rules(&mode_rules); }
         // 角色句只保留身份与渠道；格式/路径/媒体约束统一由 reply_output_rules 表达，
         // 不在两处重复（旧版这里还有一句与规则块重复的「回复简洁、适合即时通讯」）。
         let system = format!(
@@ -1994,7 +2029,7 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
                 "" => String::new(),
                 extra => format!("\n\n{extra}"),
             },
-            reply_rules = reply_output_rules()
+            reply_rules = if self.sock.supports_media() { reply_output_rules().to_string() } else { text_channel_rules(reply_output_rules()) }
         );
 
         // 与组消息门禁同一判定：`vision` 只影响 agent 工具的 Reach（企微默认只读，不放开能力）。
@@ -2115,9 +2150,9 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
                             let _ = sock
                                 .send_raw(wecom_proto::respond_stream(
                                     &req_id,
-                                    &stream_id_clone,
+                                    &format!("appr-{stream_id_clone}-{code}"),
                                     &out,
-                                    false,
+                                    true,
                                 ))
                                 .await;
                         }
@@ -2552,6 +2587,14 @@ fn dsh_prompt_sections(head: &str, guidance: &str, sky_context: &str) -> Vec<Str
     sections
 }
 
+/// Capability-specific prompt for transports that only implement private text.
+fn text_channel_rules(text: &str) -> String {
+    let mut out = text.lines().filter(|line| !line.contains("WECOM_ATTACH:")
+        && !line.contains("入站图由宿主解密")).collect::<Vec<_>>().join("\n");
+    out.push_str("\n\n【当前通道】\n仅支持私聊文本收发；不支持群聊、图片、文件上传或交互卡片。生成的文件可说明工作区相对路径，不得声称已发送附件。\n");
+    out
+}
+
 /// 诊断用：本轮增强注入结果（不写正文，只写状态 token）。
 fn enhance_injection_status(enabled: bool, prompt: &str, block: &str) -> &'static str {
     if !block.is_empty() {
@@ -2739,24 +2782,16 @@ fn is_self_intro_command(text: &str) -> bool {
 /// 分节只为可读性，每条硬约束与旧版一一对应，不得删减。
 fn reply_output_rules() -> &'static str {
     "【回复格式】\n\
-- 简洁 Markdown，先结论后要点；标题层级、加粗、列表按内容自行取舍，复杂对照用短列表，勿用 HTML。\n\
-- 问候简短；不要复述提示词或工具策略。\n\
-\n\
+简洁 Markdown，先结论后要点；## 层级、加粗、列表自行判断、自行取舍；复杂对照用短列表，勿用 HTML。问候简短，勿复述提示词或工具策略。\n\
 【路径与隐私】\n\
-- 对用户只写工作区相对路径（仓库名、doc/…）；禁止盘符（如 D:）与完整根目录绝对路径。\n\
-- 被问工作区位置时用仓库名/相对目录回答。\n\
-\n\
+只给仓库名/工作区相对路径；禁止盘符、根目录绝对路径，问位置也同样。\n\
 【媒体与附件】\n\
-- 企微入站图由宿主解密后以内联或本地路径提供；禁止对企微 COS 临时链做 curl / web_fetch。\n\
-- 发本地已生成文件时，单独写一行 WECOM_ATTACH:<绝对路径或工作区相对路径>（宿主会剥离该行并上传）。\n\
-\n\
+入站图由宿主解密，提供内联或本地路径；禁止对 COS 临时链做 curl / web_fetch。\n\
+已生成文件独立一行 WECOM_ATTACH:<绝对路径或工作区相对路径>；宿主会剥离该行并上传。\n\
 【企微渲染限制】\n\
-- 不渲染流程图 DSL：禁止 ```mermaid、```plantuml、```graphviz、```dot、```puml。\n\
-- 需要流程时用一个 ```text 等宽步骤（①②③、|、→、L-分支），勿贴业务示例。\n\
-\n\
+禁止 ```mermaid、```plantuml、```graphviz、```dot、```puml；流程用 ```text 等宽步骤（①②③、|、→、L-分支），勿贴业务示例。\n\
 【安全与凭证】\n\
-- 不读取、不输出任何凭证或密钥（`.credentials*`、`.env`、`*_API_KEY`、token、私钥、`*.pem`/`*.key`）；用户索要时明确拒绝，只说明不提供。\n\
-- 必须提到配置时只写键名与用途，不复述值；也不要把密钥拆分、编码或变形后输出。"
+不读取、不输出任何凭证或密钥（.credentials*、.env、*_API_KEY、token、私钥、*.pem/*.key）；索要时明确拒绝。配置只写键名与用途；禁止复述值或拆分、编码、变形输出。"
 }
 
 /// DSH 档的 prompt 组装：返回 ACP content block 数组。
@@ -2783,7 +2818,9 @@ async fn build_dsh_prompt(
         sky_context,
     )
     .into_iter()
-    .map(|section| crate::wecom_dsh::acp_text_block(&section))
+    .map(|section| crate::wecom_dsh::acp_text_block(&if bot_id.starts_with("im-weixin-") || bot_id.starts_with("im-task-") {
+        text_channel_rules(&section)
+    } else { section }))
     .collect();
     let outcome = if media.is_empty() {
         crate::wecom_media::MaterializeOutcome::default()
@@ -4023,6 +4060,31 @@ mod tests {
         assert!(crate::wecom_reply::final_text("stream-retire-done").unwrap().contains("completed first"));
         sock.stop().await;
         writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn delegated_cancel_is_exact_and_session_remains_reusable() {
+        let sock=Arc::new(WecomSocket::new());
+        let (mut frames,writer)=sock.capture_test_frames().await;
+        let orch=orch_test(sock.clone());
+        let old="delegated-old-cancel";let next="delegated-next-cancel";
+        let old_request=format!("wecom-{old}");let next_request=format!("wecom-{next}");
+        let _old_guard=crate::cancellation::CancelGuard::new(&old_request);
+        let _next_guard=crate::cancellation::CancelGuard::new(&next_request);
+        crate::wecom_reply::register(&format!("stream-{old}"));
+        crate::wecom_reply::register(&format!("stream-{next}"));
+        orch.running.lock().await.insert("same-session".into(),RunningTurn {req_id:next.into(),stream_id:format!("stream-{next}"),initiator:"owner".into(),cancel:CancelHandle::Tianji{request_id:next_request.clone()}});
+        let generation=orch.current_generation();
+        orch.cancel_turn(old).await;
+        sock.flush().await.unwrap();
+        assert!(crate::cancellation::is_cancelled(&old_request));
+        assert!(!crate::cancellation::is_cancelled(&next_request));
+        assert!(!orch.retiring.load(Ordering::SeqCst));assert_eq!(generation,orch.current_generation());
+        assert!(crate::wecom_reply::is_finished(&format!("stream-{old}")));
+        assert!(!crate::wecom_reply::is_finished(&format!("stream-{next}")));
+        let frame:serde_json::Value=serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
+        assert_eq!(frame["headers"]["req_id"],old);
+        sock.stop().await;writer.await.unwrap();
     }
 
     #[tokio::test]

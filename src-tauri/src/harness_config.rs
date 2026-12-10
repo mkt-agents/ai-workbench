@@ -5,7 +5,7 @@
 //! .ai-workbench/
 //! ├── context.md     项目上下文（等价 CLAUDE.md / AGENTS.md，自动注入）
 //! ├── memory.md      项目记忆，追加式
-//! ├── skills/*.md    YAML frontmatter + 正文
+//! ├── skills/name/SKILL.md    标准技能（兼容旧 skills/*.md）
 //! └── hooks.json     PreToolUse / PostToolUse / Stop
 //! ```
 //! 全局目录是同名结构，放在 `%APPDATA%\com.ai-workbench.app\harness\`。
@@ -94,7 +94,11 @@ impl HarnessConfig {
 /// 取不到 APPDATA（非 Windows 或测试环境）时退回当前目录下的 `.ai-workbench-global`。
 pub(crate) fn global_dir() -> PathBuf {
     std::env::var_os("APPDATA")
-        .map(|base| PathBuf::from(base).join("com.ai-workbench.app").join(GLOBAL_DIR))
+        .map(|base| {
+            PathBuf::from(base)
+                .join("com.ai-workbench.app")
+                .join(GLOBAL_DIR)
+        })
         .unwrap_or_else(|| PathBuf::from(".ai-workbench-global"))
 }
 
@@ -156,7 +160,11 @@ fn read_text(dir: &Path, name: &str, scope: &str, cap: usize) -> Option<LoadedTe
         return None;
     }
     let truncated = text.chars().count() > cap;
-    let text: String = if truncated { text.chars().take(cap).collect() } else { text };
+    let text: String = if truncated {
+        text.chars().take(cap).collect()
+    } else {
+        text
+    };
     Some(LoadedText {
         path: display(&path),
         scope: scope.to_string(),
@@ -178,35 +186,57 @@ fn read_skills(dir: &Path, scope: &str) -> Vec<SkillEntry> {
     let Ok(entries) = std::fs::read_dir(&skills_dir) else {
         return Vec::new();
     };
-    let mut out: Vec<SkillEntry> = entries
-        .flatten()
-        .map(|entry| entry.path())
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    // Standard directory skills win over legacy flat files with the same name.
+    paths.sort_by_key(|path| path.is_dir());
+    let mut out: Vec<SkillEntry> = paths
+        .into_iter()
+        .map(|path| {
+            if path.is_dir() {
+                path.join("SKILL.md")
+            } else {
+                path
+            }
+        })
         .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("md"))
         .filter(|path| within(&skills_dir, path))
         .filter_map(|path| parse_skill(&path, scope))
         .collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
+    let mut dedup = std::collections::BTreeMap::new();
+    for skill in out.drain(..) {
+        dedup.insert(skill.name.clone(), skill);
+    }
+    dedup.into_values().collect()
 }
 
 /// `---` 开头的 YAML frontmatter + 正文。没有 frontmatter 时用文件名当技能名。
 fn parse_skill(path: &Path, scope: &str) -> Option<SkillEntry> {
     let raw = std::fs::read_to_string(path).ok()?;
-    let fallback_name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("skill").to_string();
+    let fallback_name = if path.file_name().and_then(|s| s.to_str()) == Some("SKILL.md") {
+        path.parent()
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+            .unwrap_or("skill")
+    } else {
+        path.file_stem().and_then(|s| s.to_str()).unwrap_or("skill")
+    }
+    .to_string();
     let (meta, body) = split_frontmatter(&raw);
-    let meta: SkillMeta = meta.and_then(|yaml| serde_yaml::from_str(&yaml).ok()).unwrap_or_default();
-    let name = if meta.name.trim().is_empty() { fallback_name } else { meta.name };
+    let meta: SkillMeta = meta
+        .and_then(|yaml| serde_yaml::from_str(&yaml).ok())
+        .unwrap_or_default();
+    let name = if meta.name.trim().is_empty() {
+        fallback_name
+    } else {
+        meta.name
+    };
     let body: String = body.chars().take(SKILL_CAP).collect();
     Some(SkillEntry {
         name,
         description: meta.description,
         when_to_use: meta.when_to_use,
-        allowed_tools: meta
-            .allowed_tools
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
+        allowed_tools: meta.allowed_tools.0,
         mode: meta.mode,
         path: display(path),
         scope: scope.to_string(),
@@ -220,12 +250,36 @@ struct SkillMeta {
     name: String,
     #[serde(default)]
     description: String,
-    #[serde(default)]
+    #[serde(default, alias = "when-to-use")]
     when_to_use: String,
-    #[serde(default)]
-    allowed_tools: String,
+    #[serde(default, alias = "allowed-tools")]
+    allowed_tools: ToolNames,
     #[serde(default)]
     mode: String,
+}
+
+#[derive(Debug, Default)]
+struct ToolNames(Vec<String>);
+impl<'de> Deserialize<'de> for ToolNames {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Form {
+            Text(String),
+            List(Vec<String>),
+        }
+        let names = match Form::deserialize(deserializer)? {
+            Form::Text(text) => text.split([',', ' ']).map(str::to_string).collect(),
+            Form::List(names) => names,
+        };
+        Ok(Self(
+            names
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        ))
+    }
 }
 
 fn split_frontmatter(raw: &str) -> (Option<String>, String) {
@@ -327,7 +381,11 @@ pub fn harness_list_files(path: String, query: String) -> Result<Vec<String>, St
 #[tauri::command]
 pub fn harness_config_load(path: String) -> Result<HarnessConfig, String> {
     let raw = path.trim();
-    let root = if raw.is_empty() { None } else { Some(PathBuf::from(raw)) };
+    let root = if raw.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(raw))
+    };
     if let Some(root) = &root {
         if !root.is_dir() {
             return Err(format!("工作区不存在：{}", root.to_string_lossy()));
@@ -395,6 +453,25 @@ mod tests {
         let text = read_text(&dir, "memory.md", "project", MEMORY_CAP).unwrap();
         assert!(text.truncated);
         assert_eq!(text.text.chars().count(), MEMORY_CAP);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn standard_skill_directory_supports_yaml_tool_list_and_wins_legacy() {
+        let dir = temp_dir("standard");
+        std::fs::create_dir_all(dir.join("skills/review")).unwrap();
+        std::fs::write(dir.join("skills/review.md"), "legacy").unwrap();
+        std::fs::write(
+            dir.join("skills/review/SKILL.md"),
+            "---\ndescription: standard\nallowed-tools: [read_file, grep]\n---\nstandard body",
+        )
+        .unwrap();
+        let skills = read_skills(&dir, "project");
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "review");
+        assert_eq!(skills[0].description, "standard");
+        assert_eq!(skills[0].allowed_tools, ["read_file", "grep"]);
+        assert_eq!(skills[0].body, "standard body");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

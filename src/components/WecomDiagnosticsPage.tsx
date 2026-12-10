@@ -7,6 +7,7 @@ import {
   fetchWecomSessionLogPage,
   type WecomSessionLogPage,
   type WecomStatus,
+  type WecomDiagnosticFilter,
 } from "../lib/wecomChannel";
 import WecomRequestDiagnostics from "./WecomRequestDiagnostics";
 
@@ -85,6 +86,7 @@ function SessionCopy({ text }: { text: string }) {
 export type WecomDiagnosticView = "requests" | "logs";
 
 type Props = {
+  scope?: Pick<WecomDiagnosticFilter,"channel"|"accountId"|"profileId">;
   status: WecomStatus | null;
   view: WecomDiagnosticView | null;
   tabsId: string;
@@ -92,7 +94,7 @@ type Props = {
   onOpenRequest: (requestId: string) => void;
 };
 
-export default function WecomDiagnosticsPage({ status, view, tabsId, requestSelection, onOpenRequest }: Props) {
+export default function WecomDiagnosticsPage({ status, view, tabsId, requestSelection, onOpenRequest, scope }: Props) {
   const { t } = useTranslation("settings");
   const requestsPanel = useRef<HTMLDivElement>(null);
   const [logTab, setLogTab] = useState<"session" | "channel">("session");
@@ -163,7 +165,7 @@ export default function WecomDiagnosticsPage({ status, view, tabsId, requestSele
     <>
       <div className="wecom-channel-pane" id={`${tabsId}-requests-panel`} role="tabpanel"
         aria-labelledby={`${tabsId}-requests-tab`} hidden={view !== "requests"} tabIndex={0} ref={requestsPanel}>
-        <WecomRequestDiagnostics selection={requestSelection} />
+        <WecomRequestDiagnostics key={`${scope?.channel}:${scope?.accountId}:${scope?.profileId}`} selection={requestSelection} scope={scope} />
       </div>
       <div className="wecom-channel-pane" id={`${tabsId}-logs-panel`} role="tabpanel"
         aria-labelledby={`${tabsId}-logs-tab`} hidden={view !== "logs"} tabIndex={0}>

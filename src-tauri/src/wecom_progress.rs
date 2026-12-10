@@ -146,6 +146,7 @@ fn reason_label(reason: &str) -> &'static str {
 #[derive(Debug)]
 struct Final {
     at: Duration,
+    code: &'static str,
     status: &'static str,
     reason: &'static str,
 }
@@ -412,6 +413,7 @@ impl State {
         if let Some(task) = self.active_mut(request) {
             task.terminal = Some(Final {
                 at: now,
+                code: match status {"completed"=>"completed","cancelled"=>"cancelled","timeout"=>"timeout","failed"=>"failed","busy"=>"busy","no_evidence"=>"no_evidence",_=>"ended"},
                 status: status_label(status),
                 reason: reason_label(reason),
             });
@@ -529,6 +531,13 @@ fn with_state<T>(f: impl FnOnce(&mut State, Duration) -> T) -> T {
 /// The caller must use unique request IDs; deduplication ends when history is reclaimed.
 pub fn begin(session: &str, request: &str) -> bool {
     with_state(|state, now| state.begin(session, request, now))
+}
+
+/// Structured lifecycle status for local delegates. A flushed reply alone does
+/// not establish whether execution succeeded or admission/timeout ended it.
+pub fn terminal_status(request:&str)->Option<&'static str> {
+    let request=normalize_request(request);
+    with_state(|state,_|state.tasks.iter().find(|task|task.request==request).and_then(|task|task.terminal.as_ref().map(|end|end.code)))
 }
 
 /// Accepts a stable phase code only; unrecognized text becomes a static generic label.

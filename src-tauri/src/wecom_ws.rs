@@ -180,6 +180,9 @@ async fn run_leased<L, F: std::future::Future<Output = ()>>(
 
 pub type MsgHandler = Arc<dyn Fn(MsgCallback) + Send + Sync>;
 pub type EventHandler = Arc<dyn Fn(EventCallback) + Send + Sync>;
+/// Normalized reply transport for private-text IM adapters. The queue and flush
+/// semantics are shared with the native socket; a successful send is not an ACK.
+pub type VirtualSender = Arc<dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> + Send + Sync>;
 
 struct Shared {
     state: RwLock<ConnState>,
@@ -191,6 +194,7 @@ struct Shared {
 }
 
 pub struct WecomSocket {
+    virtual_transport: AtomicBool,
     shared: Arc<Shared>,
     out_tx: Mutex<Option<Arc<Outbox>>>,
     publication: Mutex<()>,
@@ -201,6 +205,7 @@ pub struct WecomSocket {
 impl WecomSocket {
     pub fn new() -> Self {
         Self {
+            virtual_transport: AtomicBool::new(false),
             shared: Arc::new(Shared {
                 state: RwLock::new(ConnState::Disconnected),
                 last_error: RwLock::new(String::new()),
@@ -223,6 +228,46 @@ impl WecomSocket {
             _ => err,
         };
         (st.label().to_string(), detail)
+    }
+
+    pub async fn start_virtual(&self, sender: VirtualSender) {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_inner().await;
+        self.virtual_transport.store(true, Ordering::SeqCst);
+        let out = Arc::new(Outbox::default());
+        self.shared.stop.store(false, Ordering::SeqCst);
+        self.shared.gen.fetch_add(1, Ordering::SeqCst);
+        *self.shared.state.write().await = ConnState::Connected;
+        *self.shared.last_error.write().await = String::new();
+        self.shared.connected_since.store(now_ms(), Ordering::SeqCst);
+        *self.out_tx.lock().await = Some(Arc::clone(&out));
+        let shared = Arc::clone(&self.shared);
+        let (cancel, mut cancelled) = oneshot::channel();
+        let (done, completed) = oneshot::channel();
+        tauri::async_runtime::spawn(async move {
+            let mut failure = None;
+            loop {
+                let item = tokio::select! { biased; _ = &mut cancelled => break, item = out.recv() => item };
+                match item {
+                    Some(Outbound::Raw(raw)) => {
+                        let result = tokio::select! { biased; _ = &mut cancelled => break, result = sender(raw) => result };
+                        if let Err(e) = result {
+                            *shared.last_error.write().await = e.clone();
+                            failure = Some(e);
+                        }
+                    }
+                    Some(Outbound::Flush(reply)) => { let _ = reply.send(failure.clone().map_or(Ok(()), Err)); }
+                    Some(Outbound::Stop) | None => break,
+                }
+            }
+            out.close().await;
+            let _ = done.send(());
+        });
+        *self.running.lock().await = Some(Running { cancel: Some(cancel), done: completed });
+    }
+
+    pub fn supports_media(&self) -> bool {
+        !self.virtual_transport.load(Ordering::SeqCst)
     }
 
     /// 连接详情：最近一次错误、已连接时长（毫秒，未连上为 None）。
@@ -334,6 +379,7 @@ impl WecomSocket {
     ) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock().await;
         self.stop_inner().await;
+        self.virtual_transport.store(false, Ordering::SeqCst);
         let lease = match crate::wecom_bot_lease::BotLease::acquire(&bot_id) {
             Ok(lease) => lease,
             Err(e) => {
@@ -882,6 +928,23 @@ mod tests {
             ("connected".into(), "current-marker".into())
         );
         assert_eq!(sock.shared.connected_since.load(Ordering::SeqCst), 1234);
+    }
+
+    #[tokio::test]
+    async fn virtual_transport_uses_ordered_queue_and_stop_closes_it() {
+        let sock = WecomSocket::new();
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&frames);
+        sock.start_virtual(Arc::new(move |raw| {
+            let sink = Arc::clone(&sink);
+            Box::pin(async move { sink.lock().await.push(raw); Ok(()) })
+        })).await;
+        sock.send_raw("one".into()).await.unwrap();
+        sock.send_raw("two".into()).await.unwrap();
+        sock.flush().await.unwrap();
+        assert_eq!(*frames.lock().await, vec!["one", "two"]);
+        sock.stop().await;
+        assert!(sock.send_raw("late".into()).await.is_err());
     }
 
     #[tokio::test]

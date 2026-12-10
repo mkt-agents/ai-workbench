@@ -246,7 +246,7 @@ const GENERIC_WORDS: &[&str] = &[
 /// Exact search/imperative verbs that must never become OAP keywords.
 const SEARCH_VERB_EXACT: &[&str] = &[
     "找下", "找一下", "找一找", "查下", "查一下", "看看", "看下", "看一下", "搜下", "搜一下",
-    "帮看", "瞅瞅", "排查", "帮忙",
+    "帮看", "瞅瞅", "排查", "帮忙", "只看", "仅看", "只要", "仅要",
 ];
 
 /// 中文实体名的长度上限：`孙武`(2) `五粮液`(3) `企业微信`(4) 都在内，整句切片一定超出。
@@ -976,7 +976,7 @@ mod tests {
 
     #[test]
     fn is_search_anchor_rejects_verb_debris() {
-        for bad in ["找下", "查一下", "看看", "找下今天的日志", "日志"] {
+        for bad in ["找下", "查一下", "看看", "只看", "仅看", "只要", "仅要", "找下今天的日志", "日志"] {
             assert!(!is_search_anchor(bad), "{bad}");
         }
         assert!(is_search_anchor("孙武"));

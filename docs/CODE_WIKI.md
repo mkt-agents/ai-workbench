@@ -1563,3 +1563,7 @@ t('myKey')
 ---
 
 *Generated from source analysis on 2026-09-15*
+
+## IM BOT 共享能力平台（2026-12 增量）
+
+前后端入口、SQLite 迁移、技能格式、MCP 命令与新通道接入以 [IM BOT 平台](im-bot-platform.md) 为当前事实。旧章节的企微单通道布局及 Node SkyWalking MCP 已被替代。

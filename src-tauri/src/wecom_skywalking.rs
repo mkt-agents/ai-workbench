@@ -140,6 +140,11 @@ const MAX_TRACE_IDS: usize = 8;
 
 /// 工具入口：按参数选 logs / trace / metrics。`addr` 来自渠道配置，`header` 可空。
 pub async fn run(addr: &str, header: &str, args: &Value) -> Result<String, String> {
+    run_with_budget(addr, header, args, &QueryBudget::new()).await
+}
+
+/// Native tools and DSH MCP use this exact router and the caller's turn budget.
+pub async fn run_with_budget(addr: &str, header: &str, args: &Value, budget: &QueryBudget) -> Result<String, String> {
     let addr = addr.trim();
     if addr.is_empty() {
         return Err("transport_error: 未配置 SkyWalking 地址：请在「设置 → IM机器人 → 企业微信」填写 OAP 地址后再排查线上问题。".into());
@@ -147,7 +152,7 @@ pub async fn run(addr: &str, header: &str, args: &Value) -> Result<String, Strin
     // 显式要「指标 / 诊断」：查端点 TopN 延迟/吞吐 + 实例清单，给出根因趋势证据。
     let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("");
     if kind == "metrics" || kind == "diagnose" {
-        return query_metrics(addr, header, args).await;
+        return fetch_metrics_budgeted(addr, header, args, budget).await;
     }
 
     let trace_id = args
@@ -171,10 +176,10 @@ pub async fn run(addr: &str, header: &str, args: &Value) -> Result<String, Strin
                 .unwrap_or("")
                 .is_empty();
         if only_trace && kind != "logs" {
-            return query_trace(addr, header, tid).await;
+            return query_trace(addr, header, tid, budget).await;
         }
     }
-    query_logs(addr, header, args).await
+    query_logs(addr, header, args, budget).await
 }
 
 /// 接受 OAP 基址或完整 GraphQL 路径；只追加缺失的最后一段。
@@ -1148,7 +1153,7 @@ fn format_logs(rows: &[LogRow], minutes: i64, page: i64, args: &Value) -> String
     out
 }
 
-async fn query_logs(addr: &str, header: &str, args: &Value) -> Result<String, String> {
+async fn query_logs(addr: &str, header: &str, args: &Value, budget: &QueryBudget) -> Result<String, String> {
     let minutes = args
         .get("minutes")
         .and_then(|v| v.as_i64())
@@ -1159,7 +1164,7 @@ async fn query_logs(addr: &str, header: &str, args: &Value) -> Result<String, St
         .and_then(|v| v.as_i64())
         .filter(|p| *p >= 1)
         .unwrap_or(1);
-    let result = fetch_logs_page_budgeted(addr, header, args, &QueryBudget::new()).await?;
+    let result = fetch_logs_page_budgeted(addr, header, args, budget).await?;
     Ok(format!(
         "{}\nOAP 本页原始条数：{}；分页位置基于原始页，非筛选后条数。",
         format_logs(&result.rows, minutes, page, args),
@@ -1250,8 +1255,8 @@ fn parse_trace_spans(body: &Value) -> Result<Vec<Value>, String> {
     Ok(spans.clone())
 }
 
-async fn query_trace(addr: &str, header: &str, trace_id: &str) -> Result<String, String> {
-    let spans = fetch_trace_spans(addr, header, trace_id).await?;
+async fn query_trace(addr: &str, header: &str, trace_id: &str, budget: &QueryBudget) -> Result<String, String> {
+    let spans = fetch_trace_spans_budgeted(addr, header, trace_id, budget).await?;
     if spans.is_empty() {
         return Ok(format!(
             "SkyWalking 未查到调用链 trace={trace_id}（可能已过期或 traceId 有误）。"
@@ -1525,10 +1530,6 @@ fn render_span(span: &Value, depth: usize) -> String {
 
 /// 指标诊断：定位「哪个端点在恶化」。先探测 OAP 有哪些指标名，再查端点延迟/吞吐 TopN 与实例清单。
 /// 不把相关性表述为已证明的因果（与预设脚本口径一致）。
-async fn query_metrics(addr: &str, header: &str, args: &Value) -> Result<String, String> {
-    fetch_metrics_budgeted(addr, header, args, &QueryBudget::new()).await
-}
-
 pub async fn fetch_metrics_budgeted(
     addr: &str,
     header: &str,

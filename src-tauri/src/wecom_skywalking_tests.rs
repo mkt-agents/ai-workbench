@@ -146,6 +146,25 @@ fn response(status: &str, body: &str) -> String {
     format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}", body.len())
 }
 
+#[tokio::test]
+async fn shared_tool_entry_preserves_budget_across_modes_and_calls() {
+    let oap = KeepAliveOap::new(|request, _| {
+        let body = if request["query"].as_str().unwrap_or("").contains("queryTrace") {
+            json!({"data":{"trace":{"spans":[]}}})
+        } else {
+            json!({"data":{"queryLogs":{"logs":[]}}})
+        };
+        (response("200 OK", &body.to_string()), Duration::ZERO)
+    }).await;
+    let budget = QueryBudget::with_limit(2);
+    run_with_budget(&oap.addr, "", &fixed_args(), &budget).await.unwrap();
+    run_with_budget(&oap.addr, "", &json!({"trace_id":"one"}), &budget).await.unwrap();
+    assert_eq!(budget.used(), 2);
+    let rejected = run_with_budget(&oap.addr, "", &json!({"trace_id":"two"}), &budget).await.unwrap_err();
+    assert!(rejected.contains("budget exhausted"));
+    assert_eq!(oap.captured().len(), 2);
+}
+
 #[test]
 fn graphql_endpoint_accepts_base_and_full_paths_without_duplication() {
     for (input, expected) in [

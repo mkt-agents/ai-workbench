@@ -283,6 +283,9 @@ export type WecomDiagnosticFilter = {
   status?: string;
   from?: string;
   to?: string;
+  channel?: string;
+  accountId?: string;
+  profileId?: string;
 };
 
 export type WecomDiagnosticPage = {
@@ -509,7 +512,7 @@ async function sealWebhook(raw: string | undefined): Promise<string> {
 }
 
 /** 单 bot 的 apply 载荷（与后端 WecomApplyRequest 对齐）。 */
-async function buildBotApplyPayload(args: {
+export async function buildBotApplyPayload(args: {
   bot: WecomBotProfile;
   settings: AppSettings;
   models: AIModelConfig[];

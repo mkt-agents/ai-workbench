@@ -31,9 +31,8 @@ import ImBotPage from "./components/ImBotPage";
 import ReverseDocPage from "./components/ReverseDocPage";
 import AppLogoMark from "./components/AppLogoMark";
 import { bootApp } from "./core/boot";
-import { applyWecomChannel } from "./lib/wecomChannel";
+import { useImStore } from "./lib/im/store";
 import { configureReverseDoc } from "./lib/reverseDocBootstrap";
-import { applyWeixinChannel } from "./lib/weixinChannel";
 import { applyTianjiApi } from "./lib/tianjiApi";
 import { useGlobalStore } from "./core/store";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -230,22 +229,10 @@ function App() {
           await waitForSettingsHydration();
           const st = useGlobalStore.getState();
           await configureReverseDoc(st.settings, true).catch((error) => console.warn("reverse doc setup failed:", error));
-          if (st.settings.wecomEnabled) {
-            await applyWecomChannel({
-              settings: st.settings,
-              models: st.aiModels,
-              mcpServers: st.mcpServers,
-            });
-          }
-          if (st.settings.weixinEnabled) {
-            await applyWeixinChannel({
-              settings: st.settings,
-              models: st.aiModels,
-              mcpServers: st.mcpServers,
-            });
-          }
+          await useImStore.getState().initialize();
+          await useImStore.getState().apply();
         } catch (e) {
-          console.warn("wecom/weixin channel apply failed:", e);
+          console.warn("IM channel setup failed:", e);
         }
         // 天玑 OpenAI 兼容端点
         try {

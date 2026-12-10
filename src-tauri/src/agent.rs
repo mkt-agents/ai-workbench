@@ -2588,7 +2588,7 @@ async fn execute_tool(
         "wecom_doc_list" | "wecom_doc_read" | "wecom_doc_create"
         | "wecom_calendar_list" | "wecom_calendar_create"
         |         "wecom_sheet_list" | "wecom_sheet_create" | "wecom_sheet_add_row" => {
-            crate::wecom_biz::run(ctx.app.clone(), name, args).await?
+            crate::wecom_biz::run(ctx.app.clone(), ctx.request_id, name, args).await?
         }
         // 企微出站富媒体：把本地文件发回当前对话
         "wecom_send_image" => {
@@ -2625,8 +2625,7 @@ async fn execute_tool(
             let st = ctx.app.state::<crate::wecom_channel::WecomState>();
             let bot = st
                 .resolve_bot_for_request(ctx.request_id)
-                .await
-                .or(st.first_bot().await);
+                .await;
             let (addr, header, offset) = if let Some(b) = bot {
                 let g = b.skywalking.lock().await;
                 let off = *b.skywalking_timezone.lock().await;
@@ -4086,20 +4085,26 @@ async fn agent_run_inner(
     // SkyWalking 排障工具：地址没配就不下发（企微渠道外的回合也没有这个 State 则直接去掉）。
     {
         use tauri::Manager;
-        let sky_ready = app
-            .try_state::<crate::wecom_channel::WecomState>()
-            .map(|st| {
-                st.bots
-                    .try_lock()
-                    .map(|g| crate::wecom_channel::WecomState::any_skywalking_ready(
-                        &g.values().cloned().collect::<Vec<_>>(),
-                    ))
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false);
+        let bound_bot = if let Some(st) = app.try_state::<crate::wecom_channel::WecomState>() {
+            st.resolve_bot_for_request(&req.request_id).await
+        } else { None };
+        let sky_ready = if let Some(bot) = &bound_bot {
+            !bot.skywalking.lock().await.0.trim().is_empty()
+        } else { false };
         if !sky_ready {
             tool_names.retain(|n| *n != "skywalking_query");
         }
+        let media_ready = bound_bot.as_ref().is_some_and(|b| b.sock.supports_media());
+        let biz_ready = if let Some(bot) = &bound_bot {
+            bot.applied.lock().await.as_ref().is_some_and(|c|
+                c.corp_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+                && c.corp_secret.as_deref().is_some_and(|s| !s.trim().is_empty()))
+        } else { false };
+        tool_names.retain(|name| match *name {
+            "wecom_send_image" | "wecom_send_file" => media_ready,
+            n if n.starts_with("wecom_") => biz_ready,
+            _ => true,
+        });
     }
     if document_dir.is_some() {
         tool_names.retain(|n| matches!(*n, "read_file" | "list_dir" | "find_files" | "update_plan")

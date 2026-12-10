@@ -1,0 +1,296 @@
+//! Resolve explicit capability-profile resources for IM and external MCP tasks.
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use tauri::Manager;
+
+fn read_rows(conn: &Connection, table: &str) -> Result<Vec<Value>, String> {
+    let mut statement = conn
+        .prepare(&format!("SELECT * FROM {table}"))
+        .map_err(|e| e.to_string())?;
+    let names: Vec<String> = statement
+        .column_names()
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    let mut rows = statement.query([]).map_err(|e| e.to_string())?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let mut object = serde_json::Map::new();
+        for (index, name) in names.iter().enumerate() {
+            use rusqlite::types::ValueRef;
+            let value = match row.get_ref(index).map_err(|e| e.to_string())? {
+                ValueRef::Null => Value::Null,
+                ValueRef::Integer(n) => json!(n),
+                ValueRef::Real(n) => json!(n),
+                ValueRef::Text(text) => json!(String::from_utf8_lossy(text)),
+                ValueRef::Blob(_) => Value::Null,
+            };
+            object.insert(name.clone(), value);
+        }
+        result.push(Value::Object(object));
+    }
+    Ok(result)
+}
+
+fn text<'a>(object: &'a Value, key: &str) -> &'a str {
+    object[key].as_str().unwrap_or("")
+}
+fn get<'a>(object: &'a Value, key: &str, default: &'a Value) -> &'a Value {
+    object.get(key).filter(|v| !v.is_null()).unwrap_or(default)
+}
+
+fn model_json(row: &Value) -> Result<Value, String> {
+    let api_key = crate::secret_protect::unprotect_secret(text(row, "api_key"))?;
+    Ok(
+        json!({"id":row["id"],"name":row["name"],"provider":row["provider"],"apiKey":api_key,
+        "authType":row["auth_type"],"baseUrl":row["base_url"],"model":row["model"],
+        "temperature":row["temperature"].as_f64().unwrap_or(0.7),"maxTokens":row["max_tokens"].as_i64().unwrap_or(4096),
+        "contextWindowTokens":row["context_window_tokens"],"outputBudgetMode":row["output_budget_mode"],
+        "capabilityCache":row["capability_cache"].as_str().and_then(|raw| serde_json::from_str::<Value>(raw).ok()),
+        "isDefault":row["is_default"].as_i64() == Some(1),"vision":row["vision"].as_i64() == Some(1),"visionMode":row["vision_mode"]}),
+    )
+}
+
+pub(crate) fn build_profile_request(
+    app: &tauri::AppHandle,
+    workspace: &Value,
+    profile_id: &str,
+) -> Result<crate::wecom_channel::WecomApplyRequest, String> {
+    let state = app.state::<crate::DbState>();
+    let (models, servers, settings) = {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        let mut settings = serde_json::Map::new();
+        for row in read_rows(&conn, "app_settings")? {
+            if let (Some(key), Some(raw)) = (row["key"].as_str(), row["value"].as_str()) {
+                if let Ok(value) = serde_json::from_str::<Value>(raw) {
+                    settings.insert(key.into(), value);
+                }
+            }
+        }
+        (
+            read_rows(&conn, "ai_models")?,
+            read_rows(&conn, "mcp_servers")?,
+            Value::Object(settings),
+        )
+    };
+    profile_request(workspace, profile_id, &models, &servers, &settings)
+}
+
+fn profile_request(
+    workspace: &Value,
+    profile_id: &str,
+    models: &[Value],
+    servers: &[Value],
+    settings: &Value,
+) -> Result<crate::wecom_channel::WecomApplyRequest, String> {
+    let profile = workspace["profiles"]
+        .as_array()
+        .and_then(|profiles| profiles.iter().find(|p| p["id"] == profile_id))
+        .ok_or("能力方案不存在")?;
+    let config = &profile["config"];
+    let engine = if text(config, "engine") == "dsh" {
+        "dsh"
+    } else {
+        "tianji"
+    };
+    let pinned = text(config, "tianjiModel");
+    let scene = settings["aiSceneModels"]["aiHub"].as_str().unwrap_or("");
+    let selected = models
+        .iter()
+        .find(|m| !pinned.is_empty() && text(m, "id") == pinned)
+        .or_else(|| {
+            models
+                .iter()
+                .find(|m| !scene.is_empty() && text(m, "id") == scene)
+        })
+        .or_else(|| models.iter().find(|m| m["is_default"].as_i64() == Some(1)))
+        .or(models.first());
+    if engine == "tianji" && selected.is_none() {
+        return Err("未配置可用的天玑模型，请在模型广场添加模型".into());
+    }
+    // Migration snapshots the old fallback once. A reusable profile must never
+    // acquire the desktop's currently selected repository as ambient authority.
+    let repo = text(config, "repoPath");
+    let permission = match text(config, "permission") {
+        "workspace" => "workspace",
+        "review" => "review",
+        "full" => "full",
+        _ => "read",
+    };
+    let allowed = profile["mcpServerIds"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mcp: Vec<Value> = if settings["agentMcpEnabled"] == false {
+        vec![]
+    } else {
+        servers.iter().filter(|server| server["enabled"].as_i64() != Some(0) && allowed.iter().any(|id| id == &server["id"]) && !crate::im_services::is_self_bridge(text(server,"command"),text(server,"args")))
+            .map(|server| json!({"name":server["name"],"command":server["command"],"args":server["args"]})).collect()
+    };
+    let skill_block = crate::im_services::enabled_skill_block(workspace, profile, repo);
+    let agent = selected.filter(|_| engine == "tianji" || text(config,"docgenEngine") == "tianji").map(|model| -> Result<Value,String> {
+        let protocol = |row:&Value| if text(row,"provider")=="anthropic" {"anthropic"} else {"openai"};
+        let fallback=models.iter().find(|other| other["id"]!=model["id"] && protocol(other)==protocol(model)
+            && !text(other,"model").is_empty() && !text(other,"base_url").is_empty()
+            && (text(other,"model")!=text(model,"model") || text(other,"base_url").trim_end_matches('/')!=text(model,"base_url").trim_end_matches('/')))
+            .map(model_json).transpose()?;
+        Ok(json!({"config":model_json(model)?,"fallbackConfig":fallback,"repoPath":repo,"permission":permission,"tools":true,
+            "thinking":text(config,"tianjiThinking"),"vision":model["vision"].as_i64() == Some(1),
+            "diffConfirm":settings["agentDiffConfirm"] == true,"alwaysAllow":get(settings,"agentAlwaysAllow",&json!([])),
+            "webAllow":get(settings,"agentWebAllow",&json!([])),"webTier":get(settings,"agentWebTier",&json!("allowlist")),
+            "webSearchProvider":text(settings,"agentWebSearchProvider"),"webSearchKey":crate::secret_protect::unprotect_secret(text(settings,"agentWebSearchKey"))?,
+            "subagents":settings["agentSubagents"] == true,"parallelReads":settings["agentParallelReads"] != false,
+            "retries":settings["agentRetries"] != false,"grepIgnore":settings["agentGrepIgnore"] != false,"planFirst":settings["agentPlanFirst"] == true,
+            "contextTokens":settings["agentContextTokens"].as_u64().unwrap_or(0),"resultCap":settings["agentResultCap"].as_u64().unwrap_or(0),
+            "anthropicStream":settings["agentAnthropicStream"] != false,"mcpEnabled":settings["agentMcpEnabled"] != false,"mcp":mcp,"systemExtra":""}))
+    }).transpose()?;
+    let mut request = json!({"enabled":true,"botId":"","botSecret":"","botDisplayName":profile["name"],"engine":engine,
+        "permission":permission,"workspace":repo,"dshModel":text(config,"dshModel"),"dshEffort":text(config,"dshEffort"),
+        "answerMode":get(config,"answerMode",&json!("auto")),"docDir":get(config,"docDir",&json!("doc")),
+        "selfIntro":text(config,"selfIntro"),"enhanceDmEnabled":config["enhanceDmEnabled"] == true,"enhanceGroupEnabled":config["enhanceGroupEnabled"] == true,
+        "enhanceDm":text(config,"enhanceDm"),"enhanceGroup":text(config,"enhanceGroup"),"maxJobs":config["maxJobs"].as_u64().unwrap_or(2),
+        "skillBlock":skill_block,"dmPolicy":"open","groupPolicy":"disabled","mcpEnabled":true,"mcp":mcp,"agent":agent});
+    // These fields still serve legacy automation consumers. Preserve them until
+    // their separate reverse-document project migration owns the configuration.
+    for field in [
+        "autoUpdateEnabled",
+        "autoUpdateTime",
+        "releaseBranch",
+        "docgenCron",
+        "docgenEngine",
+        "docgenDshModel",
+        "docgenDshEffort",
+        "docgenRepoPath",
+        "docgenDocDir",
+        "docgenLookbackDays",
+        "docgenSyncSources",
+        "docgenRepoAllowlist",
+        "docgenSystemPrompt",
+        "docgenQualityPrompt",
+        "docgenPreview",
+        "docgenFullInit",
+        "docgenQualityCheck",
+        "docgenQualityGate",
+        "docgenPollRelease",
+        "autoCommit",
+        "autoPush",
+    ] {
+        if let Some(value) = config.get(field).filter(|v| !v.is_null()) {
+            request[field] = value.clone();
+        }
+    }
+    if let Some(agent) = request.get("agent").filter(|a| a.is_object()).cloned() {
+        let mut doc_agent = agent;
+        let pinned = text(config, "docgenTianjiModel");
+        if let Some(model) = models
+            .iter()
+            .find(|m| !pinned.is_empty() && text(m, "id") == pinned)
+        {
+            doc_agent["config"] = model_json(model)?;
+        }
+        doc_agent["thinking"] = json!(text(config, "docgenTianjiThinking"));
+        let doc_repo = text(config, "docgenRepoPath");
+        if !doc_repo.is_empty() {
+            doc_agent["repoPath"] = json!(doc_repo);
+        }
+        request["docgenAgent"] = doc_agent;
+    }
+    let bound = profile["connectorIds"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for connector in workspace["connectors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| bound.iter().any(|id| id == &c["id"]))
+    {
+        let source = &connector["config"];
+        match text(connector, "kind") {
+            "skywalking" => {
+                request["skywalkingAddr"] = source["addr"].clone();
+                request["skywalkingHeader"] = json!(crate::secret_protect::unprotect_secret(
+                    text(source, "header")
+                )?);
+                request["skywalkingTimezoneOffsetMinutes"] =
+                    source["timezoneOffsetMinutes"].clone();
+            }
+            "wecom-business" => {
+                request["corpId"] = source["corpId"].clone();
+                request["corpSecret"] = source["corpSecret"].clone();
+            }
+            "notification" => {
+                let field = match text(source, "service") {
+                    "feishu" => "webhookFeishu",
+                    "dingtalk" => "webhookDingtalk",
+                    _ => "webhookUrl",
+                };
+                request[field] = source["url"].clone();
+            }
+            _ => {}
+        }
+    }
+    serde_json::from_value(request).map_err(|e| format!("能力方案配置无效：{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn workspace() -> Value {
+        json!({"profiles":[{"id":"p","name":"test","config":{"engine":"dsh","permission":"mystery","repoPath":"D:/work"},"mcpServerIds":["a","b"],"connectorIds":[],"skillNames":[]}],"connectors":[{"id":"other","kind":"skywalking","config":{"addr":"https://other"}}],"skills":[]})
+    }
+    #[test]
+    fn missing_resource_does_not_inherit_other_bots_and_unknown_permission_is_read() {
+        let req = profile_request(&workspace(), "p", &[], &[], &json!({})).unwrap();
+        assert!(req.skywalking_addr.is_empty());
+        assert!(req.corp_id.is_empty());
+        assert_eq!(req.permission, "read");
+        assert_eq!(req.engine, "dsh");
+    }
+    #[test]
+    fn limits_mcp_to_selected_services_and_blocks_self_bridge() {
+        let servers = vec![
+            json!({"id":"a","name":"safe","enabled":1,"command":"node","args":"safe.js"}),
+            json!({"id":"b","name":"self","enabled":1,"command":"app.exe","args":"--im-mcp"}),
+            json!({"id":"c","name":"other","enabled":1,"command":"node","args":"other.js"}),
+        ];
+        let req = profile_request(&workspace(), "p", &[], &servers, &json!({})).unwrap();
+        assert_eq!(
+            req.mcp
+                .unwrap()
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["safe"]
+        );
+    }
+    #[test]
+    fn empty_profile_workspace_never_uses_ambient_desktop_selection() {
+        let mut data = workspace();
+        data["profiles"][0]["config"]["repoPath"] = json!("");
+        let req = profile_request(
+            &data,
+            "p",
+            &[],
+            &[],
+            &json!({"currentGitRepo":"D:/unrelated"}),
+        )
+        .unwrap();
+        assert!(req.workspace.is_empty());
+    }
+    #[test]
+    fn preserves_docgen_fields_and_tianji_fallback_model() {
+        let mut data = workspace();
+        data["profiles"][0]["config"] = json!({"engine":"tianji","repoPath":"D:/work","autoUpdateEnabled":true,"docgenCron":"0 23 * * *","docgenPreview":true,"docgenLookbackDays":14,"docgenQualityGate":true,"autoPush":false});
+        let models = vec![
+            json!({"id":"one","name":"one","provider":"openai","api_key":"","base_url":"https://one.test","model":"one","is_default":1}),
+            json!({"id":"two","name":"two","provider":"openai","api_key":"","base_url":"https://two.test","model":"two"}),
+        ];
+        let req = profile_request(&data, "p", &models, &[], &json!({})).unwrap();
+        assert!(req.auto_update_enabled);
+        assert_eq!(req.docgen_cron, "0 23 * * *");
+        assert!(req.docgen_preview);
+        assert_eq!(req.docgen_lookback_days, 14);
+        assert_eq!(req.agent.unwrap().fallback_config.unwrap().model, "two");
+    }
+}

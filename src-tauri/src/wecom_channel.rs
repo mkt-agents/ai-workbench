@@ -187,7 +187,7 @@ impl WecomState {
         ids.sort();
         for id in ids {
             if let Some(b) = self.bot(&id).await {
-                if b.applied.lock().await.is_some() {
+                if b.sock.supports_media() && b.applied.lock().await.is_some() {
                     return Some(b);
                 }
             }
@@ -220,7 +220,7 @@ impl WecomState {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WecomApplyRequest {
     pub enabled: bool,
@@ -239,6 +239,10 @@ pub struct WecomApplyRequest {
     /// Full-sentence self-introduction returned verbatim; empty uses the built-in default.
     #[serde(default)]
     pub self_intro: String,
+    /// Fully resolved, local skill instructions. Kept separate from the editable
+    /// 2000-character contextual hint so skill bodies cannot be silently clipped.
+    #[serde(default)]
+    pub skill_block: String,
     #[serde(default)]
     pub dm_policy: String,
     #[serde(default)]
@@ -1290,6 +1294,7 @@ pub async fn wecom_channel_apply(
     bots: Option<Vec<WecomApplyRequest>>,
     req: Option<WecomApplyRequest>,
 ) -> Result<WecomStatus, String> {
+    crate::im_runtime::reject_migrated_legacy_apply(&app)?;
     let _apply = state.apply_lock.lock().await;
     let mut requests: Vec<WecomApplyRequest> = bots.unwrap_or_default();
     if requests.is_empty() {
@@ -1311,7 +1316,7 @@ pub async fn wecom_channel_apply(
         .lock()
         .await
         .keys()
-        .filter(|id| !enabled_ids.contains(*id))
+        .filter(|id| !enabled_ids.contains(*id) && !id.starts_with("im-weixin-") && !id.starts_with("im-task-"))
         .cloned()
         .collect();
     for id in to_stop {
@@ -1336,6 +1341,17 @@ async fn apply_one_bot(
     state: &WecomState,
     raw_req: WecomApplyRequest,
 ) -> Result<(), String> {
+    apply_bot_runtime(app, state, raw_req, None).await.map(|_| ())
+}
+
+/// Shared configuration path. Virtual transports use a namespaced bot identity
+/// and never open a WeCom WebSocket or acquire a real bot lease.
+pub(crate) async fn apply_bot_runtime(
+    app: &AppHandle,
+    state: &WecomState,
+    raw_req: WecomApplyRequest,
+    virtual_sender: Option<crate::wecom_ws::VirtualSender>,
+) -> Result<Arc<BotRuntime>, String> {
     let req = crate::wecom_channel_config::normalize_request(
         raw_req, crate::secret_protect::unprotect_secret,
     )?;
@@ -1395,7 +1411,7 @@ async fn apply_one_bot(
     }
     if delta.changed.is_empty() {
         record_transition(&runtime, "apply", "noop", &delta.changed);
-        return Ok(());
+        return Ok(runtime);
     }
     if delta.retire {
         retire_channel(state, &runtime, "apply", "channel_changed", &delta.changed).await;
@@ -1435,6 +1451,7 @@ async fn apply_one_bot(
     }
     // Already normalized once, including the 2000 Unicode-character budget.
     *runtime.orch.self_intro.lock().await = req.self_intro.clone();
+    *runtime.orch.skill_block.lock().await = req.skill_block.clone();
     // 引擎与档位在 agent 被 move 之前取出来：DSH 档不需要天玑的模型快照。
     let engine = normalize_engine(&req.engine);
     let tier = if req.permission.trim().is_empty() {
@@ -1598,7 +1615,7 @@ async fn apply_one_bot(
         *runtime.applied.lock().await = None;
         *runtime.api_token.lock().await = None;
         *runtime.effective_config.lock().await = Some(effective);
-        return Ok(());
+        return Ok(Arc::clone(&runtime));
     }
 
     if engine == "dsh" {
@@ -1624,6 +1641,10 @@ async fn apply_one_bot(
             Ok(Some(spec)) => specs.push(spec),
             Ok(None) => {}
             Err(e) => crate::wecom_log::write("dsh", &format!("msgid=apply skywalking mcp 未下发：{e}")),
+        }
+        match crate::wecom_dsh::ensure_business_mcp_spec(&req.corp_id,&req.corp_secret,&tier){
+            Ok(Some(spec))=>specs.push(spec),Ok(None)=>{},
+            Err(error)=>crate::wecom_log::write("dsh",&format!("msgid=apply 企微业务 MCP 未下发：{error}")),
         }
         runtime.dsh.set_mcp(specs).await;
         // configure/set_mcp retire only tier/workspace/MCP changes; model/effort
@@ -1656,7 +1677,12 @@ async fn apply_one_bot(
     }
     // Hot updates preserve the socket, active turns, approvals and generation.
     if delta.retire {
-        start_channel(app, &runtime, &creds).await?;
+        if let Some(sender) = virtual_sender {
+            runtime.sock.start_virtual(sender).await;
+            runtime.orch.resume_ingress();
+        } else {
+            start_channel(app, &runtime, &creds).await?;
+        }
     }
     *runtime.applied.lock().await = Some(creds);
     if engine == "dsh" {
@@ -1664,7 +1690,7 @@ async fn apply_one_bot(
     }
 
     *runtime.effective_config.lock().await = Some(effective);
-    Ok(())
+    Ok(Arc::clone(&runtime))
 }
 
 fn record_transition(runtime: &BotRuntime, source: &str, status: &str, changed: &[&str]) {
@@ -1677,7 +1703,7 @@ fn record_transition(runtime: &BotRuntime, source: &str, status: &str, changed: 
 }
 
 /// Caller holds apply_lock. Finish on the old socket before closing transport.
-async fn retire_channel(
+pub(crate) async fn retire_channel(
     state: &WecomState,
     runtime: &Arc<BotRuntime>,
     source: &str,
@@ -1701,14 +1727,20 @@ async fn retire_channel(
         .retain(|_, p| p.owner.bot != bot_id);
 }
 
-async fn start_channel(
+pub(crate) async fn start_channel(
     app: &AppHandle,
     runtime: &Arc<BotRuntime>,
     creds: &AppliedCreds,
 ) -> Result<(), String> {
     let orch = Arc::clone(&runtime.orch);
     let app_msg = app.clone();
-    let on_msg = Arc::new(move |msg| orch.handle_msg(app_msg.clone(), msg));
+    let scoped_bot = creds.bot_id.clone();
+    let on_msg = Arc::new(move |mut msg: crate::wecom_proto::MsgCallback| {
+        use sha2::{Digest,Sha256};
+        let tuple=serde_json::to_vec(&(&scoped_bot,&msg.msgid)).expect("message identity");
+        msg.msgid=format!("wecom-msg-{:x}",Sha256::digest(tuple));
+        orch.handle_msg(app_msg.clone(), msg)
+    });
     let orch = Arc::clone(&runtime.orch);
     let app_ev = app.clone();
     let on_event = Arc::new(move |ev| orch.handle_event(app_ev.clone(), ev));
@@ -1727,7 +1759,7 @@ async fn start_channel(
 }
 
 /// Idempotent background startup only. Destructive retirement must finish before ingress reopens.
-fn kick_dsh(app: &AppHandle, runtime: &Arc<BotRuntime>) {
+pub(crate) fn kick_dsh(app: &AppHandle, runtime: &Arc<BotRuntime>) {
     let dsh = Arc::clone(&runtime.dsh);
     let orch = Arc::clone(&runtime.orch);
     let generation = orch.current_generation();
@@ -1755,6 +1787,7 @@ pub async fn wecom_channel_restart(
     let bots = state.bots_snapshot().await;
     let mut any = false;
     for runtime in bots {
+        if !runtime.sock.supports_media() { continue; }
         let creds = match runtime.applied.lock().await.clone() {
             Some(c) => c,
             None => continue,
@@ -1893,6 +1926,20 @@ mod tests {
         crate::mcp::McpServerSpec {
             name: name.into(), command: "fixture-command".into(), args: "--fixture".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn request_resources_never_fall_back_to_unrelated_bot() {
+        let state=WecomState::new();
+        let a=Arc::new(BotRuntime::new("a"));let b=Arc::new(BotRuntime::new("b"));
+        *a.applied.lock().await=Some(AppliedCreds{bot_id:"a".into(),secret:"fixture".into(),corp_id:None,corp_secret:None});
+        state.bots.lock().await.insert("a".into(),a.clone());state.bots.lock().await.insert("b".into(),b.clone());
+        assert!(state.first_bot().await.is_some());
+        assert!(state.resolve_bot_for_request("unbound").await.is_none());
+        state.approval_owners.lock().await.insert("request-b".into(),ApprovalOwner{bot:"b".into(),chat:"dm".into(),user:"u".into(),session:"s".into()});
+        assert!(Arc::ptr_eq(&state.resolve_bot_for_request("request-b").await.unwrap(),&b));
+        state.bots.lock().await.remove("b");
+        assert!(state.resolve_bot_for_request("request-b").await.is_none());
     }
 
     fn legacy(enabled: bool) -> WecomAgentConfig {

@@ -45,7 +45,7 @@ function quickRange(preset: QuickPreset, now = new Date()): { from: string; to: 
   return { from: toLocalInput(new Date(now.getTime() - minutes * 60_000)), to: toLocalInput(now) };
 }
 type Result = WecomDiagnosticPage & { filter: WecomDiagnosticFilter; pages: number; bounded: boolean };
-type Props = { selection: { requestId: string; revision: number } | null };
+type Props = { selection: { requestId: string; revision: number } | null; scope?: Pick<WecomDiagnosticFilter,"channel"|"accountId"|"profileId"> };
 
 function isStaleCursor(error: unknown): boolean {
   const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
@@ -53,7 +53,7 @@ function isStaleCursor(error: unknown): boolean {
 }
 
 /** Separate local drafts/results from the settings card's five-second status polling. */
-export default memo(function WecomRequestDiagnostics({ selection }: Props) {
+export default memo(function WecomRequestDiagnostics({ selection, scope }: Props) {
   const { t } = useTranslation("settings");
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const [preset, setPreset] = useState<QuickPreset | "">("");
@@ -77,6 +77,7 @@ export default memo(function WecomRequestDiagnostics({ selection }: Props) {
   }, []);
 
   const load = useCallback(async (filter: WecomDiagnosticFilter, previous: Result | null = null, single = false) => {
+    filter = { ...filter, ...scope };
     if (previous && pending.current) return;
     const version = ++generation.current;
     pending.current = true;
@@ -115,7 +116,7 @@ export default memo(function WecomRequestDiagnostics({ selection }: Props) {
     } finally {
       if (mounted.current && version === generation.current) { pending.current = false; setBusy(false); }
     }
-  }, []);
+  }, [scope?.channel, scope?.accountId, scope?.profileId]);
 
   // Snapshot and session log links open the same request detail.
   useEffect(() => {

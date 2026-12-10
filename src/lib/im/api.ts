@@ -1,0 +1,36 @@
+import { tauriInvoke } from "../../core/store/helpers";
+import type { ImRuntimeStatus, ImSkill, ImTaskStatus, ImWorkspace } from "./types";
+import type { WecomPairing } from "../wecomChannel";
+import type { DshModelCatalog, DshMirrorReport } from "../../core/types";
+
+export interface ImMcpGrant {
+  id: string; name: string; profileIds: string[]; connectorIds: string[]; tools: string[];
+  allowWrite: boolean; createdAt: number; revokedAt?: number | null;
+}
+export interface ImMcpStatus { running: boolean; transport?: string; grantCount?: number; clients?: number; detail?: string }
+
+export const imApi = {
+  load: () => tauriInvoke<ImWorkspace | null>("im_workspace_load"),
+  save: (workspace: ImWorkspace & { legacySnapshot?: Record<string, unknown> }) => tauriInvoke<ImWorkspace>("im_workspace_save", { workspace }),
+  apply: (req: { bots: unknown[]; workspaceRevision: number }) => tauriInvoke<ImRuntimeStatus>("im_runtime_apply", { req }),
+  status: () => tauriInvoke<ImRuntimeStatus>("im_runtime_status"),
+  restart: (accountId: string) => tauriInvoke<ImRuntimeStatus>("im_runtime_restart", { accountId }),
+  dshModels: (profileId: string, refresh = true, workspacePath?: string) => tauriInvoke<DshModelCatalog>("im_dsh_models", { profileId, refresh, workspacePath: workspacePath || null }),
+  dshSync: () => tauriInvoke<DshMirrorReport>("im_dsh_sync"),
+  pairings: (accountId: string) => tauriInvoke<WecomPairing[]>("im_pairings", { accountId }),
+  approvePairing: (accountId: string, code: string) => tauriInvoke<string>("im_pairing_approve", { accountId, code }),
+  revokeUser: (accountId: string, userid: string) => tauriInvoke<void>("im_pairing_revoke", { accountId, userid }),
+  skills: (workspacePath?: string) => tauriInvoke<ImSkill[]>("im_skills_list", { workspacePath: workspacePath || null }),
+  saveSkill: (skill: ImSkill) => tauriInvoke<ImSkill>("im_skill_save", { skill }),
+  deleteSkill: (name: string) => tauriInvoke<void>("im_skill_delete", { name }),
+  grants: () => tauriInvoke<ImMcpGrant[]>("im_mcp_grants"),
+  createGrant: (req: { name: string; profileIds: string[]; connectorIds: string[]; tools: string[]; allowWrite: boolean }) =>
+    tauriInvoke<{ grant: ImMcpGrant; clientConfig: unknown }>("im_mcp_create_grant", { req }),
+  revokeGrant: (id: string) => tauriInvoke<void>("im_mcp_revoke_grant", { id }),
+  clientConfig: (id: string) => tauriInvoke<unknown>("im_mcp_client_config", { id }),
+  mcpStatus: () => tauriInvoke<ImMcpStatus>("im_mcp_status"),
+  taskStart: (req: { profileId: string; text: string; sessionId?: string }) => tauriInvoke<ImTaskStatus>("im_task_start", { req }),
+  taskStatus: (runId: string) => tauriInvoke<ImTaskStatus>("im_task_status", { runId }),
+  taskCancel: (runId: string) => tauriInvoke<void>("im_task_cancel", { runId }),
+  taskRespond: (runId: string, text: string) => tauriInvoke<void>("im_task_respond", { runId, text }),
+};

@@ -154,7 +154,7 @@ pub(crate) fn normalize_request(
     req.auto_update_time = default_text(&req.auto_update_time, "23:00");
     req.release_branch = default_text(&req.release_branch, "release");
     req.skywalking_addr = req.skywalking_addr.trim().into();
-    req.skywalking_header = req.skywalking_header.trim().into();
+    req.skywalking_header = decrypt(req.skywalking_header.trim()).map_err(|_|"日志连接器凭据解密失败".to_string())?;
     req.max_jobs = if (1..=crate::wecom_admission::MAX_LIMIT).contains(&req.max_jobs) {
         req.max_jobs
     } else {
@@ -191,6 +191,7 @@ pub(crate) fn snapshot(req: &WecomApplyRequest) -> ConfigSnapshot {
     out.put("botId", json!(req.bot_id));
     out.put("botSecret", json!(req.bot_secret));
     out.put("engine", json!(req.engine));
+    out.put("skillBlock", json!(req.skill_block));
     out.put(
         "workspace",
         json!([

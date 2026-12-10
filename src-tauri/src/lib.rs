@@ -46,8 +46,13 @@ mod wecom_qr;
 mod weixin_ilink;
 mod weixin_qr;
 mod weixin_channel;
-mod weixin_orchestrator;
-mod im_answer;
+mod im_workspace;
+mod im_services;
+mod im_config;
+pub mod im_mcp;
+pub mod im_skywalking_mcp;
+pub mod im_business_mcp;
+mod im_runtime;
 mod wecom_flowchart;
 mod wecom_natural_query;
 mod wecom_investigation_query;
@@ -218,6 +223,7 @@ pub fn run() {
         .manage(tray::TrayTunnelUrls::default())
         .manage(wecom_channel::init_state())
         .manage(weixin_channel::init_state())
+        .manage(im_runtime::ImRuntimeState::new())
         .setup(|app| {
             let data_dir = app.path().app_data_dir().expect("failed to get app data dir");
             fs::create_dir_all(&data_dir).expect("failed to create app data dir");
@@ -453,6 +459,7 @@ pub fn run() {
             // The AI history is the one report-related thing that is persisted;
             // its schema lives next to its own code (see report_history.rs).
             wecom_tasks::ensure_schema(&conn).expect("failed to init shared WeCom task schema");
+            im_workspace::init(&conn).expect("failed to init IM platform schema");
             report_history::ensure_schema(&conn).expect("failed to init report history schema");
             codebuddy::ensure_schema(&conn).expect("failed to init workbuddy schema");
             codex_quota::ensure_schema(&conn).expect("failed to init codex account schema");
@@ -532,6 +539,10 @@ pub fn run() {
                 let state = app.state::<DbState>();
                 let mut guard = state.conn.lock().map_err(|e| e.to_string())?;
                 *guard = conn;
+            }
+
+            if let Err(error) = im_mcp::start(app.handle().clone()) {
+                eprintln!("[im-mcp] local bridge unavailable: {error}");
             }
 
             // Cursor shared-workspace seed can copy multi-GB trees — never block
@@ -764,6 +775,28 @@ pub fn run() {
             agent_freshness::workspace_fingerprint,
             agent_undo::agent_undo,
             agent_undo::agent_undo_files,
+            im_workspace::im_workspace_load,
+            im_workspace::im_workspace_save,
+            im_services::im_skills_list,
+            im_services::im_skill_save,
+            im_services::im_skill_delete,
+            im_services::im_task_start,
+            im_services::im_task_status,
+            im_services::im_task_cancel,
+            im_services::im_task_respond,
+            im_mcp::im_mcp_grants,
+            im_mcp::im_mcp_create_grant,
+            im_mcp::im_mcp_revoke_grant,
+            im_mcp::im_mcp_client_config,
+            im_mcp::im_mcp_status,
+            im_runtime::im_runtime_apply,
+            im_runtime::im_runtime_status,
+            im_runtime::im_runtime_restart,
+            im_runtime::im_dsh_models,
+            im_runtime::im_dsh_sync,
+            im_runtime::im_pairings,
+            im_runtime::im_pairing_approve,
+            im_runtime::im_pairing_revoke,
             wecom_channel::wecom_channel_status,
             wecom_channel::wecom_channel_apply,
             wecom_channel::wecom_channel_restart,

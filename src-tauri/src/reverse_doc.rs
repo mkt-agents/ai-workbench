@@ -3489,3 +3489,181 @@ mod tests {
         assert_eq!(cursors["source"], "tip");
     }
 }
+
+/// MCP generation always uses a dedicated detached worktree. It reuses the
+/// exact scene/quality/snapshot pipeline, without changing the user's project
+/// configuration or running its fetch, publishing, scheduling or notification.
+pub(crate) async fn start_scoped_preview(
+    app: AppHandle,
+    profile: crate::wecom_channel::WecomApplyRequest,
+) -> Result<serde_json::Value, String> {
+    if !matches!(profile.permission.as_str(), "workspace" | "review" | "full") {
+        return Err("逆向文档生成需要能力方案的编辑权限".into());
+    }
+    let repo = profile.workspace.clone();
+    let doc_dir = profile.doc_dir.clone();
+    let preview_id = format!("{:032x}", rand::random::<u128>());
+    let preview = draft_path(&app, &preview_id)?;
+    let parent = preview.parent().ok_or("无法定位草稿目录")?;
+    if std::fs::read_dir(parent)
+        .map_err(|e| e.to_string())?
+        .count()
+        >= 30
+    {
+        return Err("本机逆向文档预览已达 30 份，请先清理旧预览".into());
+    }
+    let own_app = app.clone();
+    let (config, sha) = tokio::task::spawn_blocking(move || {
+        let (config, sha) = prepare_scoped_preview(&repo, &preview, &doc_dir, profile)?;
+        if let Err(error) = with_db(&own_app, |conn| save(conn, &Project::new(config.clone()))) {
+            let _ = git::remove_worktree(&repo, &preview);
+            return Err(error);
+        }
+        Ok::<_, String>((config, sha))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let id = config.id.clone();
+    let guard = acquire(&app, &id)?;
+    let request = Request {
+        kind: Kind::Baseline,
+        baseline_mode: BaselineMode::Atlas,
+        start_date: None,
+        end_date: None,
+    };
+    let mut run = new_run(config.clone(), request);
+    // Fixed current HEAD, no fetch/fast-forward of the granted source repository.
+    run.prepared = true;
+    run.view.base_sha = Some(sha.clone());
+    run.view.total_batches = 1;
+    run.snapshots = vec![SourceSnapshot {
+        path: config.repo_path.clone(),
+        branch: config.sources[0].branch.clone(),
+        sha: sha.clone(),
+    }];
+    run.scene_brief = Some(SceneBrief {
+        kind: "baseline-atlas".into(),
+        date: run.request.date_label(&run.view.started_at),
+        doc_dir: config.doc_dir.clone(),
+        workspace: config.repo_path.clone(),
+        sources: vec![SceneSource {
+            path: config.repo_path.clone(),
+            branch: config.sources[0].branch.clone(),
+            sha,
+            base: None,
+            change_files: vec![],
+            commits: vec![],
+        }],
+        change_hints: vec![],
+        has_work: true,
+    });
+    let run_id = run.view.id.clone();
+    change(&app, &id, |p| {
+        p.runs.insert(0, run);
+        Ok(())
+    })?;
+    let result = serde_json::json!({"runId":run_id,"projectId":id,"state":"running","outputDirectory":Path::new(&config.repo_path).join(&config.doc_dir),"preview":true});
+    spawn_job(guard, run_id);
+    Ok(result)
+}
+
+fn prepare_scoped_preview(
+    repo: &str,
+    preview: &Path,
+    doc_dir: &str,
+    profile: crate::wecom_channel::WecomApplyRequest,
+) -> Result<(ProjectConfig, String), String> {
+    let mut config = new_config(repo)?;
+    conflict_guard(repo)?;
+    let sha = git_stdout(repo, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    git::add_worktree(repo, preview, sha.trim())?;
+    let result = (|| {
+        let destination = git::repo_root(&preview.to_string_lossy())?;
+        config.id = for_id(&destination);
+        config.name = format!("MCP 预览 · {}", config.name);
+        config.repo_path = destination.clone();
+        config.workspace_path.clear();
+        config.doc_dir = normalize_doc_dir(&destination, doc_dir)?;
+        config.sources = vec![Source {
+            path: destination,
+            branch: config.sources[0].branch.clone(),
+        }];
+        config.engine = profile.engine;
+        config.model_id = profile
+            .agent
+            .as_ref()
+            .and_then(|a| a.config.id.clone())
+            .unwrap_or_default();
+        config.dsh_model = profile.dsh_model;
+        config.dsh_effort = profile.dsh_effort;
+        config.system_prompt = format!("{}\n{}", model::DEFAULT_SYSTEM_PROMPT, profile.skill_block);
+        config.mcp_enabled = false;
+        config.auto_push = false;
+        config.schedule_enabled = false;
+        config.webhooks = Webhooks::default();
+        Ok::<_, String>((config, sha.trim().to_string()))
+    })();
+    if result.is_err() {
+        let _ = git::remove_worktree(repo, preview);
+    }
+    result
+}
+
+pub(crate) fn scoped_preview_status(
+    app: &AppHandle,
+    project_id: &str,
+    run_id: &str,
+) -> Result<serde_json::Value, String> {
+    let project = project(app, project_id)?;
+    let run = project.run(run_id)?;
+    serde_json::to_value(&run.view).map_err(|e| e.to_string())
+}
+
+pub(crate) async fn scoped_preview_cancel(
+    app: AppHandle,
+    project_id: String,
+    run_id: String,
+) -> Result<(), String> {
+    reverse_doc_cancel(app.state(), project_id, run_id, app.clone()).await
+}
+
+#[cfg(test)]
+mod scoped_preview_tests {
+    use super::*;
+    #[test]
+    fn preview_writes_only_detached_worktree_and_never_inherits_delivery() {
+        let root =
+            std::env::temp_dir().join(format!("aw-im-preview-{:032x}", rand::random::<u128>()));
+        let repo = root.join("repo");
+        let preview = root.join("preview");
+        std::fs::create_dir_all(repo.join("doc")).unwrap();
+        let repo = repo.to_string_lossy().into_owned();
+        git_stdout(&repo, &["init", "-b", "main"]).unwrap();
+        git_stdout(&repo, &["config", "user.name", "IM test"]).unwrap();
+        git_stdout(&repo, &["config", "user.email", "im-test@example.invalid"]).unwrap();
+        std::fs::write(Path::new(&repo).join("doc/README.md"), "original").unwrap();
+        std::fs::write(Path::new(&repo).join("app.rs"), "fn main(){}").unwrap();
+        git_stdout(&repo, &["add", "."]).unwrap();
+        git_stdout(&repo, &["commit", "-m", "fixture"]).unwrap();
+        let before = git_stdout(&repo, &["rev-parse", "HEAD"]).unwrap();
+        let request=serde_json::from_value(serde_json::json!({"enabled":true,"botId":"","botSecret":"","permission":"workspace","engine":"dsh","workspace":repo,"docDir":"doc","autoPush":true,"webhookUrl":"https://example.invalid/private","mcpEnabled":true})).unwrap();
+        let (config, sha) = prepare_scoped_preview(&repo, &preview, "doc", request).unwrap();
+        assert_eq!(sha.trim(), before.trim());
+        assert!(!config.auto_push && !config.schedule_enabled && !config.mcp_enabled);
+        assert!(!config.webhooks.configured());
+        assert_ne!(config.repo_path, repo);
+        assert!(git::managed_worktree(&repo, &preview).unwrap());
+        std::fs::write(preview.join("doc/README.md"), "preview change").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&repo).join("doc/README.md")).unwrap(),
+            "original"
+        );
+        assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).unwrap(), before);
+        assert!(git_stdout(&repo, &["status", "--porcelain"])
+            .unwrap()
+            .trim()
+            .is_empty());
+        git::remove_worktree(&repo, &preview).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
