@@ -41,6 +41,36 @@ Git IPC 的前端薄封装集中在 invocations；Rust 将 stage/unstage、commi
 
 证据：`src/core/store/invocations.ts@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L660-L662`、`src-tauri/src/runtime_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1781-L1879`、`src-tauri/src/runtime_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1914-L1926`、`src-tauri/src/runtime_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1970-L1979`。
 
+## 2026-12-10 增量：代码仓库浏览与提交反馈
+
+比较 `a9215020a4c5ef2196ab7be5f3feaebffa090b10` → `ac181fd82e046b52d858fc0087f8be4bc898c035`。默认侧栏显示名现为「代码仓库」，页内统一仓库总览、变更提交、变更分析；未改运行环境切换及 Git 后端命令。名称证据：`src/locales/zh-CN/navigation.json@ac181fd82e046b52d858fc0087f8be4bc898c035:L13-L15`。
+
+### 工作区、搜索与批量作用范围
+
+仓库总览从卡片列表改为工作区导航与紧凑状态行。共享分组把与工作区根相等的仓库也归入工作区，优先匹配最长根目录；未归属的仓库各自成为独立入口，不再汇总“其它仓库”。Windows 扩展路径前缀统一后比较，UNC 保留服务器/共享路径。
+
+`buildRepoBrowser` 先选范围 → 名称/路径/分支/身份的多词搜索 → 算各状态计数 → 状态筛选与排序 → visiblePaths。新增“需处理”包含身份缺项或不符、非 Git 路径、读取错误、进行中的合并等操作及冲突；当前仓优先，其次需处理、未提交、待同步。
+
+批量动作的输入是选中路径与 visiblePaths 的交集。搜索/状态筛选保留隐藏勾选但不把它们带入执行；实际换工作区会清空勾选，重复点当前范围保留，批量期间禁止换范围。旧 identity 筛选迁为需处理，旧 other 范围按当前仓/唯一独立仓回落，否则全部。
+
+对比与证据：`src/core/repoGroups.ts@a9215020a4c5ef2196ab7be5f3feaebffa090b10:L1-L49` → `src/core/repoGroups.ts@ac181fd82e046b52d858fc0087f8be4bc898c035:L1-L65`；`src/core/pathUtils.ts@ac181fd82e046b52d858fc0087f8be4bc898c035:L1-L13`、`src/core/pathUtils.ts@ac181fd82e046b52d858fc0087f8be4bc898c035:L32-L50`；`src/core/repoBrowser.ts@ac181fd82e046b52d858fc0087f8be4bc898c035:L8-L53`、`src/core/repoStatus.ts@ac181fd82e046b52d858fc0087f8be4bc898c035:L46-L94`；页面接入 `src/components/GitReposPage.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L287-L301`、`src/components/GitReposPage.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L338-L343`。
+
+### 提交操作与刷新链
+
+提交区域收敛为单一提交按钮，可勾“提交后推送”；Ctrl+Enter 同样尊重此选项，Shift 仍可触发推送，输入法组词中不执行。身份选择集中到工具栏，文件、差异与说明在窄窗按任务区切换。推送与冲突处理的既有后端规则不因按钮重排改变。
+
+手动刷新（工具栏与空态入口）现在调用 `refresh({force:true})`，立即显示加载，重读仓库列表/工作区 → `refreshRepos(withStatus:true,force)` → 共享快照 → 更新摘要、文件及选择 → 当前文件仍在变更中则重读 diff。文件消失/暂存分组变化会关闭旧预览；范围切换排除当前预览仓库时同时关闭差异弹窗。closeDiff 递增代次并清理引用，迟到的 diff 响应不回填。自动刷新仍可沿用缓存。
+
+成功展示“已刷新仓库状态”，逐仓错误汇总提示，加载/IPC 异常不再静默吞掉。注意：diff 重读自身捕获错误并把错误文本写入差异区，因此仓库刷新完成提示不等于差异内容读取成功。
+
+证据：`src/components/CommitChangelist.tsx@a9215020a4c5ef2196ab7be5f3feaebffa090b10:L594-L667` → `src/components/CommitChangelist.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L550-L622`；预览失效 `src/components/CommitChangelist.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L444-L466`、`src/components/CommitChangelist.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L495-L502`；手动入口 `src/components/CommitChangelist.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L1988-L1997`、`src/components/CommitChangelist.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L2183-L2194`；快捷键/推送选项 `src/components/CommitChangelist.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L1807-L1825`、`src/components/CommitChangelist.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L2456-L2488`。
+
+### 变更分析入口
+
+分析树沿用同一工作区/独立仓分组，新增搜索及窄窗范围选择；没有已选目标时可采用当前有效 Git 仓。单仓入口直接分析该仓，多仓工作区选择有效 Git 路径集合；报告界面集中为概览、文件、AI 三视图，仍是静态采集而非运行测试。
+
+证据：`src/components/GitReportsPage.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L64-L82`、`src/components/GitReportsPage.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L177-L182`、`src/components/TestReportPanel.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L969-L1000`。
+
 ## 待核实
 
 本轮没有发起 Git 写操作、联网拉推、UAC、运行时安装或修改环境变量。已核实的是静态分派与失败分支，不代表当前机器上的远端或 PATH 已完成切换。

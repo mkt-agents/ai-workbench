@@ -33,6 +33,12 @@
 
 证据：`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L96-L106`、`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1008-L1029`、`src-tauri/src/wecom_orchestrator.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L2192-L2199`、`src-tauri/src/agent_policy.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L63-L118`、`src-tauri/src/lib.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L811-L828`。
 
+## 2026-12-10 增量边界
+
+本轮 `a9215020a4c5ef2196ab7be5f3feaebffa090b10` → `ac181fd82e046b52d858fc0087f8be4bc898c035` 中，企微编排、IM 公共回答、天玑 API 与旧企微文档入口的 AgentRunRequest 均只移除空 apps 字段；未发现这些调用点新增传输协议、会话准入或回写链。它们调用的共享代理重试规则已变化，见 [天玑重试与备用模型](../AI助手/天玑与模型执行.md#原线路重试与备用模型)，不把移除空字段当业务新功能。默认智能互联顺序现为逆向工程、IM 机器人。
+
+证据：`src-tauri/src/wecom_orchestrator.rs@ac181fd82e046b52d858fc0087f8be4bc898c035:L2017-L2025`、`src-tauri/src/im_answer.rs@ac181fd82e046b52d858fc0087f8be4bc898c035:L146-L153`、`src-tauri/src/tianji_api.rs@ac181fd82e046b52d858fc0087f8be4bc898c035:L560-L567`、`src-tauri/src/wecom_docgen.rs@ac181fd82e046b52d858fc0087f8be4bc898c035:L3076-L3083`、`src/lib/navStructure.tsx@ac181fd82e046b52d858fc0087f8be4bc898c035:L116-L124`；这些文件的 base→固定提交差异仅上述请求兼容变动（导航文件另有其它分组变化）。
+
 ## 待核实
 
 本轮未向企微、微信发送消息，未验证公网连接、真实多 bot 竞争、审批重放或日志查询后端。SkyWalking/业务 API 到具体业务微服务的调用关系尚未沿目标服务源码确认，统一记为待核实，不从模块名生成跨服务拓扑。
