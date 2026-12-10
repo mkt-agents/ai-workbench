@@ -293,6 +293,7 @@
     "noRepoHint": "请先在「仓库」页添加，或从下方选择已有仓库",
     "goRepos": "打开仓库页",
     "refresh": "刷新",
+    "refreshed": "已刷新仓库状态",
     "manageAccounts": "账号管理",
     "identityInUse": "使用中",
     "identityApplied": "已应用身份",

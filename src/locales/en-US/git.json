@@ -293,6 +293,7 @@
     "noRepoHint": "Add one on the Repos tab, or pick from existing repos below",
     "goRepos": "Open Repos",
     "refresh": "Refresh",
+    "refreshed": "Repository status refreshed",
     "manageAccounts": "Accounts",
     "identityInUse": "In use",
     "identityApplied": "Identity applied",

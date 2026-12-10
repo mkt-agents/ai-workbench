@@ -443,9 +443,26 @@ function CommitChangelist({
 
   const closeDiff = useCallback(() => {
     ++diffGen.current; // drop an in-flight diff response
+    diffTargetRef.current = null;
     setDiffTarget(null);
     setDiffText("");
+    setDiffLoading(false);
   }, []);
+
+  const reloadDiff = useCallback(async (target: DiffTarget, ignoreWhitespace = ignoreWs) => {
+    const gen = ++diffGen.current;
+    setDiffLoading(true);
+    try {
+      const text = await invokeGitDiff(target.repoPath, target.filePath, target.staged, { ignoreWhitespace });
+      if (gen !== diffGen.current) return;
+      setDiffText(text);
+    } catch (e) {
+      if (gen !== diffGen.current) return;
+      setDiffText(formatInvokeError(e));
+    } finally {
+      if (gen === diffGen.current) setDiffLoading(false);
+    }
+  }, [ignoreWs, invokeGitDiff]);
 
   useEffect(() => {
     if (!active || !diffTarget) return;
@@ -474,6 +491,13 @@ function CommitChangelist({
   const scopedProjects = useMemo(() => projectsInRepoScope(filter, scopeGroups), [filter, scopeGroups]);
 
   const filterIsGroup = scopeGroups.some((g) => g.key === filter);
+
+  useEffect(() => {
+    const target = diffTargetRef.current;
+    if (!filterIsGroup || !target || scopedProjects.some((p) => pathKey(p.path) === pathKey(target.repoPath))) return;
+    closeDiff();
+    setDiffModal(null);
+  }, [filterIsGroup, scopedProjects, closeDiff]);
 
   // "全部仓库" is gone. A saved "all" (or a deleted group) lands on the current repo's group.
   useEffect(() => {
@@ -523,18 +547,18 @@ function CommitChangelist({
     t,
   ]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async ({ force = false }: { force?: boolean } = {}) => {
     const gen = ++refreshGen.current;
     // Cache-first: keep showing the last known changelist while re-reading.
-    if (!reposLoaded()) setLoading(true);
+    if (force || !reposLoaded()) setLoading(true);
     try {
-      await Promise.all([loadRecentProjects().catch(() => {}), loadWorkspaces().catch(() => {})]);
+      await Promise.all([loadRecentProjects(), loadWorkspaces()]);
       if (gen !== refreshGen.current) return;
       const state = useGlobalStore.getState();
       const projects = projectsForScan(state.recentProjects, state.settings.currentGitRepo);
       // One batched read covers summaries *and* file lists: no second
       // `git_status` pass per dirty repo any more.
-      await refreshRepos(projects.map((p) => p.path), { withStatus: true }).catch(() => {});
+      await refreshRepos(projects.map((p) => p.path), { withStatus: true, force });
       if (gen !== refreshGen.current) return;
 
       const snapshot = getRepoSnapshot();
@@ -570,7 +594,9 @@ function CommitChangelist({
             (target.staged ? e.group === "staged" : e.group !== "staged")
         );
         if (!alive) closeDiff();
+        else if (force) await reloadDiff(target);
       }
+      if (gen !== refreshGen.current) return;
       if (statusErrors.length > 0) {
         onToast(
           "error",
@@ -578,16 +604,22 @@ function CommitChangelist({
             detail: truncateError(statusErrors.slice(0, 2).join("；"), 160),
           })
         );
+      } else if (force) {
+        onToast("success", t("commit.refreshed"));
       }
       const dirtyFirst = projects.find((p) => nextSummaries[p.path]?.isGit && (nextSummaries[p.path]?.dirtyCount ?? 0) > 0);
       if (!state.settings.currentGitRepo && dirtyFirst) {
         setCurrentGitRepo(dirtyFirst.path);
       }
+    } catch (e) {
+      if (gen === refreshGen.current) {
+        onToast("error", t("commit.changelistStatusFetchFail", { detail: formatInvokeError(e) }));
+      }
     } finally {
       loadedOnce.current = true;
       if (gen === refreshGen.current) setLoading(false);
     }
-  }, [loadRecentProjects, loadWorkspaces, onToast, setCurrentGitRepo, t]);
+  }, [closeDiff, loadRecentProjects, loadWorkspaces, onToast, reloadDiff, setCurrentGitRepo, t]);
 
   /**
    * Refresh after a write. The shared cache is TTL-based, so without an
@@ -1006,21 +1038,6 @@ function CommitChangelist({
       }
       return next;
     });
-  };
-
-  const reloadDiff = async (target: DiffTarget, ignoreWhitespace = ignoreWs) => {
-    const gen = ++diffGen.current;
-    setDiffLoading(true);
-    try {
-      const text = await invokeGitDiff(target.repoPath, target.filePath, target.staged, { ignoreWhitespace });
-      if (gen !== diffGen.current) return;
-      setDiffText(text);
-    } catch (e) {
-      if (gen !== diffGen.current) return;
-      setDiffText(formatInvokeError(e));
-    } finally {
-      if (gen === diffGen.current) setDiffLoading(false);
-    }
   };
 
   const loadDiff = async (repoPath: string, entry: GitStatusEntry) => {
@@ -1972,7 +1989,7 @@ function CommitChangelist({
           type="button"
           className="btn commit-icon-btn"
           disabled={loading || busy}
-          onClick={() => void refresh()}
+          onClick={() => void refresh({ force: true })}
           title={t("commit.refresh")}
         >
           {loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
@@ -2168,7 +2185,7 @@ function CommitChangelist({
                       type="button"
                       className="btn btn-secondary btn-small cl-empty-action"
                       disabled={loading || busy}
-                      onClick={() => void refresh()}
+                      onClick={() => void refresh({ force: true })}
                     >
                       {loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
                       {t("commit.refresh")}
