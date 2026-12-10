@@ -81,4 +81,3 @@ function SkillEditor({ skill, existing, onClose, onSave, busy, error }: { skill:
     {error ? <div className="im-alert" role="alert">{error}</div> : null}
   </ImModal>;
 }
-
