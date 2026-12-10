@@ -1,0 +1,394 @@
+/* 天玑的任务范围、欢迎区与输入区。复用主题 token，不改变审批与消息样式。 */
+.ai-hub-root {
+  padding: var(--space-3) var(--space-4);
+  gap: var(--space-2);
+}
+
+.ai-hub-header {
+  min-height: 34px;
+  padding-bottom: var(--space-1);
+}
+
+.ai-hub-root .qa-mode-tabs {
+  padding: 2px;
+  border-color: transparent;
+  background: var(--overlay-1);
+  border-radius: var(--radius-md);
+}
+
+.ai-hub-root .qa-mode-btn {
+  min-height: 26px;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-sm);
+}
+
+.ai-hub-root .qa-mode-btn.active {
+  border-color: var(--border-subtle);
+  background: var(--overlay-3);
+  box-shadow: none;
+}
+
+.qa-stage {
+  gap: var(--space-3);
+}
+
+.qa-stage > :not(.qa-scope-bar) {
+  max-width: 840px;
+}
+
+/* In a fresh chat, task starters and the composer share one reading column. */
+.qa-stage.is-empty > .qa-empty,
+.qa-stage.is-empty > .qa-composer {
+  max-width: 760px;
+}
+
+.qa-stage.is-empty > .qa-empty {
+  flex: 0 1 auto;
+  margin-top: auto;
+  padding: var(--space-6) 0 0;
+}
+
+.qa-stage.is-empty > .qa-composer {
+  margin-top: var(--space-2);
+  margin-bottom: auto;
+}
+
+.qa-scope-bar {
+  position: relative;
+  z-index: 32;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  gap: var(--space-3);
+  min-height: 44px;
+  max-width: none;
+  padding: var(--space-2) var(--space-1);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.qa-scope-project {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.qa-scope-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.qa-scope-project > .qa-mode-pin-chip {
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.qa-track-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  height: 26px;
+}
+
+.qa-scope-bar .qa-track-switch {
+  padding: 2px;
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: transparent;
+}
+
+.qa-scope-bar .qa-track-btn {
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+}
+
+.qa-scope-bar .qa-track-btn.is-active {
+  background: var(--overlay-3);
+  color: var(--text-0);
+}
+
+.qa-ctx-pop {
+  width: 360px;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  overflow: auto;
+  background: var(--float-bar-bg);
+}
+
+.qa-ctx-filter .input-field {
+  height: 32px;
+}
+
+.qa-ctx-summary-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 12px;
+  color: var(--text-1);
+}
+
+.qa-ctx-summary-toggle input {
+  accent-color: var(--accent);
+}
+
+.qa-empty {
+  padding: var(--space-6) var(--space-4);
+  min-height: 0;
+}
+
+.qa-welcome {
+  width: 100%;
+  margin-block: auto;
+  text-align: left;
+}
+
+.qa-welcome-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.qa-welcome-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  color: var(--accent-strong);
+  background: var(--accent-dim);
+  border: 0;
+  border-radius: var(--radius-lg);
+}
+
+.qa-empty-title {
+  font-size: clamp(21px, 2.6vw, 27px);
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: -0.5px;
+  color: var(--text-0);
+}
+
+.qa-empty-sub {
+  max-width: 580px;
+  margin-top: var(--space-3);
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--text-2);
+}
+
+.qa-starters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-6);
+}
+
+.qa-starter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 76px;
+  padding: var(--space-3) var(--space-4);
+  text-align: left;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--text-1);
+  cursor: pointer;
+  transition: var(--transition-colors-fast);
+}
+
+.qa-starter:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+}
+
+.qa-starter-icon {
+  flex-shrink: 0;
+  box-sizing: content-box;
+  padding: var(--space-2);
+  color: var(--accent);
+  background: var(--overlay-2);
+  border-radius: var(--radius-md);
+}
+
+.qa-starter-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+.qa-starter-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--text-0);
+}
+
+.qa-starter-desc {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.qa-starter-arrow {
+  flex-shrink: 0;
+  color: var(--text-3);
+  opacity: 0.6;
+}
+
+.qa-starter:hover .qa-starter-arrow {
+  color: var(--accent-strong);
+  opacity: 1;
+}
+
+.qa-composer {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+/* Keep the toolbar reachable when a command menu and a long draft share a short window. */
+.qa-composer .qa-palette {
+  max-height: min(232px, calc(100vh - 400px));
+}
+
+.qa-composer .qa-palette.is-drill {
+  max-height: min(336px, calc(100vh - 400px));
+}
+
+.qa-input-card {
+  background: var(--input-bg);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--surface-highlight), var(--shadow-sm);
+}
+
+.qa-input-card:focus-within {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px var(--accent-dim), var(--shadow-sm);
+}
+
+/* Keep existing frosted surfaces; replace the heavy rim and top sheen with a quiet edge. */
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .qa-input-card {
+  border-color: var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .qa-input-card::before {
+  background: var(--bg-3);
+}
+
+:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .qa-input-card:focus-within {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px var(--accent-dim), var(--shadow-sm);
+}
+
+.qa-input-card > .qa-attach-bar {
+  padding: var(--space-3) var(--space-3) 0;
+}
+
+.ai-hub-input {
+  min-height: 78px;
+  padding: var(--space-4) var(--space-4) var(--space-3);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.qa-input-foot {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-inline: var(--space-3);
+  padding: var(--space-2) 0 var(--space-3);
+  border-top: 0;
+}
+
+.qa-compose-tools {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.qa-compose-end {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+}
+
+.qa-tool-cluster .qa-tool-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-md);
+}
+
+.qa-tool-cluster {
+  padding-right: var(--space-2);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.qa-model-pick {
+  flex: 0 1 240px;
+  min-width: 0;
+}
+
+.qa-compose-end .qa-send-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
+}
+
+.qa-composer-hints {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-1) 0;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
+@media (max-width: 680px) {
+  .qa-scope-label { display: none; }
+  .qa-welcome { width: 100%; }
+  .qa-empty { padding: var(--space-3) var(--space-2); }
+  .qa-starter { padding: var(--space-3); gap: var(--space-2); }
+  .qa-starter-icon { padding: var(--space-1); }
+  .qa-starters { gap: var(--space-2); }
+  .qa-stage.is-empty > .qa-empty { padding-top: var(--space-3); }
+  .qa-model-pick { flex-basis: 150px; }
+}
+
+@media (max-height: 680px) {
+  .qa-welcome-mark { width: 34px; height: 34px; }
+  .qa-empty-title { font-size: 22px; }
+  .qa-starters { margin-top: var(--space-3); }
+  .qa-starter { min-height: 68px; padding: var(--space-3); }
+}
+
+@media (max-height: 760px) {
+  .qa-stage.is-empty > .qa-empty { flex: 1 1 auto; padding-block: var(--space-3) 0; }
+  .qa-stage.is-empty > .qa-composer { margin-top: 0; margin-bottom: 0; }
+}
+
+@media (max-width: 480px) {
+  .ai-hub-root { padding: var(--space-2); }
+  .qa-scope-project { flex-wrap: wrap; }
+  .qa-track-btn { padding-inline: var(--space-2); }
+  .qa-track-btn svg { display: none; }
+  .qa-input-foot { flex-wrap: wrap; }
+  .qa-compose-end { flex-basis: 100%; }
+  .qa-starter-desc, .qa-starter-arrow { display: none; }
+}

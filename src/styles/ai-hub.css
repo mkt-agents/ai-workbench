@@ -281,113 +281,11 @@
   justify-content: center;
   gap: 5px;
 }
-/* Context picker: repo name toggles "include project" for the next message, the caret opens the popover */
-.qa-ctx-trigger-row {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  min-width: 0;
-  height: 28px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-1);
-  border-radius: var(--radius-full);
-  transition: var(--transition-colors-fast);
-}
-/* 已纳入下一问：与 Code/Work 选中胶囊同档 accent 高亮，工作区名一眼能认出 */
-.qa-ctx-trigger-row:has(.qa-ctx-include:not(.is-excluded)) {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  border-color: var(--accent-border);
-}
-.qa-ctx-trigger-row:hover,
-.qa-ctx-trigger-row.is-open {
-  background: var(--bg-2);
-  border-color: var(--border);
-}
-.qa-ctx-trigger-row:has(.qa-ctx-include:not(.is-excluded)):hover,
-.qa-ctx-trigger-row:has(.qa-ctx-include:not(.is-excluded)).is-open {
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
-  border-color: var(--accent-border);
-}
-.qa-ctx-include,
-.qa-ctx-caret {
-  display: inline-flex;
-  align-items: center;
-  height: 100%;
-  border: none;
-  background: transparent;
-  color: var(--text-1);
-  font-size: 12px;
-  cursor: pointer;
-  transition: var(--transition-colors-fast);
-}
-.qa-ctx-include {
-  position: relative;
-  overflow: hidden;
-  gap: 6px;
-  min-width: 0;
-  padding: 0 4px 0 10px;
-  border-radius: var(--radius-full) 0 0 var(--radius-full);
-  color: var(--accent-strong);
-  font-weight: 500;
-}
-.qa-ctx-include .qa-focus-btn-label {
-  color: var(--accent-strong);
-}
-.qa-ctx-caret {
-  padding: 0 8px 0 5px;
-  color: var(--text-2);
-  border-radius: 0 var(--radius-full) var(--radius-full) 0;
-}
-.qa-ctx-trigger-row:has(.qa-ctx-include:not(.is-excluded)) .qa-ctx-caret {
-  color: var(--accent-strong);
-  opacity: 0.85;
-}
-.qa-ctx-caret:hover {
-  color: var(--text-0);
-}
-.qa-ctx-caret-icon {
-  transition: var(--transition-colors-fast);
-}
-.qa-ctx-caret-icon.is-open {
-  transform: rotate(180deg);
-}
-.qa-ctx-trigger-icon {
-  color: var(--accent-strong);
-  flex-shrink: 0;
-}
-/* Not sent with the next message: dimmed, icon hollowed out */
-.qa-ctx-include.is-excluded {
-  color: var(--text-3);
-  font-weight: 400;
-}
-.qa-ctx-include.is-excluded .qa-focus-btn-label {
-  color: var(--text-3);
-}
-.qa-ctx-include.is-excluded .qa-ctx-trigger-icon {
-  color: var(--text-3);
-  opacity: 0.6;
-}
-/* Set by hand for the next message only */
-.qa-ctx-include.is-pinned .qa-focus-btn-label {
-  text-decoration: underline dashed var(--text-3);
-  text-underline-offset: 3px;
-}
-.qa-ctx-include.is-locked {
-  cursor: default;
-}
 .qa-ctx-pop {
   width: 320px;
   max-height: min(480px, calc(100vh - 140px));
 }
 .qa-ctx-pop > * {
-  flex-shrink: 0;
-}
-.qa-ctx-pop > .qa-ctx-tree {
-  flex: 0 1 auto;
-  min-height: 64px;
-  max-height: 340px;
-}
-.qa-ctx-tree > * {
   flex-shrink: 0;
 }
 .qa-ctx-head {
@@ -452,124 +350,6 @@
   border: none;
   box-shadow: none;
 }
-.qa-ctx-group {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  border-radius: var(--radius-sm);
-  transition: var(--transition-colors-fast);
-}
-.qa-ctx-group:hover {
-  background: var(--bg-2);
-}
-.qa-ctx-group-caret {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.qa-ctx-group-caret svg {
-  transition: var(--transition-colors-fast);
-}
-.qa-ctx-group-caret.is-open svg {
-  transform: rotate(90deg);
-}
-/* Leaf workspace (its single service is the folder itself): keep the indent slot. */
-.qa-ctx-group-caret.is-leaf {
-  visibility: hidden;
-}
-/* Remove a picker-added workspace; visible only while hovering the row.
-   浮在行尾、不占布局：以前它只在手动添加的工作区上存在，会把那一行的
-   服务数往左顶 20px（18px 按钮 + 2px 间距），看起来数字错位。 */
-.qa-ctx-group-x {
-  position: absolute;
-  top: 50%;
-  right: 0;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-  opacity: 0;
-  /* 透明时不收点击：否则行尾那 18px 是个看不见的「移除工作区」陷阱 */
-  pointer-events: none;
-  transition: var(--transition-colors-fast);
-}
-.qa-ctx-group:hover .qa-ctx-group-x,
-.qa-ctx-group-x:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-.qa-ctx-group-x:hover {
-  color: var(--red);
-}
-/* 数字让位给浮现的移除按钮，两者不叠在同一格 */
-.qa-ctx-group:has(.qa-ctx-group-x):hover .qa-ctx-group-count,
-.qa-ctx-group:has(.qa-ctx-group-x:focus-visible) .qa-ctx-group-count {
-  opacity: 0;
-}
-.qa-ctx-group-main {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-  padding: 5px 6px 5px 0;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  text-align: left;
-}
-.qa-ctx-group-main .qa-focus-check {
-  grid-row: auto;
-  flex-shrink: 0;
-}
-.qa-ctx-group-main .qa-focus-name {
-  flex: 1;
-  min-width: 0;
-  font-weight: 600;
-}
-.qa-ctx-group-count {
-  font-size: 11px;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-  transition: opacity 0.12s;
-}
-.qa-ctx-children {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  margin: 1px 0 3px 18px;
-  padding-left: 6px;
-  border-left: 1px solid var(--border-subtle);
-}
-.qa-ctx-children .qa-focus-item {
-  padding: 4px 6px;
-}
-.qa-focus-check.is-partial {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--accent-dim);
-}
-.qa-ctx-divider {
-  height: 1px;
-  margin: 2px 0;
-  background: var(--border-subtle);
-}
 .qa-ctx-parts {
   display: flex;
   flex-wrap: wrap;
@@ -614,14 +394,6 @@
   background: var(--bg-2);
   border: 1px solid var(--border-subtle);
 }
-.qa-header-sessions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-right: 4px;
-  padding-right: 8px;
-  border-right: 1px solid var(--border-subtle);
-}
 .qa-session-btn {
   display: inline-flex;
   align-items: center;
@@ -641,14 +413,6 @@
   border-color: var(--accent-border);
   color: var(--text-0);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
-}
-.qa-session-btn-primary {
-  border-color: var(--accent-border);
-  background: var(--accent-dim);
-  color: var(--text-0);
-}
-.qa-session-btn-primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 18%, var(--bg-2));
 }
 .qa-session-btn:disabled {
   opacity: 0.5;
@@ -1034,11 +798,6 @@
   padding: 20px 16px;
   text-align: center;
 }
-.qa-empty-icon {
-  color: var(--accent);
-  opacity: 0.85;
-  margin-bottom: 2px;
-}
 .qa-empty-title {
   margin: 0;
   font-size: 13px;
@@ -1249,8 +1008,7 @@
   width: 100%;
   min-width: 0;
 }
-.qa-tool-cluster,
-.qa-task-track {
+.qa-tool-cluster {
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
@@ -1262,32 +1020,6 @@
   width: 26px;
   height: 26px;
   border-radius: var(--radius-sm);
-}
-.qa-input-card > .qa-compose-meta {
-  padding: 10px 14px 0;
-}
-.qa-compose-meta {
-  display: flex;
-  align-items: center;
-  /* 顶栏只放工作区，左对齐 */
-  justify-content: flex-start;
-  gap: 6px;
-  flex-shrink: 0;
-  min-width: 0;
-}
-.qa-compose-meta > .qa-ctx-picker {
-  flex: 0 1 auto;
-  max-width: 100%;
-  min-width: 0;
-  margin-left: 0;
-}
-.qa-mode-pin-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 14px 0;
-  flex-shrink: 0;
-  min-width: 0;
 }
 .qa-track-switch {
   display: inline-flex;
@@ -1686,38 +1418,6 @@
 .qa-focus-pop.is-up .qa-focus-list {
   max-height: none;
 }
-/* 高度上限由内联 style 给出（拖拽把手 + 触发行到窗口顶的剩余空间）：面板按内容收缩，列表超长才滚动 */
-.qa-ctx-pop.is-up {
-  max-height: none;
-  overflow: hidden;
-  padding-top: 12px;
-}
-.qa-ctx-resize {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 12px;
-  cursor: ns-resize;
-  touch-action: none;
-}
-.qa-ctx-resize::after {
-  content: "";
-  position: absolute;
-  top: 4px;
-  left: 50%;
-  width: 36px;
-  height: 3px;
-  border-radius: var(--radius-full);
-  background: var(--overlay-4);
-  transform: translateX(-50%);
-}
-.qa-ctx-pop.is-up > .qa-ctx-tree {
-  flex: 1 1 auto;
-  min-height: 72px;
-  max-height: none;
-  overflow: auto;
-}
 .qa-model-pick .qa-focus-pop {
   width: max-content;
   min-width: 168px;
@@ -2035,6 +1735,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.qa-agent-step.is-retry .qa-agent-summary {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .qa-agent-approve {
   margin-top: 8px;
@@ -3141,21 +2845,6 @@
   to { opacity: 1; transform: translateX(-50%); }
 }
 
-/* Repo name flashes once when the auto include decision flips */
-.qa-route-flash {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--accent);
-  opacity: 0;
-  pointer-events: none;
-  animation: qa-pill-flash 420ms ease-out;
-}
-@keyframes qa-pill-flash {
-  0% { opacity: 0.35; }
-  100% { opacity: 0; }
-}
-
 /* Copy / save success check */
 .qa-pop {
   animation: qa-pop 260ms cubic-bezier(0.2, 0.8, 0.2, 1.4);
@@ -3164,36 +2853,6 @@
   0% { transform: scale(0.6); }
   60% { transform: scale(1.12); }
   100% { transform: none; }
-}
-
-/* Empty-state starters */
-.qa-examples {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  max-width: 460px;
-  margin-top: 8px;
-}
-.qa-example {
-  padding: 5px 10px;
-  font-size: 11.5px;
-  line-height: 1.35;
-  text-align: left;
-  color: var(--text-2);
-  background: var(--overlay-1);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-full);
-  cursor: pointer;
-  transition: var(--transition-colors-fast);
-}
-.qa-example:hover {
-  color: var(--accent);
-  border-color: var(--accent-border);
-  background: var(--accent-dim);
-}
-.qa-example:active {
-  transform: scale(0.97);
 }
 
 /* The global reduced-motion rule shortens durations; loops must stop outright. */

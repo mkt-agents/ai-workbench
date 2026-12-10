@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ClipboardPaste, FilePlus2, FileText, Send, Sparkles, Square, X } from "lucide-react";
+import { ArrowUp, ClipboardPaste, Paperclip, Slash, Sparkles, Square, X } from "lucide-react";
 import type { OpenSuggestion } from "./localActions";
 import PermissionPicker from "./PermissionPicker";
 import CommandPalette from "./CommandPalette";
@@ -9,10 +9,9 @@ import type { AskPanelProps } from "./AskPanel";
 type Props = Pick<
   AskPanelProps,
   | "input" | "setInput" | "inputRef" | "busy" | "lastQuestion" | "suggestion" | "onSuggestionPick"
-  | "onSuggestionDismiss" | "hasSnippets"
-  | "onToggleSnippets" | "onPasteClipboard" | "onPasteFiles" | "onAttachFile" | "onSend" | "repoControl"
+  | "onSuggestionDismiss"
+  | "onToggleSnippets" | "onPasteClipboard" | "onPasteFiles" | "onAttachFile" | "onSend" | "attachmentControl"
   | "modelControl"
-  | "modeChip" | "track" | "onTrack"
   | "permission" | "onPermission" | "diffConfirm" | "onDiffConfirm"
   | "permissionMenuOpen" | "onTogglePermissionMenu"
   | "openList" | "onRunOpen" | "onStop"
@@ -60,13 +59,13 @@ function OpenSuggestList({
   );
 }
 
-/** Input card: repo picker, open list, next-step suggestion, textarea, tools, route / agent / model / send. */
+/** Message card: attachments, suggestions, textarea and one action toolbar. */
 export default function AskComposer(props: Props) {
   const { t } = useTranslation("aihub");
   const {
     input, setInput, inputRef, busy, lastQuestion, suggestion, onSuggestionPick, onSuggestionDismiss,
-    hasSnippets, onToggleSnippets, onPasteClipboard, onPasteFiles, onAttachFile,
-    onSend, repoControl, modelControl, modeChip, track, onTrack,
+    onToggleSnippets, onPasteClipboard, onPasteFiles, onAttachFile,
+    onSend, attachmentControl, modelControl,
     permission, onPermission, diffConfirm, onDiffConfirm, permissionMenuOpen, onTogglePermissionMenu,
     openList, onRunOpen, onStop,
     palette,
@@ -105,211 +104,192 @@ export default function AskComposer(props: Props) {
     onSend();
   };
 
-  const trackSwitch = onTrack ? (
-    <div className="qa-track-switch" role="group" aria-label={t("track.label")}>
-      <button
-        type="button"
-        className={`qa-track-btn${(track ?? "code") === "code" ? " is-active" : ""}`}
-        onClick={() => onTrack("code")}
-        title={t("track.codeDesc")}
-      >
-        {t("track.code")}
-      </button>
-      <button
-        type="button"
-        className={`qa-track-btn${track === "work" ? " is-active" : ""}`}
-        onClick={() => onTrack("work")}
-        title={t("track.workDesc")}
-      >
-        {t("track.work")}
-      </button>
-    </div>
-  ) : null;
-
   return (
-    <div className="qa-input-card">
-      {/* 顶栏只放工作区：「在哪干活」是第一上下文 */}
-      <div className="qa-compose-meta">{repoControl}</div>
-      {/* 任务钉住单独一行，不与产品轨抢同一视觉层级 */}
-      {modeChip ? <div className="qa-mode-pin-row">{modeChip}</div> : null}
-      {openList && (
-        <OpenSuggestList
-          items={openList}
-          active={openHi}
-          setActive={setOpenHi}
-          onRun={onRunOpen}
-          listRef={openListRef}
-        />
-      )}
-      {palette && paletteItems && (
-        <CommandPalette
-          items={paletteItems}
-          active={palette.active}
-          onHover={palette.onHover}
-          onPick={palette.onPick}
-          drillTitle={palette.drillTitle}
-        />
-      )}
-      {suggestion && !busy && !input.trim() && onSuggestionPick && (
-        <div className="qa-suggest-row">
-          <button
-            type="button"
-            className="qa-suggest-chip"
-            onClick={() => onSuggestionPick(suggestion)}
-            title={t("suggestPick")}
-          >
-            <Sparkles size={11} />
-            <span className="qa-suggest-prefix">{t("suggestPrefix")}</span>
-            <span className="qa-suggest-text">{suggestion}</span>
-          </button>
-          <button
-            type="button"
-            className="qa-suggest-x"
-            onClick={onSuggestionDismiss}
-            aria-label={t("close")}
-            title={t("close")}
-          >
-            <X size={11} />
-          </button>
-        </div>
-      )}
-      <textarea
-        ref={inputRef}
-        className="ai-hub-input"
-        // 输入框没有可见 label：没有 aria-label 时屏幕阅读器只会念"编辑框"
-        aria-label={t("placeholder")}
-        aria-controls={palette && paletteItems ? "qa-palette" : undefined}
-        aria-activedescendant={
-          palette && paletteItems ? `qa-palette-${palette.active}` : undefined
-        }
-        placeholder={
-          openList
-            ? t("openPlaceholder")
-            : writes
-              ? t("permission.placeholderWrite")
-              : t("placeholder")
-        }
-        value={input}
-        onChange={(e) => setInput(e.target.value)}
-        onPaste={(e) => {
-          // 资源管理器里「复制」的文件只有 CF_HDROP，Chromium 交给我们的是没有路径的
-          // File 对象，内容读不到。所以必须在粘贴时拦下来，让主进程去读剪贴板文件列表，
-          // 再走和拖放同一条附件管线。纯文本粘贴不受影响（交给默认行为）。
-          const data = e.clipboardData;
-          const hasFiles =
-            data.files.length > 0 || Array.from(data.types || []).includes("Files");
-          if (!hasFiles) return;
-          e.preventDefault();
-          onPasteFiles();
-        }}
-        onKeyDown={(e) => {
-          // IME in the middle of composing: Enter / ↑↓ belong to the candidate window,
-          // never to send or list navigation (a pinyin commit would fire a whole agent run).
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-          // 二级列表（`/mode` 的模式清单）：Esc 收起；空输入框退格退回 `/` 命令面板
-          if (palette?.drillTitle) {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              palette.onCloseDrill?.();
-              return;
-            }
-            if (e.key === "Backspace" && !input) {
-              e.preventDefault();
-              palette.onCloseDrill?.();
-              setInput("/");
-              return;
-            }
-          }
-          // `/` 命令与 `@` 文件补全排在所有列表之前：它盖在输入框上方，
-          // ↑↓ / 回车必须归它，否则会误触片段列表或直接发送。
-          if (palette && paletteItems && paletteItems.length > 0) {
-            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-              e.preventDefault();
-              palette.onMove(e.key === "ArrowDown" ? 1 : -1);
-              return;
-            }
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              palette.onPickActive();
-              return;
-            }
-          }
-          // ↑ in an empty composer recalls the last question for editing.
-          if (e.key === "ArrowUp" && !input && lastQuestion && !e.shiftKey) {
-            e.preventDefault();
-            setInput(lastQuestion);
-            requestAnimationFrame(() => {
-              const el = inputRef.current;
-              if (el) el.setSelectionRange(el.value.length, el.value.length);
-            });
-            return;
-          }
-          if (openList && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-            e.preventDefault();
-            if (openList.length === 0) return;
-            const step = e.key === "ArrowDown" ? 1 : -1;
-            setOpenHi((i) => (i + step + openList.length) % openList.length);
-            return;
-          }
-          if (e.key !== "Enter") return;
-          if (e.shiftKey && !(e.ctrlKey || e.metaKey)) return;
-          e.preventDefault();
-          if (busy) return;
-          submit();
-        }}
-        rows={2}
-      />
-      <div className="qa-input-foot">
-        <div className="qa-compose-tools">
-          <div className="qa-tool-cluster">
+    <div className="qa-composer">
+      <div className="qa-input-card">
+        {attachmentControl}
+        {openList && (
+          <OpenSuggestList
+            items={openList}
+            active={openHi}
+            setActive={setOpenHi}
+            onRun={onRunOpen}
+            listRef={openListRef}
+          />
+        )}
+        {palette && paletteItems && (
+          <CommandPalette
+            items={paletteItems}
+            active={palette.active}
+            onHover={palette.onHover}
+            onPick={palette.onPick}
+            drillTitle={palette.drillTitle}
+          />
+        )}
+        {suggestion && !busy && !input.trim() && onSuggestionPick && (
+          <div className="qa-suggest-row">
             <button
               type="button"
-              className="qa-tool-btn"
-              onClick={onAttachFile}
-              title={t("attach.file")}
-              disabled={busy}
+              className="qa-suggest-chip"
+              onClick={() => onSuggestionPick(suggestion)}
+              title={t("suggestPick")}
             >
-              <FilePlus2 size={14} />
+              <Sparkles size={11} />
+              <span className="qa-suggest-prefix">{t("suggestPrefix")}</span>
+              <span className="qa-suggest-text">{suggestion}</span>
             </button>
-            <button type="button" className="qa-tool-btn" onClick={onPasteClipboard} title={t("pasteClipboard")}>
-              <ClipboardPaste size={14} />
+            <button
+              type="button"
+              className="qa-suggest-x"
+              onClick={onSuggestionDismiss}
+              aria-label={t("close")}
+              title={t("close")}
+            >
+              <X size={11} />
             </button>
-            {hasSnippets && (
+          </div>
+        )}
+        <textarea
+          ref={inputRef}
+          className="ai-hub-input"
+          // 输入框没有可见 label：没有 aria-label 时屏幕阅读器只会念"编辑框"
+          aria-label={t("placeholder")}
+          aria-controls={palette && paletteItems ? "qa-palette" : undefined}
+          aria-activedescendant={
+            palette && paletteItems ? `qa-palette-${palette.active}` : undefined
+          }
+          placeholder={
+            openList
+              ? t("openPlaceholder")
+              : writes
+                ? t("permission.placeholderWrite")
+                : t("placeholder")
+          }
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onPaste={(e) => {
+            // 资源管理器里「复制」的文件只有 CF_HDROP，Chromium 交给我们的是没有路径的
+            // File 对象，内容读不到。所以必须在粘贴时拦下来，让主进程去读剪贴板文件列表，
+            // 再走和拖放同一条附件管线。纯文本粘贴不受影响（交给默认行为）。
+            const data = e.clipboardData;
+            const hasFiles =
+              data.files.length > 0 || Array.from(data.types || []).includes("Files");
+            if (!hasFiles) return;
+            e.preventDefault();
+            onPasteFiles();
+          }}
+          onKeyDown={(e) => {
+            // IME in the middle of composing: Enter / ↑↓ belong to the candidate window,
+            // never to send or list navigation (a pinyin commit would fire a whole agent run).
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            // 二级列表（`/mode` 的模式清单）：Esc 收起；空输入框退格退回 `/` 命令面板
+            if (palette?.drillTitle) {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                palette.onCloseDrill?.();
+                return;
+              }
+              if (e.key === "Backspace" && !input) {
+                e.preventDefault();
+                palette.onCloseDrill?.();
+                setInput("/");
+                return;
+              }
+            }
+            // `/` 命令与 `@` 文件补全排在所有列表之前：它盖在输入框上方，
+            // ↑↓ / 回车必须归它，否则会误触片段列表或直接发送。
+            if (palette && paletteItems && paletteItems.length > 0) {
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                palette.onMove(e.key === "ArrowDown" ? 1 : -1);
+                return;
+              }
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                palette.onPickActive();
+                return;
+              }
+            }
+            // ↑ in an empty composer recalls the last question for editing.
+            if (e.key === "ArrowUp" && !input && lastQuestion && !e.shiftKey) {
+              e.preventDefault();
+              setInput(lastQuestion);
+              requestAnimationFrame(() => {
+                const el = inputRef.current;
+                if (el) el.setSelectionRange(el.value.length, el.value.length);
+              });
+              return;
+            }
+            if (openList && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+              e.preventDefault();
+              if (openList.length === 0) return;
+              const step = e.key === "ArrowDown" ? 1 : -1;
+              setOpenHi((i) => (i + step + openList.length) % openList.length);
+              return;
+            }
+            if (e.key !== "Enter") return;
+            if (e.shiftKey && !(e.ctrlKey || e.metaKey)) return;
+            e.preventDefault();
+            if (busy) return;
+            submit();
+          }}
+          rows={2}
+        />
+        <div className="qa-input-foot">
+          <div className="qa-compose-tools">
+            <div className="qa-tool-cluster">
+              <button
+                type="button"
+                className="qa-tool-btn"
+                onClick={onAttachFile}
+                title={t("attach.file")}
+                aria-label={t("attach.file")}
+                disabled={busy}
+              >
+                <Paperclip size={16} />
+              </button>
+              <button type="button" className="qa-tool-btn" onClick={onPasteClipboard} title={t("pasteClipboard")} aria-label={t("pasteClipboard")}>
+                <ClipboardPaste size={15} />
+              </button>
               <button
                 type="button"
                 className={`qa-tool-btn${paletteItems ? " on" : ""}`}
                 onClick={onToggleSnippets}
                 title={t("palette.open")}
+                aria-label={t("palette.open")}
+                aria-expanded={Boolean(paletteItems)}
               >
-                <FileText size={14} />
+                <Slash size={15} />
               </button>
-            )}
+            </div>
+          </div>
+          <div className="qa-compose-end">
+            <PermissionPicker
+              permission={permission}
+              onPermission={onPermission}
+              diffConfirm={diffConfirm}
+              onDiffConfirm={onDiffConfirm}
+              open={permissionMenuOpen}
+              onToggle={onTogglePermissionMenu}
+            />
+            {modelControl}
+            <button
+              type="button"
+              className={`qa-send-btn${busy ? " is-busy" : ""}${writes ? ` is-${permission}` : ""}`}
+              onClick={busy ? onStop : submit}
+              disabled={!busy && !input.trim()}
+              title={busy ? `${t("stop")} (Esc)` : t("sendHintFull")}
+              aria-label={busy ? t("stop") : t("send")}
+            >
+              <ArrowUp size={18} className="qa-send-icon" />
+              <Square size={12} className="qa-stop-icon" />
+            </button>
           </div>
         </div>
-        <div className="qa-compose-end">
-          {/* 轨与权限同属「这一问能做什么」，成组放在发送钮左侧 */}
-          {trackSwitch}
-          <PermissionPicker
-            permission={permission}
-            onPermission={onPermission}
-            diffConfirm={diffConfirm}
-            onDiffConfirm={onDiffConfirm}
-            open={permissionMenuOpen}
-            onToggle={onTogglePermissionMenu}
-          />
-          {modelControl}
-          <button
-            type="button"
-            className={`qa-send-btn${busy ? " is-busy" : ""}${writes ? ` is-${permission}` : ""}`}
-            onClick={busy ? onStop : submit}
-            disabled={!busy && !input.trim()}
-            title={busy ? `${t("stop")} (Esc)` : t("sendHintFull")}
-            aria-label={busy ? t("stop") : t("send")}
-          >
-            <Send size={15} className="qa-send-icon" />
-            <Square size={12} className="qa-stop-icon" />
-          </button>
-        </div>
+      </div>
+      <div className="qa-composer-hints">
+        <span>{t("composer.references")}</span>
+        <span>{busy ? t("composer.stopHint") : t("composer.sendHint")}</span>
       </div>
     </div>
   );

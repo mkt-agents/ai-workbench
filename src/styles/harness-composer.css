@@ -1,9 +1,7 @@
 /* 天玑 harness 输入层：`/` 命令面板与任务模式胶囊。只用 token，跟随主题。
    （`harness.css` 是 DSH 的样式，别混在一起。） */
 
-/* 面板做成卡片内的悬浮层（四周留缝 + 圆角 + 轻投影）：
-   工作区 chip 是卡片自己的顶行，斜杠面板只是浮在它和输入框之间，
-   不然一打开面板，工作区 chip 看起来像被顶成了面板的表头 */
+/* 面板在输入卡片内展开，四周留缝；任务范围栏独立在对话上方。 */
 .qa-palette {
   display: flex;
   flex-direction: column;
@@ -110,7 +108,7 @@
   color: var(--text-3);
 }
 
-/* 钉住的任务模式 chip：独占 qa-mode-pin-row，整颗可点、点一下解除回到轨默认 */
+/* 钉住的任务模式 chip：显示在任务范围栏，整颗可点、点一下解除回到轨默认 */
 .qa-mode-pin-chip {
   display: inline-flex;
   align-items: center;

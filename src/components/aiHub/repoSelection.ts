@@ -69,7 +69,7 @@ export function buildPickerGroups(
       .map((f, i) => ({ id: -(i + 1), path: f.path, name: f.name, createdAt: "" })),
   ];
 
-  // Which workspace claims each repo (strictly inside the workspace folder).
+  // Which workspace claims each repo (the root itself or a descendant).
   const wsOf = new Map<string, GitWorkspace>();
   for (const p of all) {
     const ws = findWorkspaceForRepo(p.path, workspaces);

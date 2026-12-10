@@ -290,7 +290,7 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
   }), [recentProjects, gitWorkspaces, summaries, repoConfigs, scope, deferredQuery, filter, currentGitRepo]);
   const { groups, workspaceGroups, scopeKey, counts: filterCounts, visiblePaths } = browser;
   const scopeGroup = workspaceGroups.find((g) => g.key === scopeKey);
-  const scopeName = scopeGroup ? scopeGroup.workspace?.name ?? t("workspace.other") : t("browser.allRepos");
+  const scopeName = scopeGroup?.name ?? t("browser.allRepos");
   const narrowed = repoQuery.trim() !== "" || filter !== "all";
   const { paths: batchPaths, hiddenCount: hiddenSelected } = useMemo(
     () => partitionRepoSelection(selected, visiblePaths), [selected, visiblePaths]
@@ -334,6 +334,13 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
   };
 
   const clearSelected = () => setSelected(new Set());
+
+  const handleScopeChange = (nextScope: string) => {
+    if (batchLock.current || nextScope === scopeKey) return;
+    // Workspace navigation starts a new selection; search/status filters keep it.
+    clearSelected();
+    setScope(nextScope);
+  };
 
   /** 跨组筛选时逐个点组头太费；一键选中当前筛选出来的全部仓库。 */
   const allVisibleSelected = visiblePaths.size > 0 && [...visiblePaths].every((path) => selected.has(path));
@@ -1073,7 +1080,7 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
       {loadError && <div className="repo-load-error" role="alert"><XCircle size={14} /><span>{t("browser.loadError", { error: loadError })}</span><button type="button" className="repo-text-button" onClick={() => void refresh({ force: true })} disabled={loading || batchBusy}>{t("browser.retry")}</button></div>}
       <div className="repo-browser-shell">
         <RepoWorkspaceNav groups={workspaceGroups} scope={scopeKey} summaries={summaries} presets={repoConfigs} disabled={batchBusy}
-          onScope={setScope} />
+          onScope={handleScopeChange} />
         <section className="repo-browser-content" aria-label={scopeName}>
           <div className="repo-scope-heading">
             <div><h2>{scopeName}<span>{t("browser.repoCount", { count: visiblePaths.size })}</span></h2>
@@ -1082,7 +1089,7 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
             {refreshedLabel && <span className="repos-refreshed" title={t("browser.refreshHint")}>{refreshedLabel}</span>}
             {scopeGroup?.workspace && <DropdownMenu label={t("browser.workspaceActions")} triggerClassName="btn commit-icon-btn" disabled={batchBusy} items={[
               { label: t("workspace.rescan"), icon: <RefreshCw size={13} />, disabled: scanningPath !== null, onClick: () => void startScan(scopeGroup.workspace!.path) },
-              { label: t("testReport.openFolder", { count: visiblePaths.size }), icon: <ClipboardList size={13} />, onClick: () => onOpenReport?.({ kind: "folder", name: scopeName, paths: [...visiblePaths].filter((path) => summaries[path]?.isGit) }), disabled: visiblePaths.size === 0 },
+              { label: t("testReport.openFolder", { count: visiblePaths.size }), icon: <ClipboardList size={13} />, onClick: () => onOpenReport?.(scopeGroup.repo ? { kind: "repo", path: scopeGroup.repo.path } : { kind: "folder", name: scopeName, paths: [...visiblePaths].filter((path) => summaries[path]?.isGit) }), disabled: visiblePaths.size === 0 },
               { divider: true },
               { label: t("workspace.remove"), icon: <Trash2 size={13} />, danger: true, onClick: () => void handleRemoveWorkspace(scopeGroup.workspace!) },
             ]}><MoreHorizontal size={14} /></DropdownMenu>}
@@ -1129,9 +1136,9 @@ function GitReposPage({ active = true, onOpenCommit, onOpenReport }: Props) {
               : groups.map((g) => <div key={g.key} className="repo-list-group">
                 {scopeKey === "all" && <div className="repo-list-group-heading">
                   <RepoCheckbox checked={g.projects.every((p) => selected.has(p.path))} indeterminate={g.projects.some((p) => selected.has(p.path))} disabled={batchBusy} onChange={() => toggleGroupSelection(g.projects)} label={t("workspace.selectGroup", { count: g.projects.length })} />
-                  <button type="button" className="repo-group-link" onClick={() => setScope(g.key)} disabled={batchBusy}>{g.workspace?.name ?? t("workspace.other")}<span>{g.projects.length}</span></button>
+                  <button type="button" className="repo-group-link" onClick={() => handleScopeChange(g.key)} disabled={batchBusy}>{g.name}<span>{g.projects.length}</span></button>
                   {g.workspace && <span className="repo-group-path" title={g.workspace.path}>{g.workspace.path}</span>}
-                  <button type="button" className="repo-text-button" onClick={() => onOpenReport?.({ kind: "folder", name: g.workspace?.name ?? t("workspace.other"), paths: g.projects.filter((p) => summaries[p.path]?.isGit).map((p) => p.path) })} disabled={batchBusy || !g.projects.some((p) => summaries[p.path]?.isGit)}><ClipboardList size={12} />{t("tabs.report")}</button>
+                  <button type="button" className="repo-text-button" onClick={() => onOpenReport?.(g.repo ? { kind: "repo", path: g.repo.path } : { kind: "folder", name: g.name, paths: g.projects.filter((p) => summaries[p.path]?.isGit).map((p) => p.path) })} disabled={batchBusy || !g.projects.some((p) => summaries[p.path]?.isGit)}><ClipboardList size={12} />{t("tabs.report")}</button>
                 </div>}
                 {g.projects.map(renderRow)}
               </div>)}

@@ -1,31 +1,20 @@
 import { useTranslation } from "react-i18next";
-import { Sparkles } from "lucide-react";
+import { ArrowUpRight, Bug, FilePenLine, FileSearch, GitCommitHorizontal, GitCompareArrows, Languages, ListChecks, Sparkles, Table2 } from "lucide-react";
 import type { HarnessMode, HarnessTrack } from "./harness";
 
-/** Code 轨空态：git / diff / 提交类。 */
-const CODE_EXAMPLE_KEYS = [
-  "recent",
-  "impact",
-  "uncommitted",
-  "commitMsg",
-  "error",
-  "open",
-  "model",
+const CODE_STARTERS = [
+  { key: "uncommitted", icon: GitCompareArrows },
+  { key: "impact", icon: FileSearch },
+  { key: "commitMsg", icon: GitCommitHorizontal },
+  { key: "error", icon: Bug },
 ];
-
-/** Work 轨空态：改写 / 翻译 / 表格 / 日报 / 提炼。 */
-const WORK_EXAMPLE_KEYS = [
-  "polish",
-  "translate",
-  "daily",
-  "summarize",
-  "tableAsk",
-  "rewriteMail",
-  "model",
+const WORK_STARTERS = [
+  { key: "polish", icon: FilePenLine },
+  { key: "summarize", icon: ListChecks },
+  { key: "tableAsk", icon: Table2 },
+  { key: "translate", icon: Languages },
 ];
-
-/** 对话钉住：偏纯问答，不推「改文件」。 */
-const CHAT_EXAMPLE_KEYS = ["polish", "translate", "summarize", "error", "model"];
+const CHAT_STARTERS = [WORK_STARTERS[0], WORK_STARTERS[1], WORK_STARTERS[3], CODE_STARTERS[3]];
 
 export default function AskEmpty({
   onExample,
@@ -39,11 +28,11 @@ export default function AskEmpty({
 }) {
   const { t } = useTranslation("aihub");
   const chatPinned = pinnedMode === "chat";
-  const keys = chatPinned
-    ? CHAT_EXAMPLE_KEYS
+  const starters = chatPinned
+    ? CHAT_STARTERS
     : track === "work"
-      ? WORK_EXAMPLE_KEYS
-      : CODE_EXAMPLE_KEYS;
+      ? WORK_STARTERS
+      : CODE_STARTERS;
   const titleKey = chatPinned ? "emptyHintChat" : track === "work" ? "emptyHintWork" : "emptyHint";
   const subKey = chatPinned
     ? "emptyHintSubChat"
@@ -52,20 +41,24 @@ export default function AskEmpty({
       : "emptyHintSub";
   return (
     <div className="qa-empty">
-      <Sparkles size={22} strokeWidth={1.5} className="qa-empty-icon" />
-      <p className="qa-empty-title">{t(titleKey)}</p>
-      <p className="qa-empty-sub">{t(subKey)}</p>
-      <div className="qa-examples">
-        {keys.map((key) => (
-          <button
-            key={key}
-            type="button"
-            className="qa-example"
-            onClick={() => onExample(t(`examples.${key}`))}
-          >
-            {t(`examples.${key}`)}
-          </button>
-        ))}
+      <div className="qa-welcome">
+        <div className="qa-welcome-heading">
+          <div className="qa-welcome-mark"><Sparkles size={23} strokeWidth={1.5} /></div>
+          <h1 className="qa-empty-title">{t(titleKey)}</h1>
+        </div>
+        <p className="qa-empty-sub">{t(subKey)}</p>
+        <div className="qa-starters">
+          {starters.map(({ key, icon: Icon }) => (
+            <button key={key} type="button" className="qa-starter" onClick={() => onExample(t(`examples.${key}`))}>
+              <Icon size={17} strokeWidth={1.7} className="qa-starter-icon" />
+              <span className="qa-starter-copy">
+                <span className="qa-starter-title">{t(`starters.${key}.title`)}</span>
+                <span className="qa-starter-desc">{t(`starters.${key}.desc`)}</span>
+              </span>
+              <ArrowUpRight size={14} className="qa-starter-arrow" />
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   );

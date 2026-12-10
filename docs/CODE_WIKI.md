@@ -588,7 +588,7 @@ openGroups: Set<string>       // 分组展开状态
 提示词分类仅使用标签。`promptLibrary.ts` 的 `mergePromptTags` 将旧的非通用 `scenario` 合并为标签，保存后将兼容列置 `general`，旧数据/草稿/JSON 导入共用去重转换。迁移不更改 `updated_at`，移除标签后不会在下次加载时重新出现；场景不参与模型调用或工具行为。编辑与批量操作都只修改标签。
 | `AccountQuotaPanel` | 账号额度看板 | 多服务商授权额度；工具条固定、卡片区 `.aq-board` 独立滚动；品牌图 `providerLogos.ts`；网络失败文案走 `friendly_http_error` |
 | `QuotaProviderRail` | 额度页右侧栏 | 单一「服务商与账号」列表：服务商行（未安装 / 折叠时账号数胶囊、悬停换眼睛 / `+` 添加）下挂已连接账号，有账号的服务商点行可折叠（localStorage `aq-rail-folded`）；顺序 = `QUOTA_PROVIDERS` 数组序、有账号提前，收起态同序；安装检测 = 注册表显示名 + 商店包名（`scan_store_packages`） |
-| `AiHubApp` | 天玑主窗口（`#/ai-hub`） | 流式 + 多轮 + 上下文 chip + 片段选择器 + Profile；会话上限 `MAX_AI_HUB_SESSIONS = 50`（淘汰会提示丢了哪条）、拖拽附件、Esc 分层 |
+| `AiHubApp` | 天玑主窗口（`#/ai-hub`） | 空态任务与输入成组、对话输入固定底部；工作区/会话左栏（宽窗常驻、窄窗抽屉；新对话全宽、设置/收起在左栏标题，工作区添加/管理在分区标题旁，标题展开、+ 新建；工作区选择统一左栏，主区 ContextSettings 仅配置摘要）+ 多轮流式 + Code/Work + 附件；会话范围存 `ai_hub_session_scope`，打开恢复范围；Windows canonical 路径与普通路径统一身份，工作区按路径去重；AI 助手折叠后保留左侧窄操作栏（展开/新建/设置），工具箱独立 Tab 使用完整宽度且不显示助手侧栏，切换保留草稿/侧栏/工具输入，助手快捷键不作用于工具箱；标题栏不显示会话操作；会话上限 `MAX_AI_HUB_SESSIONS = 50`（活动任务保护）、拖拽附件、Esc 分层 |
 | `AiHubBubble` | 桌面气泡（`#/ai-hub-bubble`） | 快捷唤起，全局置顶 |
 | `CursorManager` | Cursor 多账号 | 初始化 profile + 切换 + 诊断导出 |
 | `WorkBuddyManager` | WorkBuddy（侧栏已下线） | 账号池 + 签到；额度页复用扫码/签到；恢复见 AGENTS.md |
@@ -599,6 +599,8 @@ openGroups: Set<string>       // 分组展开状态
 | `VersionSwitcher` | 运行时切换 | Node.js / JDK / Maven / Python PATH 写入注册表 |
 | `PluginBrowser` | 常用站点 | 书签 + 用户脚本两个页签；弹窗浏览器打开 http(s)（脚本按 `@match` 注入）；脚本页含内置/自定义模板（增改删 + 存为模板 + JSON 分享导入导出），头部操作按容器宽度渐进收纳（`···` 兜底，预设模板常驻） |
 | `Settings` | 设置 | 主题 / 语言 / 自启 / 快捷键 / 数据导出导入 |
+
+2026-12-10 天玑重试：有可用备用时主线路最多重试 1 次，无备用最多 3 次；永久 HTTP 错误直接报出。`agent-step.retry` 保存错误类别/模型/状态/等待与切换信息，前端 `RetryStepSummary` 双语展示，旧 steps 保留原 summary；`source.modelName` 随备用切换更新。
 
 ### 7.3 弹窗组件
 
@@ -797,7 +799,7 @@ TunnelSession { id, pid, mode, local_url, public_url?, profile_id?, child }
 - **编码处理**: UTF-8 / UTF-16LE / UTF-16BE / GBK 自动识别
 - 备份目录路径白名单校验
 - `relaunch_as_admin`：PowerShell `Start-Process -Verb RunAs` 提权一个隐藏 PowerShell，它先等 1.5s 再启动本 exe（等当前实例退出，否则 single-instance 插件会把提权实例交回给旧进程）；UAC 被拒返回 Err，成功后当前实例 `app.exit(0)`
-- 前端 `HostsManager.tsx`：宽窗双栏（编辑器 + 配置 / 备份）、行号槽、`Ctrl+S` 写入、`Ctrl+/` 切换注释、「撤销修改」、与系统内容一致的配置标「当前」
+- 前端 `HostsManager.tsx`（2026-12-10）：左配置库 + 右统一编辑区，系统文件 / 保存配置直接切换；名称或域名搜索、重命名、另存、未保存切换保护。保存配置与应用系统分离，未保存可「保存并应用」；`HostsEditor.tsx` 提供行号 / 光标 / `Ctrl+S` 保存 / `Ctrl+/` 注释，`HostsBackupsModal.tsx` 按需备份管理。确认和异步动作串行防重，加载失败可重试，系统读取失败时禁写；沿用 `host_profiles` 和现有后端命令。
 
 ### 8.10 `runtime_commands.rs` — 版本切换
 

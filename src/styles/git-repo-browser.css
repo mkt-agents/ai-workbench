@@ -233,7 +233,6 @@
 .repo-row-name > button { min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text-0); font: 600 12px var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .repo-row-name > button:hover:not(:disabled) { color: var(--accent); }
 .repo-current-label { flex-shrink: 0; color: var(--accent); font-size: 10px; }
-.repo-row-path { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: var(--space-1); color: var(--text-3); font: 10px var(--font-mono); }
 .repo-row-branch { display: flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--text-2); font: 10.5px var(--font-mono); }
 .repo-row-branch > svg { flex-shrink: 0; }
 .repo-row-branch > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

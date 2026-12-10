@@ -529,6 +529,18 @@ export type AiHubBlock =
   | { kind: 'tool_use'; id: string; name: string; input: unknown }
   | { kind: 'tool_result'; toolUseId: string; output: string; isError?: boolean };
 
+/** Retry diagnostics from the model transport; optional for older saved conversations. */
+export interface AiHubRetryInfo {
+  kind: 'http' | 'connection' | 'fallback' | 'stream' | 'reasoning' | 'empty';
+  model: string;
+  nextModel?: string;
+  status?: number;
+  attempt?: number;
+  maxRetries?: number;
+  waitMs?: number;
+  outputTokens?: number;
+}
+
 /** One Q&A exchange inside a ai-hub session. */
 export interface AiHubTurn {
   role: 'user' | 'assistant';
@@ -536,7 +548,7 @@ export interface AiHubTurn {
   /** Copy and save keep the whole reply (polish, translate, summary, daily report). */
   keep?: 'whole';
   /** Tool steps from an agent turn. Not sent as the visible answer. */
-  steps?: { tool: string; status: string; summary: string; arg?: string; detail?: string }[];
+  steps?: { tool: string; status: string; summary: string; arg?: string; detail?: string; retry?: AiHubRetryInfo }[];
   /**
    * 模型可见的内容块（含 tool_use / tool_result）。有则 `turnsToMessages` 透传；
    * 旧会话没有此字段时回退到纯文本 + steps 摘要。
@@ -583,6 +595,12 @@ export interface AgentUndoFile {
 }
 
 /** A persisted ai-hub conversation (multi-turn). */
+export interface AiHubSessionScope {
+  root: string;
+  focus: string[];
+  track: 'code' | 'work';
+}
+
 export interface AiHubSession {
   id: string;
   /** Short label derived from the first question. */
@@ -592,6 +610,7 @@ export interface AiHubSession {
   total: number;
   createdAt: string;
   updatedAt: string;
+  scope?: AiHubSessionScope | null;
 }
 
 export interface AiHubContextInfo {

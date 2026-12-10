@@ -13,11 +13,46 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
     CREATE TABLE IF NOT EXISTS ai_hub_transcript (
         session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, message TEXT NOT NULL,
         PRIMARY KEY(session_id, ordinal)
+    );
+    CREATE TABLE IF NOT EXISTS ai_hub_session_scope (
+        session_id TEXT PRIMARY KEY, scope TEXT NOT NULL
     );")?;
     if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_hub_transcript_state') WHERE name = 'usage')", [], |row| row.get::<_, bool>(0))? {
         conn.execute("ALTER TABLE ai_hub_transcript_state ADD COLUMN usage TEXT", [])?;
     }
     Ok(())
+}
+
+/// Stored separately from legacy session rows, so imports and transcript migration stay compatible.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionScope {
+    root: String,
+    #[serde(default)]
+    focus: Vec<String>,
+    #[serde(default)]
+    track: String,
+}
+
+fn session_scope(conn: &Connection, id: &str) -> rusqlite::Result<Option<SessionScope>> {
+    let stored: Option<String> = conn.query_row(
+        "SELECT scope FROM ai_hub_session_scope WHERE session_id = ?1", [id], |row| row.get(0),
+    ).optional()?;
+    if let Some(raw) = stored {
+        return Ok(serde_json::from_str(&raw).ok());
+    }
+    // Old desktop Code tasks already know their exact workspace. Never infer from a title.
+    let tasks_exist: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_tasks')", [], |row| row.get(0))?;
+    if !tasks_exist { return Ok(None); }
+    let task: Option<(String, String)> = conn.query_row(
+        "SELECT workspace, services FROM agent_tasks WHERE session_id = ?1 ORDER BY updated_at DESC, task_id DESC LIMIT 1",
+        [id], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?;
+    Ok(task.filter(|(root, _)| !root.trim().is_empty()).map(|(root, services)| {
+        let mut focus: Vec<String> = serde_json::from_str(&services).unwrap_or_default();
+        if focus.is_empty() { focus.push(root.clone()); }
+        SessionScope { root, focus, track: "code".into() }
+    }))
 }
 
 fn sql_error(error: serde_json::Error) -> rusqlite::Error {
@@ -164,6 +199,7 @@ pub(crate) struct Session {
     created_at: String,
     updated_at: String,
     total: usize,
+    scope: Option<SessionScope>,
 }
 
 fn list(conn: &Connection) -> rusqlite::Result<Vec<Session>> {
@@ -177,6 +213,7 @@ fn list(conn: &Connection) -> rusqlite::Result<Vec<Session>> {
                 created_at: r.get(3)?,
                 updated_at: r.get(4)?,
                 total: 0,
+                scope: None,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -189,6 +226,7 @@ fn list(conn: &Connection) -> rusqlite::Result<Vec<Session>> {
             }
         }
         session.total = length(&tx, &session.id)?;
+        session.scope = session_scope(&tx, &session.id)?;
     }
     tx.commit()?;
     Ok(sessions)
@@ -253,6 +291,7 @@ pub(crate) fn prune(conn: &Connection) -> rusqlite::Result<()> {
         [],
     )?;
     conn.execute("DELETE FROM ai_hub_transcript_state WHERE session_id NOT IN (SELECT id FROM ai_hub_sessions)", [])?;
+    conn.execute("DELETE FROM ai_hub_session_scope WHERE session_id NOT IN (SELECT id FROM ai_hub_sessions)", [])?;
     Ok(())
 }
 
@@ -349,6 +388,7 @@ pub(crate) async fn agent_session_save(
     title: String,
     updated_at: String,
     create: bool,
+    scope: Option<SessionScope>,
 ) -> Result<Vec<String>, String> {
     desktop(&window)?;
     db(app, move |conn| {
@@ -356,6 +396,9 @@ pub(crate) async fn agent_session_save(
             let tx = conn.unchecked_transaction()?;
             if create {
                 tx.execute("INSERT INTO ai_hub_sessions(id,title,task,turns,created_at,updated_at) VALUES (?1,?2,'none','[]',?3,?3)", params![id, title, updated_at])?;
+                if let Some(scope) = scope.as_ref() {
+                    tx.execute("INSERT INTO ai_hub_session_scope(session_id,scope) VALUES (?1,?2)", params![id, serde_json::to_string(scope).map_err(sql_error)?])?;
+                }
             } else {
                 tx.execute("UPDATE ai_hub_sessions SET title = ?2, updated_at = ?3 WHERE id = ?1", params![id,title,updated_at])?;
             }
@@ -621,5 +664,37 @@ mod tests {
         assert_eq!(reopened.total_input_tokens, Some(25241));
         assert_eq!(reopened.budget.unwrap().effective_window, 1000000);
         assert_eq!(reopened.usage_kind.as_deref(), Some("request"));
+    }
+
+    #[test]
+    fn session_scope_survives_reopen_and_is_pruned_with_session() {
+        let db = database(&[]);
+        assert!(list(&db).unwrap()[0].scope.is_none());
+        let scope = SessionScope { root: "D:/projects/app".into(), focus: vec!["ws:7".into()], track: "work".into() };
+        db.execute("INSERT INTO ai_hub_session_scope VALUES ('s', ?1)", [serde_json::to_string(&scope).unwrap()]).unwrap();
+        init(&db).unwrap();
+        let restored = list(&db).unwrap().remove(0).scope.unwrap();
+        assert_eq!(restored.root, scope.root);
+        assert_eq!(restored.focus, scope.focus);
+        assert_eq!(restored.track, "work");
+        db.execute("DELETE FROM ai_hub_sessions WHERE id = 's'", []).unwrap();
+        prune(&db).unwrap();
+        assert!(session_scope(&db, "s").unwrap().is_none());
+    }
+
+    #[test]
+    fn legacy_task_scope_is_exact_and_explicit_scope_takes_precedence() {
+        let db = database(&[]);
+        db.execute_batch("CREATE TABLE agent_tasks (task_id TEXT, session_id TEXT, workspace TEXT, services TEXT, updated_at INTEGER);
+            INSERT INTO agent_tasks VALUES ('t1','s','D:/old','[]',1);
+            INSERT INTO agent_tasks VALUES ('t2','s','D:/current','[\"D:/current/api\",\"D:/current/web\"]',2);").unwrap();
+        let old = session_scope(&db, "s").unwrap().unwrap();
+        assert_eq!(old.root, "D:/current");
+        assert_eq!(old.focus, vec!["D:/current/api", "D:/current/web"]);
+        let explicit = SessionScope { root: String::new(), focus: vec![], track: "work".into() };
+        db.execute("INSERT INTO ai_hub_session_scope VALUES ('s', ?1)", [serde_json::to_string(&explicit).unwrap()]).unwrap();
+        let stored = session_scope(&db, "s").unwrap().unwrap();
+        assert!(stored.root.is_empty());
+        assert_eq!(stored.track, "work");
     }
 }

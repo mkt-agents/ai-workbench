@@ -1,6 +1,10 @@
 /** Normalize path for comparison: unify separators, strip trailing slash (keep drive root). */
 export function normalizePath(path: string): string {
   let p = path.replace(/\\/g, "/").trim();
+  // Rust canonicalize returns Windows extended-length paths. They identify the
+  // same directory as picker/git paths; UNC keeps its leading server/share pair.
+  if (/^\/\/\?\/UNC\//i.test(p)) p = `//${p.slice(8)}`;
+  else if (/^\/\/\?\/[a-z]:\//i.test(p)) p = p.slice(4);
   if (p.length > 1 && p.endsWith("/")) {
     p = p.replace(/\/+$/, "");
   }
@@ -25,7 +29,7 @@ export function projectNameFromPath(path: string): string {
 }
 
 /**
- * Pick the longest workspace root that contains `repoPath`.
+ * Pick the longest workspace root equal to or containing `repoPath`.
  * Returns workspace id/path or null if none match.
  */
 export function findWorkspaceForRepo<T extends { path: string }>(
@@ -35,7 +39,7 @@ export function findWorkspaceForRepo<T extends { path: string }>(
   let best: T | null = null;
   let bestLen = -1;
   for (const ws of workspaces) {
-    if (!isPathUnder(repoPath, ws.path)) continue;
+    if (pathKey(repoPath) !== pathKey(ws.path) && !isPathUnder(repoPath, ws.path)) continue;
     const len = pathKey(ws.path).length;
     if (len > bestLen) {
       best = ws;

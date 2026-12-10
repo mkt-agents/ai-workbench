@@ -50,9 +50,8 @@
 .repo-filter { font-size: 11.5px; }
 .repo-filter > span { min-width: 16px; padding-inline: var(--space-1); border-radius: var(--radius-sm); background: var(--overlay-2); font-variant-numeric: tabular-nums; }
 .repo-list-columns { min-height: 32px; }
-.repo-row { min-height: 62px; padding-block: var(--space-2); }
+.repo-row { min-height: 48px; padding-block: var(--space-2); }
 .repo-row-name > button { font-size: 12px; font-weight: 500; }
-.repo-row-path { margin-top: 5px; }
 .repo-row-account small { display: none; }
 .repo-row-account .is-danger small { display: block; }
 .repo-row-actions .btn-secondary { border-color: transparent; background: transparent; }
@@ -64,7 +63,6 @@
 .git-manager-body .page-scrollable.git-commit-page { position: relative; overflow: hidden; gap: var(--space-2); container: git-editor / inline-size; }
 .git-commit-page > .toast { top: var(--space-4); right: var(--space-6); left: auto; bottom: auto; transform: none; max-width: min(440px, 85%); }
 .git-commit-identity, .git-commit-branch { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
-.cl-toolbar .git-commit-identity { margin-right: auto; }
 .git-commit-current-repo { max-width: 170px; color: var(--text-1); font-size: 11px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .git-commit-branch { color: var(--text-3); font: 11px var(--font-mono); max-width: 220px; }
 .git-commit-branch span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -73,7 +71,7 @@
 .git-commit-page .commit-changelist { min-height: 0; flex: 1; gap: var(--space-2); }
 .git-commit-page .cl-toolbar { padding: var(--space-2); border-radius: var(--radius-lg); gap: var(--space-2); background: var(--overlay-1); }
 .cl-toolbar .commit-batch-filter { max-width: 180px; }
-.cl-toolbar > .repos-batch-count { background: transparent; font-size: 11px; color: var(--text-3); font-weight: 400; }
+.cl-toolbar > .repos-batch-count { margin-left: auto; background: transparent; font-size: 11px; color: var(--text-3); font-weight: 400; }
 .cl-toolbar .cl-search { margin-left: 0; }
 .cl-editor-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 0.95fr) minmax(0, 2fr); grid-template-rows: minmax(0, 1fr) auto; gap: var(--space-2) var(--space-3); }
 .cl-editor-workspace > .cl-split { display: contents; }
@@ -118,6 +116,8 @@
 .git-reports-page .tr-tree { border: 1px solid var(--border-subtle); padding: var(--space-2); background: var(--overlay-1); border-radius: var(--radius-lg); overflow: hidden; }
 .tr-tree-toolbar { flex-shrink: 0; padding: var(--space-2) var(--space-1) var(--space-3); }
 .tr-tree-toolbar > span { display: block; margin-bottom: var(--space-2); color: var(--text-3); font-size: 11px; font-weight: 500; }
+.tr-tree-standalone { display: flex; min-width: 0; }
+.tr-tree-standalone > .tr-tree-repo { padding-left: var(--space-2); }
 .git-report-search { display: flex; align-items: center; gap: var(--space-2); height: 30px; padding: 0 var(--space-2); background: var(--input-bg); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); color: var(--text-3); }
 .git-report-search input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text-0); font: 11px var(--font-sans); }
 .git-report-search button { padding: 0; border: 0; background: transparent; color: var(--text-3); cursor: pointer; }

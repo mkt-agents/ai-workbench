@@ -857,8 +857,8 @@
     "noWorkspacesMatch": "没有匹配的工作区"
   },
   "studio": {
-    "title": "Git 工作台",
-    "views": "Git 工作台导航",
+    "title": "代码仓库",
+    "views": "代码仓库导航",
     "identityPicker": "切换提交身份",
     "workspaceScope": "选择工作区",
     "editorView": "编辑区域",

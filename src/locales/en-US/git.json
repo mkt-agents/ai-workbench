@@ -857,8 +857,8 @@
     "noWorkspacesMatch": "No matching workspaces"
   },
   "studio": {
-    "title": "Git Workspace",
-    "views": "Git workspace navigation",
+    "title": "Code Repositories",
+    "views": "Code repositories navigation",
     "identityPicker": "Switch commit identity",
     "workspaceScope": "Select workspace",
     "editorView": "Editor view",

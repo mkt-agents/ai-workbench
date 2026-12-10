@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AIModelConfig, AiHubContextInfo, AiHubPlanStep, AiHubTranscriptPage, AiHubTurn } from "../../core/types";
+import type { AIModelConfig, AiHubContextInfo, AiHubPlanStep, AiHubRetryInfo, AiHubTranscriptPage, AiHubTurn } from "../../core/types";
 import { recordAiUsage } from "../../lib/aiUsage";
 import {
   formatAttachmentsBlock,
@@ -54,6 +54,7 @@ export type AgentStep = {
   detail: string;
   /** Call argument from the backend, so the row can render in the UI language. */
   arg?: string;
+  retry?: AiHubRetryInfo;
 };
 
 /** The model's checklist for the round in flight (`update_plan`). */
@@ -188,6 +189,7 @@ function appendTurn(
     summary: s.summary,
     ...(s.arg ? { arg: s.arg } : {}),
     ...(s.detail ? { detail: s.detail.slice(0, STEP_DETAIL_KEEP) } : {}),
+    ...(s.retry ? { retry: s.retry } : {}),
   }));
   // 工具块进会话：下一轮 messages 能看见上一轮调过什么、拿到了什么。
   const blocks = stepsToBlocks(answer, kept);
@@ -707,7 +709,7 @@ export function useAskStream(opts: AskStreamOptions) {
           };
           setSource((prev) =>
             prev
-              ? { ...prev, elapsedMs, promptTokens, completionTokens, estimatedTokens, ...telemetry }
+              ? { ...prev, modelName: payload.usedModel || prev.modelName, elapsedMs, promptTokens, completionTokens, estimatedTokens, ...telemetry }
               : prev
           );
           const finalText = landText(stripThinking(full));
@@ -779,10 +781,15 @@ export function useAskStream(opts: AskStreamOptions) {
           summary: string;
           detail: string;
           arg?: string;
+          retry?: AiHubRetryInfo;
         }>("agent-step", (event) => {
           const payload = event.payload;
           if (!payload || payload.id !== reqId || streamIdRef.current !== myGen) return;
           if (payload.status !== "running") setAgentApproval(null);
+          if (payload.retry?.kind === "fallback" && payload.retry.nextModel) {
+            const modelName = payload.retry.nextModel;
+            setSource((previous) => previous ? { ...previous, modelName } : previous);
+          }
           rememberSteps((prev) => {
             const last = prev[prev.length - 1];
             const step: AgentStep = {
@@ -791,7 +798,8 @@ export function useAskStream(opts: AskStreamOptions) {
               summary: payload.summary,
               detail: payload.detail || "",
               // The final status arrives as its own event: carry the argument over.
-              arg: payload.arg || last?.arg,
+              arg: payload.arg || (last?.tool === payload.tool && last.status === "running" ? last.arg : undefined),
+              ...(payload.retry ? { retry: payload.retry } : {}),
             };
             if (last && last.tool === step.tool && last.status === "running" && last.summary === step.summary) {
               return [...prev.slice(0, -1), step];

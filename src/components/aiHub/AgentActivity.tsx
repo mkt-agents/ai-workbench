@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { Check, ChevronRight, GitMerge, ListChecks, Loader2, ShieldAlert, Timer, Undo2 } from "lucide-react";
-import type { AgentUndoFile } from "../../core/types";
+import type { AgentUndoFile, AiHubRetryInfo } from "../../core/types";
+import RetryStepSummary from "./RetryStepSummary";
 import { useGlobalStore } from "../../core/store";
 import { writeStoredString } from "../../core/localState";
 import { GIT_SUBTAB_KEY } from "../GitManager";
@@ -26,16 +27,15 @@ async function openCommitPage() {
   }
 }
 
-type StepLike = { tool: string; status: string; summary: string; arg?: string; detail?: string };
+type StepLike = { tool: string; status: string; summary: string; arg?: string; detail?: string; retry?: AiHubRetryInfo };
 
 /** Tools that drive the screen; the hub shows a "operating the computer" banner while they run. */
 export const COMPUTER_TOOL_NAMES = ["screenshot", "mouse", "keyboard", "wait"];
 
-/** Non-tool steps whose text is a fixed message → translated here, kept Chinese in `summary`. */
+/** Fixed non-tool messages. Retry steps carry their own reason and model information. */
 const NOTICE_KEYS: Record<string, string> = {
   conflict: "agent.conflictNote",
   notice: "agent.toolsUnsupported",
-  retry: "agent.retryNote",
 };
 
 function StepList({ steps }: { steps: StepLike[] }) {
@@ -68,7 +68,7 @@ function StepList({ steps }: { steps: StepLike[] }) {
         const detail = step.detail?.trim();
         const isOpen = open.has(i);
         return (
-          <li key={`${step.tool}-${i}`} className={`qa-agent-step is-${step.status}`}>
+          <li key={`${step.tool}-${i}`} className={`qa-agent-step is-${step.status}${step.tool === "retry" ? " is-retry" : ""}`}>
             <button
               type="button"
               className="qa-agent-step-row"
@@ -84,7 +84,8 @@ function StepList({ steps }: { steps: StepLike[] }) {
                   Conflict / notice steps never have an argument — their text is a fixed
                   message, so it lives here instead of as a Rust string. */}
               <span className="qa-agent-summary" title={step.summary}>
-                {step.arg?.trim() || (NOTICE_KEYS[step.tool] ? t(NOTICE_KEYS[step.tool]) : step.summary)}
+                {step.tool === "retry" ? <RetryStepSummary retry={step.retry} summary={step.summary} />
+                  : step.arg?.trim() || (NOTICE_KEYS[step.tool] ? t(NOTICE_KEYS[step.tool]) : step.summary)}
               </span>
             </button>
             {detail && isOpen && <DetailBlock text={detail} />}

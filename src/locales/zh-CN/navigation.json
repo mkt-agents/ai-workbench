@@ -11,7 +11,7 @@
   "workbuddy": "WorkBuddy",
   "accountQuota": "账号配额",
   "versionManagement": "工程管理",
-  "gitManagement": "Git 工作台",
+  "gitManagement": "代码仓库",
   "runtimeVersion": "环境变量",
   "reverseDocs": "逆向工程",
   "networkManagement": "网络管理",

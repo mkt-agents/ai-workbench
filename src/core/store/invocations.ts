@@ -6,7 +6,7 @@
  * separate from the store's business logic makes both easier to read.
  */
 import { tauriInvoke } from './helpers';
-import type { AiHubSession, AiHubTranscriptPage, AiHubTurn, ModelBudget } from '../types';
+import type { AiHubSession, AiHubSessionScope, AiHubTranscriptPage, AiHubTurn, ModelBudget } from '../types';
 import type { AIModelConfig, AgentUndoFile, DshInstance, DshMirrorReport, DshModelCatalog, GitBranchList, GitPendingCommits, GitConflictFile, GitMergeState, GitRepoSummary, GitScannedRepo, GitStatusEntry, InstallableVersion, RuntimeKind, RuntimeSwitchPlan, RuntimeSwitchResult, RuntimeVersion, InstalledAppInfo, PortListener, PortKillResult, ReleaseInfo, DownloadedInstaller, DesktopWindowInfo, DesktopWindowCandidate, DesktopRelayoutResult, DesktopRunningApp } from '../types';
 import type {
   AiResult,
@@ -239,6 +239,7 @@ export interface Invocations {
   invokeIsAdmin: () => Promise<boolean>;
   invokeRelaunchAsAdmin: () => Promise<void>;
   invokeWriteSystemHosts: (content: string) => Promise<string>;
+  invokeBackupHostsNow: () => Promise<string>;
   invokeListHostBackups: () => Promise<Array<{ path: string; name: string }>>;
   invokeRestoreHostBackup: (path: string) => Promise<string>;
   invokeDeleteHostBackup: (path: string) => Promise<void>;
@@ -603,6 +604,7 @@ export const invocations: Invocations = {
   invokeIsAdmin: () => tauriInvoke<boolean>('is_admin'),
   invokeRelaunchAsAdmin: () => tauriInvoke<void>('relaunch_as_admin'),
   invokeWriteSystemHosts: (content: string) => tauriInvoke<string>('write_system_hosts', { content }),
+  invokeBackupHostsNow: () => tauriInvoke<string>('backup_hosts_now'),
   invokeListHostBackups: () => tauriInvoke<{ path: string; name: string }[]>('list_host_backups'),
   invokeRestoreHostBackup: (path: string) => tauriInvoke<string>('restore_host_backup', { path }),
   invokeDeleteHostBackup: (path: string) => tauriInvoke<void>('delete_host_backup', { path }),
@@ -759,6 +761,6 @@ export const pageAiHubSession = (id: string, before?: number) =>
   tauriInvoke<AiHubTranscriptPage>("agent_session_page", { id, before });
 export const editAiHubSession = (id: string, revision: number, from: number, turns: AiHubTurn[]) =>
   tauriInvoke<number>("agent_session_edit", { input: { id, revision, from, turns, updatedAt: new Date().toISOString() } });
-export const saveAiHubSession = (id: string, title: string, create: boolean) =>
-  tauriInvoke<string[]>("agent_session_save", { id, title, create, updatedAt: new Date().toISOString() });
+export const saveAiHubSession = (id: string, title: string, create: boolean, scope?: AiHubSessionScope) =>
+  tauriInvoke<string[]>("agent_session_save", { id, title, create, scope: scope ?? null, updatedAt: new Date().toISOString() });
 export const removeAiHubSessions = (ids: string[]) => tauriInvoke<void>("agent_session_delete", { ids });

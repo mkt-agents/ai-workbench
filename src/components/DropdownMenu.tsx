@@ -115,7 +115,7 @@ export default function DropdownMenu({
   useEffect(() => {
     if (!open || !portal) return;
     const closeOnMove = (e: Event) => {
-      if (!menuRef.current?.contains(e.target as Node)) changeOpen(false);
+      if (!(e.target instanceof Node) || !menuRef.current?.contains(e.target)) changeOpen(false);
     };
     window.addEventListener("scroll", closeOnMove, true);
     window.addEventListener("resize", closeOnMove);

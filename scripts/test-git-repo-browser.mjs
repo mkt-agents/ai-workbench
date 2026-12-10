@@ -64,4 +64,40 @@ assert.equal(buildRepoBrowser({ ...input, filter: "attention" }).visiblePaths.si
 assert.deepEqual(partitionRepoSelection(new Set(projects.map((p) => p.path)), new Set([projects[1].path])),
   { paths: [projects[1].path], hiddenCount: 3 }, "Hidden repos must never enter a batch");
 assert.equal(projects[0].name, "api", "Browsing must not mutate persisted projects");
+
+const { buildRepoGroups, repoScopeForPath, projectsInRepoScope } = load("src/core/repoGroups.ts");
+const { findWorkspaceForRepo } = load("src/core/pathUtils.ts");
+const rootWorkspace = { id: 9, name: "workspace alias", path: "D:/standalone/root" };
+const rootRepo = { id: 9, name: "root-repo", path: "d:\\standalone\\root\\" };
+assert.equal(findWorkspaceForRepo(rootRepo.path, [rootWorkspace])?.id, 9,
+  "A workspace that is itself a repository owns that root repository");
+const grouped = buildRepoGroups([...workspaces, rootWorkspace], [...projects, rootRepo]);
+assert.equal(grouped.some((g) => g.key === "other"), false, "There is no other-repositories group");
+const rootGroup = grouped.find((g) => g.key === "ws-9");
+assert.equal(rootGroup.name, "root-repo", "A repository workspace uses the repository name");
+assert.equal(rootGroup.repo?.path, rootRepo.path, "A repository workspace can be selected directly");
+assert.deepEqual(rootGroup.projects, [rootRepo]);
+const standalone = grouped.find((g) => g.repo?.path === projects[3].path);
+assert.equal(standalone.name, "notes", "Unassigned repositories get individual named entries");
+assert.deepEqual(standalone.projects, [projects[3]]);
+assert.equal(new Set(grouped.flatMap((g) => g.projects.map((p) => p.path))).size, projects.length + 1,
+  "Every repository remains reachable exactly once");
+assert.equal(repoScopeForPath(rootRepo.path, grouped), rootGroup.key);
+assert.equal(repoScopeForPath(projects[3].path, grouped), standalone.key);
+assert.deepEqual(projectsInRepoScope(standalone.key, grouped), [projects[3]],
+  "A standalone commit scope cannot include other unassigned repositories");
+assert.deepEqual(buildRepoGroups([], []), [], "An empty database has no synthetic other entry");
+assert.equal(buildRepoGroups([], [projects[3]])[0].name, "notes");
+const unassigned = [projects[3], { id: 10, path: "D:/else/readme" }];
+assert.deepEqual(buildRepoGroups([], unassigned).map((g) => g.name), ["notes", "readme"],
+  "Each standalone repository has a name, including path-derived names");
+assert.equal(buildRepoBrowser({ ...input, scope: "other" }).scopeKey, standalone.key,
+  "A saved other scope migrates to the only standalone repository");
+assert.equal(buildRepoBrowser({ ...input, projects: [...projects, rootRepo], workspaces: [...workspaces, rootWorkspace], scope: "other", currentPath: rootRepo.path }).scopeKey, "ws-9",
+  "A formerly ungrouped root repository migrates to its matching workspace");
+assert.deepEqual([...buildRepoBrowser({ ...input, scope: standalone.key }).visiblePaths], [projects[3].path]);
+const rootAndChild = buildRepoGroups([rootWorkspace], [rootRepo, { id: 11, name: "child", path: "D:/standalone/root/child" }]);
+assert.equal(rootAndChild[0].name, "root-repo");
+assert.equal(rootAndChild[0].repo, null, "A workspace containing multiple repos keeps folder scope");
+assert.equal(buildRepoGroups(workspaces, projects, "api").flatMap((g) => g.projects).length, 1);
 console.log("Git repo browser: status, scope, search, counts and safe selection passed");

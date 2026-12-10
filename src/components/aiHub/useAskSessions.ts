@@ -2,7 +2,7 @@ import { editAiHubSession, pageAiHubSession } from "../../core/store/invocations
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useGlobalStore } from "../../core/store";
-import type { AiHubTurn } from "../../core/types";
+import type { AiHubSessionScope, AiHubTurn } from "../../core/types";
 import { makeTitle } from "./config";
 
 export type AskSessionsOptions = {
@@ -14,6 +14,7 @@ export type AskSessionsOptions = {
   /** Called when the currently-open session is deleted. */
   onRemovedActive: () => void;
   flushTranscript: (id: string) => Promise<void>;
+  scope: AiHubSessionScope;
 };
 
 /** Persistence of ai-hub chat sessions (SQLite `ai_hub_sessions`). */
@@ -29,10 +30,10 @@ export function useAskSessions(opts: AskSessionsOptions) {
 
   const ensureSession = useCallback(async (firstQuestion: string) => {
     const id = `qas-${crypto.randomUUID()}`;
-    const evicted = await saveAiHubSession(id, makeTitle(firstQuestion, t("newChat")), true);
+    const evicted = await saveAiHubSession(id, makeTitle(firstQuestion, t("newChat")), true, opts.scope);
     if (evicted.length) onNotice(t("historyEvicted", { names: evicted.slice(0, 3).join("、"), n: evicted.length }));
     return id;
-  }, [onNotice, t, saveAiHubSession]);
+  }, [onNotice, t, saveAiHubSession, opts.scope]);
 
   const persistTurns = useCallback(async (id: string, revision: number, from: number, turns: AiHubTurn[]) => {
     const nextRevision = await editAiHubSession(id, revision, from, turns);
@@ -163,20 +164,6 @@ export function useAskSessions(opts: AskSessionsOptions) {
     } catch (e) { setError(String(e)); }
   };
 
-  /** Relative "n minutes ago" label for the session list. */
-  const relativeTime = useCallback((iso: string): string => {
-    const then = new Date(iso).getTime();
-    if (!Number.isFinite(then)) return "";
-    const minutes = Math.floor((Date.now() - then) / 60000);
-    if (minutes < 1) return t("justNow");
-    if (minutes < 60) return t("minutesAgo", { n: minutes });
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return t("hoursAgo", { n: hours });
-    const days = Math.floor(hours / 24);
-    if (days < 7) return t("daysAgo", { n: days });
-    return new Date(then).toLocaleDateString();
-  }, [t]);
-
   return {
     aiHubSessions,
     ensureSession,
@@ -186,6 +173,5 @@ export function useAskSessions(opts: AskSessionsOptions) {
     renameSession,
     exportActiveSession,
     exportAllSessions,
-    relativeTime,
   };
 }

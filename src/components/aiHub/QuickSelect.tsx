@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
-import { Check } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Check, Search } from "lucide-react";
+import { useTranslation } from "react-i18next";
 
 export type QuickOption = { value: string; label: string; short?: string };
 
@@ -39,9 +40,21 @@ export default function QuickSelect({
   open,
   onToggle,
 }: Props) {
+  const { t } = useTranslation("aihub");
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const listId = useId();
+  const normalizedQuery = query.trim().toLowerCase();
+  const visible = options.filter((option) => option.label.toLowerCase().includes(normalizedQuery));
   const current = options.find((o) => o.value === value);
   const triggerLabel = (current?.short ?? current?.label) || placeholder || "";
   const selectedRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    searchRef.current?.focus();
+  }, [open]);
   // Long model lists scroll the current pick into view when the popover opens.
   useEffect(() => {
     const el = selectedRef.current;
@@ -53,11 +66,12 @@ export default function QuickSelect({
     else if (bottom > list.scrollTop + list.clientHeight) {
       list.scrollTop = bottom - list.clientHeight;
     }
-  }, [open]);
+  }, [open, query]);
   return (
     <div className={className ? `qa-focus ${className}` : "qa-focus"}>
       <button
         type="button"
+        ref={triggerRef}
         className={`${ghost ? "qa-chip-btn" : "input-field qa-focus-btn"}${open ? " is-open" : ""}`}
         onClick={onToggle}
         title={title || current?.label || placeholder}
@@ -68,9 +82,40 @@ export default function QuickSelect({
         <span className="qa-focus-caret">▾</span>
       </button>
       {open && (
-        <div className={`qa-focus-pop${alignLeft ? " is-left" : ""}${dropUp ? " is-up" : ""}`} role="listbox">
-          <div className="qa-focus-list">
-            {options.map((o) => {
+        <div
+          className={`qa-focus-pop${alignLeft ? " is-left" : ""}${dropUp ? " is-up" : ""}`}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              onToggle();
+              triggerRef.current?.focus();
+            }
+            if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+            e.preventDefault();
+            const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+            if (items.length === 0) return;
+            const index = items.indexOf(document.activeElement as HTMLButtonElement);
+            const next = index < 0 ? (e.key === "ArrowDown" ? 0 : items.length - 1)
+              : (index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+            items[next]?.focus();
+          }}
+        >
+          <label className="qa-ctx-filter">
+            <Search size={12} />
+            <input
+              ref={searchRef}
+              className="input-field"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t("modelSearch")}
+              aria-label={t("modelSearch")}
+              aria-controls={listId}
+            />
+          </label>
+          <div id={listId} className="qa-focus-list" role="listbox">
+            {visible.map((o) => {
               const on = o.value === value;
               return (
                 <button
@@ -83,6 +128,7 @@ export default function QuickSelect({
                   onClick={() => {
                     onChange(o.value);
                     onToggle();
+                    triggerRef.current?.focus();
                   }}
                 >
                   <span className={`qa-focus-check${on ? " on" : ""}`}>{on && <Check size={11} />}</span>
@@ -92,6 +138,7 @@ export default function QuickSelect({
                 </button>
               );
             })}
+            {visible.length === 0 && <span className="ai-hub-hint">{t("modelNoMatch")}</span>}
           </div>
         </div>
       )}

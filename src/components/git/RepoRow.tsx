@@ -41,10 +41,9 @@ export default function RepoRow({ project, summary, preset, current, checked, bu
       <div className="repo-row-select"><RepoCheckbox checked={checked} disabled={busy} onChange={onCheck} label={t("browser.selectRepo", { name })} /></div>
       <div className="repo-row-identity">
         <div className="repo-row-name">
-          <button type="button" onClick={onSelect} disabled={busy || !s?.isGit} title={t("workbench.use")}>{name}</button>
+          <button type="button" onClick={onSelect} disabled={busy || !s?.isGit} title={`${name}\n${project.path}`}>{name}</button>
           {current && <span className="repo-current-label">{t("workbench.current")}</span>}
         </div>
-        <span className="repo-row-path" title={project.path}>{project.path}</span>
       </div>
       <div className="repo-row-branch" title={s?.branch}>
         <GitBranch size={13} aria-hidden /><span>{s?.isGit ? s.branch || t("browser.noBranch") : "—"}</span>

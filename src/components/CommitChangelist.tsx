@@ -35,7 +35,8 @@ import {
   releaseRepos,
   reposLoaded,
 } from "../core/gitCache";
-import { findWorkspaceForRepo, pathKey, projectNameFromPath } from "../core/pathUtils";
+import { pathKey, projectNameFromPath } from "../core/pathUtils";
+import { buildRepoGroups, projectsInRepoScope, repoScopeForPath } from "../core/repoGroups";
 import { isPushable } from "../core/gitPushScope";
 import { pushOneWithRecovery, type PushRecoveryDeps } from "../core/batchPush";
 import { recordAiUsage } from "../lib/aiUsage";
@@ -150,35 +151,6 @@ function isRepoDirty(
     statuses[path] ||
     Object.entries(statuses).find(([p]) => pathKey(p) === key)?.[1];
   return !!s?.isGit && ((s.dirtyCount ?? 0) > 0 || (statusEntries?.length ?? 0) > 0);
-}
-
-/** A workspace id, or "other". Null when there are no groups yet — the list stays unscoped. */
-function scopeFilterForRepo<T extends { id: number; path: string }>(
-  repoPath: string | undefined,
-  workspaces: T[]
-): string | null {
-  if (workspaces.length === 0) return null;
-  if (repoPath) {
-    const ws = findWorkspaceForRepo(repoPath, workspaces);
-    if (ws) return `ws-${ws.id}`;
-    return "other";
-  }
-  return `ws-${workspaces[0].id}`;
-}
-
-function projectsInFilter<T extends { id: number; path: string }>(
-  filter: string,
-  projects: RecentProject[],
-  workspaces: T[]
-): RecentProject[] {
-  if (filter === "all") return projects;
-  if (filter === "other") {
-    return projects.filter((p) => !findWorkspaceForRepo(p.path, workspaces));
-  }
-  const wsId = Number(filter.replace(/^ws-/, ""));
-  const ws = workspaces.find((w) => w.id === wsId);
-  if (!ws) return projects;
-  return projects.filter((p) => findWorkspaceForRepo(p.path, [ws])?.id === ws.id);
 }
 
 /** Keep the focused repo when it already sits in the scope; otherwise prefer a dirty one. */
@@ -498,27 +470,24 @@ function CommitChangelist({
     [aiModels]
   );
 
-  const scopedProjects = useMemo(
-    () => projectsInFilter(filter, scanProjects, gitWorkspaces),
-    [filter, gitWorkspaces, scanProjects]
-  );
+  const scopeGroups = useMemo(() => buildRepoGroups(gitWorkspaces, scanProjects), [gitWorkspaces, scanProjects]);
+  const scopedProjects = useMemo(() => projectsInRepoScope(filter, scopeGroups), [filter, scopeGroups]);
 
-  const filterIsGroup =
-    filter === "other" || gitWorkspaces.some((w) => filter === `ws-${w.id}`);
+  const filterIsGroup = scopeGroups.some((g) => g.key === filter);
 
   // "全部仓库" is gone. A saved "all" (or a deleted group) lands on the current repo's group.
   useEffect(() => {
-    if (gitWorkspaces.length === 0 || filterIsGroup) return;
-    const next = scopeFilterForRepo(currentGitRepo, gitWorkspaces);
+    if (scopeGroups.length === 0 || filterIsGroup) return;
+    const next = repoScopeForPath(currentGitRepo, scopeGroups);
     if (next) setFilter(next);
-  }, [filterIsGroup, gitWorkspaces, currentGitRepo]);
+  }, [filterIsGroup, scopeGroups, currentGitRepo]);
 
   // The dropdown is a workspace scope. The header "当前" and the identity row
   // follow it, so picking car-trade stops showing a repo that lives elsewhere.
   useEffect(() => {
     if (!active) return;
     if (focusRequest && consumedFocus.current !== focusRequest.id) {
-      const next = scopeFilterForRepo(focusRequest.path, gitWorkspaces);
+      const next = repoScopeForPath(focusRequest.path, scopeGroups);
       if (next && next !== filter) {
         setFilter(next);
         return;
@@ -546,7 +515,7 @@ function CommitChangelist({
     closeDiff,
     filter,
     scopedProjects,
-    gitWorkspaces,
+    scopeGroups,
     currentGitRepo,
     summaries,
     statuses,
@@ -1987,19 +1956,16 @@ function CommitChangelist({
         <Select
           className="input-field commit-batch-filter"
           aria-label={t("studio.workspaceScope")}
-          value={filterIsGroup ? filter : scopeFilterForRepo(currentGitRepo, gitWorkspaces) ?? "other"}
+          value={filterIsGroup ? filter : repoScopeForPath(currentGitRepo, scopeGroups) ?? ""}
           onValueChange={value => setFilter(value)}
-          disabled={busy || gitWorkspaces.length === 0}
-          hidden={gitWorkspaces.length === 0}
+          disabled={busy || scopeGroups.length === 0}
+          hidden={scopeGroups.length === 0}
         >
-          {gitWorkspaces.map((ws) => (
-            <option key={ws.id} value={`ws-${ws.id}`}>
-              {ws.name}
+          {scopeGroups.map((g) => (
+            <option key={g.key} value={g.key}>
+              {g.name}
             </option>
           ))}
-          {gitWorkspaces.length > 0 && (
-            <option value="other">{t("workspace.other")}</option>
-          )}
         </Select>
         {toolbarContext}
         <button
@@ -2145,7 +2111,7 @@ function CommitChangelist({
                       type="button"
                       className="btn btn-secondary btn-small"
                       onClick={() => {
-                        const next = scopeFilterForRepo(allDirtyRepos[0]?.path, gitWorkspaces);
+                        const next = repoScopeForPath(allDirtyRepos[0]?.path, scopeGroups);
                         if (next) setFilter(next);
                       }}
                     >

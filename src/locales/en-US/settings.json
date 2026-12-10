@@ -195,7 +195,7 @@
     "parallelReads": "Parallel reads",
     "parallelReadsHint": "Read-only work (reading files, searching, listing folders, locating symbols) may run up to 4 at a time, which shortens the wait. Turn it off to run them strictly one by one: slower, but the steps appear in exactly the order the model asked for them.",
     "retries": "Retry on 429 / 5xx",
-    "retriesHint": "Automatically backs off and retries up to 3 times when the provider returns 429 (rate limit) or 5xx. Turn it off to fail immediately — useful when the provider bills duplicate requests or you want the real error right away.",
+    "retriesHint": "Backs off on connection failures, 429 and temporary 5xx errors. With a usable backup, the primary retries once before switching; without one, it retries up to 3 times. Turning this off stops same-route retries; existing backup switching may still apply. Authentication and parameter errors fail immediately.",
     "grepIgnore": "Skip .gitignore when searching",
     "grepIgnoreHint": "Search and find-files skip whatever .gitignore excludes (node_modules, build output). Turn it off to search those folders too — handy for generated code, slower and noisier.",
     "contextTokens": "Context budget",

@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import type { MouseEvent } from "react";
 import {
-  History, Loader2, Maximize2, MessageSquarePlus, Minimize2, Pin, PinOff, Settings, Sparkles, Square, Terminal, X,
+  Loader2, Maximize2, Minimize2, Pin, PinOff, Sparkles, Square, Terminal, X,
 } from "lucide-react";
 import type { AgentApproval, AgentDecision } from "./useAskStream";
 
@@ -14,10 +14,6 @@ type Props = {
   agentApproval: AgentApproval | null;
   onDecideAgent: (decision: AgentDecision) => void;
   onStop: () => void;
-  historyOpen: boolean;
-  onToggleHistory: () => void;
-  onNewChat: () => void;
-  onOpenSettings: () => void;
   pinned: boolean;
   onTogglePinned: () => void;
   maximized: boolean;
@@ -25,12 +21,12 @@ type Props = {
   onClose: () => void;
 };
 
-/** Drag-region title bar: mode tabs, background-run pill, session buttons, pin / close. */
+/** Drag-region title bar: mode tabs, background-run status and window controls. */
 export default function AiHubHeader(props: Props) {
   const { t } = useTranslation("aihub");
   const {
-    mode, onMode, busy, agentApproval, onDecideAgent, onStop, historyOpen, onToggleHistory, onNewChat,
-    onOpenSettings, pinned, onTogglePinned, maximized, onToggleMaximized, onClose,
+    mode, onMode, busy, agentApproval, onDecideAgent, onStop,
+    pinned, onTogglePinned, maximized, onToggleMaximized, onClose,
   } = props;
   // Double-click on blank title bar (drag regions only, never a button) toggles size.
   const onHeaderDoubleClick = (e: MouseEvent<HTMLElement>) => {
@@ -49,7 +45,9 @@ export default function AiHubHeader(props: Props) {
         <div className="qa-mode-tabs" role="tablist" aria-label={t("title")}>
           <button
             type="button"
+            id="qa-ask-tab"
             role="tab"
+            aria-controls="qa-ask-panel"
             aria-selected={mode === "ask"}
             className={`qa-mode-btn${mode === "ask" ? " active" : ""}`}
             onClick={() => onMode("ask")}
@@ -61,7 +59,9 @@ export default function AiHubHeader(props: Props) {
           </button>
           <button
             type="button"
+            id="qa-tools-tab"
             role="tab"
+            aria-controls="qa-tools-panel"
             aria-selected={mode === "tools"}
             className={`qa-mode-btn${mode === "tools" ? " active" : ""}`}
             onClick={() => onMode("tools")}
@@ -104,40 +104,6 @@ export default function AiHubHeader(props: Props) {
         )}
       </div>
       <div className="ai-hub-header-actions">
-        {mode === "ask" && (
-          <div className="qa-header-sessions">
-            <button
-              type="button"
-              className="qa-session-btn qa-session-btn-primary"
-              onClick={onNewChat}
-              disabled={busy}
-              title={`${t("newChat")} (Ctrl+N)`}
-            >
-              <MessageSquarePlus size={13} />
-              {t("newChat")}
-            </button>
-            <button
-              type="button"
-              className={`qa-session-btn qa-history-btn${historyOpen ? " on" : ""}`}
-              onClick={onToggleHistory}
-              title={t("history")}
-              aria-expanded={historyOpen}
-            >
-              <History size={13} />
-              {t("historyShort")}
-            </button>
-          </div>
-        )}
-        <button
-          type="button"
-          className="btn-icon"
-          onClick={onOpenSettings}
-          data-tauri-drag-region={false}
-          title={t("openSettings")}
-          aria-label={t("openSettings")}
-        >
-          <Settings size={14} />
-        </button>
         <button
           type="button"
           className={`btn-icon qa-pin-btn${pinned ? " is-active" : ""}`}

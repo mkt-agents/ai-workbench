@@ -10,10 +10,8 @@ import {
   keepOnePlace,
   resolveFocus,
   spansPlaces,
-  toggleGroup,
-  toggleService,
 } from "./repoSelection";
-import type { ExtraFolder, PickerGroup } from "./repoSelection";
+import type { ExtraFolder } from "./repoSelection";
 
 /**
  * Which workspaces / services the AI hub works on: persisted selection,
@@ -82,7 +80,7 @@ export function useRepoFocus(opts: { single: boolean; onError: (msg: string) => 
         return [...prev, ...restoredFolders.filter((f) => !seen.has(pathKey(f.path)))];
       });
     })();
-    // One-shot restore; later changes go through scanFolder / removeExtra.
+    // One-shot restore; later changes go through scanFolder.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -108,18 +106,6 @@ export function useRepoFocus(opts: { single: boolean; onError: (msg: string) => 
     setFocusedRepos(next);
     setSettings({ aiHubFocusRepos: next });
   };
-  const limit = (next: string[], touched: string) =>
-    opts.single ? keepOnePlace(next, repoGroups, touched) : next;
-  const onToggleGroup = (group: PickerGroup) =>
-    // Empty workspaces have neither token nor services — fall back to the folder
-    // path so single-place mode keeps the just-picked workspace.
-    commitFocus(
-      limit(toggleGroup(focusedRepos, group), group.token ?? group.repos[0]?.path ?? group.path ?? ""),
-    );
-  const onToggleService = (group: PickerGroup, path: string) =>
-    commitFocus(limit(toggleService(focusedRepos, group, path), path));
-  const clearFocus = () => commitFocus([]);
-
   // Switching to an edit level with several workspaces picked: keep the first one.
   useEffect(() => {
     if (!opts.single || !spansPlaces(focusedRepos, repoGroups)) return;
@@ -127,23 +113,9 @@ export function useRepoFocus(opts: { single: boolean; onError: (msg: string) => 
     commitFocus(next);
     const label = describeSelection(next, repoGroups, null, (k, p) => t(k, p));
     if (label) opts.onNotice(t("ctx.keptOne", { name: label }));
-    // Only when the level flips; toggles already go through `limit`.
+    // Only when the level flips; workspace navigation sets its scope directly.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opts.single]);
-
-  /** Remove a picker-added workspace from the list (files on disk are untouched). */
-  const removeExtra = (group: PickerGroup) => {
-    const k = group.path ? pathKey(group.path) : null;
-    if (!k) return;
-    const nextFolders = extraFolders.filter((f) => pathKey(f.path) !== k);
-    const nextRepos = extraRepos.filter((r) => pathKey(r.path) !== k);
-    setExtraFolders(nextFolders);
-    setExtraRepos(nextRepos);
-    persistExtra(nextFolders, nextRepos);
-    // Drop the selection entries that pointed at the removed folder / its services.
-    const gone = new Set([k, ...group.repos.map((r) => pathKey(r.path))]);
-    commitFocus(focusedRepos.filter((s) => !gone.has(pathKey(s))));
-  };
 
   /**
    * Pick a folder and select it: a repo is added as a standalone service, a
@@ -221,41 +193,15 @@ export function useRepoFocus(opts: { single: boolean; onError: (msg: string) => 
         ? t("ctx.autoRepo", { name: autoRepoName })
         : t("ctx.noRepo")
       : projectLabel;
-  /**
-   * Group keys the user can remove: folders / repos added via the picker that
-   * would actually disappear. The current repo, recent projects and saved Git
-   * workspaces come back on the next render (they do not live in the picker's
-   * own lists), so they get no ✕ — otherwise the button was a silent no-op.
-   */
-  const removableKeys = useMemo(() => {
-    const paths = new Set([
-      ...extraFolders.map((f) => pathKey(f.path)),
-      ...extraRepos.map((r) => pathKey(r.path)),
-    ]);
-    if (paths.size === 0) return [];
-    const pinned = new Set(
-      [settings.currentGitRepo, ...recentProjects.map((p) => p.path), ...gitWorkspaces.map((w) => w.path)]
-        .filter((p): p is string => Boolean(p))
-        .map((p) => pathKey(p)),
-    );
-    return repoGroups
-      .filter((g) => g.path && paths.has(pathKey(g.path)) && !pinned.has(pathKey(g.path)))
-      .map((g) => g.key);
-  }, [repoGroups, extraFolders, extraRepos, recentProjects, gitWorkspaces, settings.currentGitRepo]);
-
   return {
+    selectFocus: commitFocus,
     focusedRepos,
     repoGroups,
     resolvedFocus,
     agentRoot: target.root,
     agentServices: target.services,
     scanning,
-    onToggleGroup,
-    onToggleService,
-    clearFocus,
     scanFolder,
-    removeExtra,
-    removableKeys,
     projectLabel,
     pickerLabel,
   };

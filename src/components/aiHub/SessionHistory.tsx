@@ -1,259 +1,265 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Download, ListChecks, Pencil, Search, Trash2, X } from "lucide-react";
+import { ChevronRight, Download, Folder, FolderPlus, HardDrive, ListChecks, Loader2, MessageSquarePlus, MoreHorizontal, PanelLeftClose, Plus, Search, Settings, Trash2, X } from "lucide-react";
 import { searchAiHubSessions } from "../../core/store/invocations";
 import type { AiHubSession } from "../../core/types";
+import DropdownMenu from "../DropdownMenu";
+import SessionHistoryRow from "./SessionHistoryRow";
+import { workspaceHistoryGroups } from "./historyGrouping";
+import type { PickerGroup } from "./repoSelection";
+import { isPathUnder, pathKey } from "../../core/pathUtils";
 
 type Props = {
   sessions: AiHubSession[];
   activeSessionId: string | null;
-  /** While a round is streaming: deleting the ACTIVE session is blocked (its
-      in-flight finishTurn would re-persist the just-deleted chat as a new session). */
   busy: boolean;
   renamingId: string | null;
   renameDraft: string;
-  setRenameDraft: (v: string) => void;
-  onStartRename: (s: AiHubSession) => void;
+  setRenameDraft: (value: string) => void;
+  onStartRename: (session: AiHubSession) => void;
   onCommitRename: (id: string, title: string) => void;
   onCancelRename: () => void;
-  onOpen: (s: AiHubSession) => void;
-  /** Whole session, so the shell can name it in the delete confirmation. */
-  onRemove: (s: AiHubSession) => void;
-  /** 批量删除：面板只负责挑，确认框与落库由外壳统一处理。 */
-  onRemoveMany: (list: AiHubSession[]) => void;
+  onOpen: (session: AiHubSession) => void;
+  onRemove: (session: AiHubSession) => void;
+  onRemoveMany: (sessions: AiHubSession[]) => void;
   onExportAll: () => void;
-  /** Hard cap kept by SQLite; the panel says so before a save silently drops one. */
   maxSessions: number;
-  relativeTime: (iso: string) => string;
+  onClose: () => void;
+  onNewChat: () => void;
+  onOpenSettings: () => void;
+  workspaces: PickerGroup[];
+  currentRoot: string;
+  onSelectWorkspace: (group: PickerGroup | string) => void;
+  onAddWorkspace: () => void;
+  scanning: boolean;
 };
 
-function turnCount(session: AiHubSession): number {
-  return Math.ceil(session.total / 2);
-}
-
-/** Persisted-session panel with inline rename + batch delete. */
+/** Search and switch conversations; management actions stay out of the reading path. */
 export default function SessionHistory(props: Props) {
   const { t } = useTranslation("aihub");
   const {
     sessions, activeSessionId, busy, renamingId, renameDraft, setRenameDraft,
     onStartRename, onCommitRename, onCancelRename, onOpen, onRemove, onRemoveMany,
-    onExportAll, maxSessions, relativeTime,
+    onExportAll, maxSessions, onClose, onNewChat, onOpenSettings, workspaces, currentRoot, onSelectWorkspace, onAddWorkspace, scanning,
   } = props;
   const [query, setQuery] = useState("");
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
-
-  const q = query.trim().toLowerCase();
-  const [matches, setMatches] = useState<{ query: string; ids: string[] }>();
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [showAll, setShowAll] = useState<Set<string>>(new Set());
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    searchRef.current?.focus();
+    return () => { document.querySelector<HTMLButtonElement>(".qa-history-btn")?.focus({ preventScroll: true }); };
+  }, []);
+  const q = query.trim().toLocaleLowerCase();
+  const [search, setSearch] = useState<{ query: string; sessions: AiHubSession[]; ids: string[]; failed: boolean }>();
+  // Pending is derived: never announce "no results" while a new full-text search is in flight.
+  const searching = Boolean(q) && (search?.query !== q || search.sessions !== sessions);
   useEffect(() => {
     if (!q) return;
     let active = true;
-    const timer = setTimeout(() => {
-      void searchAiHubSessions(q).then(
-        (ids) => { if (active) setMatches({ query: q, ids }); },
-        () => { if (active) setMatches(undefined); },
-      );
-    }, 150);
-    return () => { active = false; clearTimeout(timer); };
+    const finish = (ids: string[], failed: boolean) => {
+      if (!active) return;
+      setSearch({ query: q, sessions, ids, failed });
+    };
+    const timer = window.setTimeout(() => {
+      void searchAiHubSessions(q).then((ids) => finish(ids, false), () => finish([], true));
+    }, 180);
+    return () => { active = false; window.clearTimeout(timer); };
   }, [q, sessions]);
-  const visible = useMemo(() => !q ? sessions : sessions.filter((session) =>
-    session.title.toLowerCase().includes(q) || (matches?.query === q && matches.ids.includes(session.id)),
-  ), [sessions, q, matches]);
-
-  // 只认当前列表里还看得见的选中项：搜索过滤掉的那些不该被顺手删掉
-  const chosen = useMemo(() => visible.filter((s) => selected.includes(s.id)), [visible, selected]);
-  const allChosen = visible.length > 0 && chosen.length === visible.length;
-
-  const exitSelect = () => {
-    setSelectMode(false);
-    setSelected([]);
-  };
-
-  const toggleOne = (id: string) => {
-    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
-
-  const toggleAll = () => setSelected(allChosen ? [] : visible.map((s) => s.id));
+  const visible = useMemo(() => {
+    if (!q) return sessions;
+    const workspaceMatches = new Set(workspaceHistoryGroups(sessions, workspaces)
+      .filter((group) => `${group.name} ${group.path ?? ""}`.toLocaleLowerCase().includes(q))
+      .flatMap((group) => group.sessions.map((session) => session.id)));
+    return sessions.filter((session) => workspaceMatches.has(session.id) || session.title.toLocaleLowerCase().includes(q)
+      || (search?.query === q && search.ids.includes(session.id)));
+  }, [sessions, workspaces, q, search]);
+  const groups = useMemo(() => workspaceHistoryGroups(visible, workspaces), [visible, workspaces]);
+  const exitSelect = () => { setSelectMode(false); setSelected([]); };
+  const startSelect = () => { onCancelRename(); setSelectMode(true); setSelected([]); };
+  const toggleOne = (id: string) => setSelected((previous) => previous.includes(id)
+    ? previous.filter((value) => value !== id) : [...previous, id]);
+  const currentGroup = groups.filter((group) => group.path && (pathKey(currentRoot) === pathKey(group.path) || isPathUnder(currentRoot, group.path)))
+    .sort((a, b) => pathKey(b.path ?? "").length - pathKey(a.path ?? "").length)[0]?.key;
+  const groupLabel = (group: typeof groups[number]) => group.kind === "workspace" ? group.name : t(`historyView.${group.kind}`);
+  const groupExpanded = (group: typeof groups[number]) => Boolean(q) || (expanded[group.key] ?? (group.key === currentGroup || (!currentGroup && group.kind !== "workspace")));
+  const shownGroups = [...groups].sort((a, b) => Number(b.key === currentGroup) - Number(a.key === currentGroup))
+    .filter((group) => !q || group.sessions.length > 0 || `${group.name} ${group.path ?? ""}`.toLocaleLowerCase().includes(q));
+  // Collapsed workspaces and filtered-out rows never enter a bulk deletion.
+  const selectable = groups.filter(groupExpanded).flatMap((group) => group.sessions)
+    .filter((session) => !(busy && session.id === activeSessionId));
+  const chosen = selectable.filter((session) => selected.includes(session.id));
+  const allChosen = selectable.length > 0 && chosen.length === selectable.length;
 
   return (
-    <div className="ai-hub-sessions">
+    <div
+      ref={rootRef}
+      id="qa-workspace-sidebar"
+      className="ai-hub-sessions"
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          const openMenu = rootRef.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"][aria-expanded="true"]');
+          if (openMenu) { openMenu.click(); openMenu.focus(); }
+          else if (selectMode) exitSelect();
+          else if (query) { setQuery(""); searchRef.current?.focus(); }
+          else onClose();
+        }
+        // Enter/Space activates a row. Arrow keys navigate workspaces and their conversations.
+        const target = event.target as HTMLElement;
+        if (event.key === "Tab" && window.innerWidth < 900 && rootRef.current?.contains(target)) {
+          const controls = Array.from(rootRef.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)'))
+            .filter((element) => element.getClientRects().length > 0);
+          const first = controls[0];
+          const last = controls[controls.length - 1];
+          if (event.shiftKey && target === first) { event.preventDefault(); last?.focus(); }
+          else if (!event.shiftKey && target === last) { event.preventDefault(); first?.focus(); }
+        }
+        const fromSearch = target === searchRef.current;
+        const workspaceButton = target.matches(".qa-workspace-toggle");
+        const sessionButton = target.matches(".qa-session-main");
+        if (workspaceButton && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+          event.preventDefault();
+          const isOpen = target.getAttribute("aria-expanded") === "true";
+          if ((event.key === "ArrowRight") !== isOpen) target.click();
+          else if (event.key === "ArrowRight") target.closest(".qa-session-group")?.querySelector<HTMLButtonElement>(".qa-session-main:not(:disabled)")?.focus();
+          return;
+        }
+        if (sessionButton && event.key === "ArrowLeft") {
+          event.preventDefault();
+          target.closest(".qa-session-group")?.querySelector<HTMLButtonElement>(".qa-workspace-toggle")?.focus();
+          return;
+        }
+        if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || (!fromSearch && !sessionButton && !workspaceButton)) return;
+        const buttons = Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>(".qa-workspace-toggle, .qa-session-main:not(:disabled)") ?? []);
+        if (!buttons.length) return;
+        event.preventDefault();
+        const at = buttons.indexOf(target as HTMLButtonElement);
+        if (!fromSearch && at === 0 && event.key === "ArrowUp") { searchRef.current?.focus(); return; }
+        const next = fromSearch ? (event.key === "ArrowDown" ? 0 : buttons.length - 1)
+          : (at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[next]?.focus();
+      }}
+    >
       <div className="qa-sessions-head">
-        <span>
-          {selectMode ? t("historyBatch") : t("history")}
-          <span className="qa-sessions-count">{`${sessions.length}/${maxSessions}`}</span>
-        </span>
+        <div className="qa-history-heading">
+          <h2>{t("historyView.sidebarTitle")}</h2>
+        </div>
         <div className="qa-sessions-head-actions">
-          {!selectMode && (
-            <button
-              type="button"
-              className="qa-mini-btn"
-              onClick={onExportAll}
-              disabled={sessions.length === 0}
-              title={t("exportAllTip")}
-            >
-              <Download size={12} /> {t("exportAll")}
-            </button>
-          )}
-          <button
-            type="button"
-            className="qa-mini-btn"
-            onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
-            disabled={sessions.length === 0}
-            title={selectMode ? t("historyBatchExit") : t("historyBatchTip")}
-          >
-            {selectMode ? <X size={12} /> : <Trash2 size={12} />}
-            {selectMode ? t("historyBatchExit") : t("historyBatch")}
-          </button>
+          <button type="button" className="btn-icon qa-sidebar-settings" onClick={onOpenSettings} title={t("openSettings")} aria-label={t("openSettings")}><Settings size={15} /></button>
+          <button type="button" className="btn-icon qa-history-btn" onClick={onClose} title={t("historyView.collapse")} aria-label={t("historyView.collapse")} aria-expanded="true"><PanelLeftClose size={17} /></button>
         </div>
       </div>
-      {selectMode && (
-        <div className="qa-batch-bar">
-          <span className="qa-batch-count">{t("historySelected", { n: chosen.length })}</span>
-          <button
-            type="button"
-            className="qa-mini-btn"
-            onClick={toggleAll}
-            disabled={visible.length === 0}
-            title={allChosen ? t("historySelectNone") : t("historySelectAll")}
-          >
-            <ListChecks size={12} />
-            {allChosen ? t("historySelectNone") : t("historySelectAll")}
-          </button>
-          <button
-            type="button"
-            className="qa-mini-btn is-danger"
-            disabled={chosen.length === 0}
-            onClick={() => onRemoveMany(chosen)}
-            title={t("historyBatchTip")}
-          >
-            <Trash2 size={12} />
-            {t("deleteConfirm")}
-          </button>
+      <div className="qa-history-tools">
+        <button type="button" className="qa-sidebar-new" onClick={onNewChat} disabled={busy} title={`${t("newChat")} (Ctrl+N)`} aria-label={t("newChat")}><MessageSquarePlus size={16} /><span>{t("newChat")}</span><kbd aria-hidden="true">Ctrl N</kbd></button>
+        <label className="qa-sessions-filter">
+          {searching ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
+          <input
+            ref={searchRef}
+            className="qa-filter-input"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("historySearch")}
+            aria-label={t("historySearch")}
+            autoFocus
+          />
+          {query && <button type="button" className="qa-filter-clear" onClick={() => { setQuery(""); searchRef.current?.focus(); }} title={t("historyClear")} aria-label={t("historyClear")}><X size={12} /></button>}
+        </label>
+        <div className="qa-history-list-meta">
+          <span className="qa-history-section-label" role="status" aria-live="polite">{searching ? t("historyView.searching") : q ? t("historyView.results", { n: visible.length }) : <>{t("ctx.reposHead")}<span className="qa-history-workspace-count">{groups.filter((group) => group.kind === "workspace").length}</span></>}</span>
+          <div className="qa-history-section-actions">
+            <button type="button" className="btn-icon qa-sidebar-add" onClick={onAddWorkspace} disabled={busy || scanning} title={t("historyView.addWorkspace")} aria-label={t("historyView.addWorkspace")}>
+              {scanning ? <Loader2 size={15} className="spin" /> : <FolderPlus size={15} />}
+            </button>
+            {selectMode ? (
+              <button type="button" className="qa-mini-btn" onClick={exitSelect}>{t("historyView.done")}</button>
+            ) : (
+              <DropdownMenu
+                label={t("historyView.manage")}
+                triggerClassName="btn-icon"
+                portal
+                items={[
+                  { label: t("historyView.select"), icon: <ListChecks size={14} />, disabled: !sessions.length, onClick: startSelect },
+                  { divider: true },
+                  { label: t("exportAll"), icon: <Download size={14} />, disabled: !sessions.length, onClick: onExportAll },
+                ]}
+              ><MoreHorizontal size={16} /></DropdownMenu>
+            )}
+          </div>
+        </div>
+      </div>
+      {search?.query === q && search.failed && !searching && <p className="qa-history-search-note" role="status">{t("historyView.searchFailed")}</p>}
+      <div className="qa-session-list" role="list" aria-label={t("history")} aria-busy={searching}>
+        {shownGroups.map((group) => (
+          <div key={group.key} className="qa-session-group" role="presentation">
+            <div className={`qa-workspace-heading${currentGroup === group.key ? " is-current" : ""}`}>
+              <button type="button" className="qa-workspace-toggle" aria-label={t("historyView.toggleWorkspace", { name: groupLabel(group) })} aria-expanded={groupExpanded(group)} aria-current={currentGroup === group.key ? "location" : undefined} onClick={() => setExpanded((previous) => ({ ...previous, [group.key]: !groupExpanded(group) }))} title={group.path ?? groupLabel(group)}>
+                <ChevronRight size={13} className="qa-workspace-chevron" /><Folder size={14} /><span className="qa-workspace-label">{groupLabel(group)}</span>{group.sessions.length > 0 && <span className="qa-workspace-count">{group.sessions.length}</span>}
+              </button>
+              {group.path && <button type="button" className="btn-icon qa-workspace-new" disabled={busy} onClick={() => onSelectWorkspace(group.workspace ?? group.path!)} aria-label={t("historyView.newInWorkspace", { name: groupLabel(group) })} title={t("historyView.newInWorkspace", { name: groupLabel(group) })}><Plus size={14} /></button>}
+            </div>
+            {groupExpanded(group) && group.sessions.filter((session, index) => q || selectMode || showAll.has(group.key) || index < 5 || session.id === activeSessionId).map((session) => (
+              <SessionHistoryRow
+                key={session.id}
+                session={session}
+                active={session.id === activeSessionId}
+                busy={busy}
+                selectMode={selectMode}
+                picked={chosen.some((item) => item.id === session.id)}
+                query={q}
+                contentMatch={Boolean(q) && search?.query === q && search.ids.includes(session.id)}
+                renaming={renamingId === session.id}
+                renameDraft={renameDraft}
+                setRenameDraft={setRenameDraft}
+                onStartRename={() => onStartRename(session)}
+                onCommitRename={() => onCommitRename(session.id, renameDraft)}
+                onCancelRename={onCancelRename}
+                onOpen={() => onOpen(session)}
+                onRemove={() => onRemove(session)}
+                onToggle={() => toggleOne(session.id)}
+              />
+            ))}
+            {groupExpanded(group) && !q && !selectMode && group.sessions.length > 5 && (
+              <button type="button" className="qa-workspace-show-more" onClick={() => setShowAll((previous) => { const next = new Set(previous); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; })}>
+                {t(showAll.has(group.key) ? "historyView.showLess" : "historyView.showMore", { n: group.sessions.length - 5 })}
+              </button>
+            )}
+            {groupExpanded(group) && group.sessions.length === 0 && (
+              <div className="qa-workspace-empty">
+                <span>{t("historyView.noWorkspaceChats")}</span>
+                {group.path && <button type="button" className="qa-mini-btn" disabled={busy} onClick={() => onSelectWorkspace(group.workspace ?? group.path!)}><Plus size={12} />{t("historyView.startChat")}</button>}
+              </div>
+            )}
+          </div>
+        ))}
+        {visible.length === 0 && !searching && shownGroups.length === 0 && (
+          <div className="qa-history-empty">
+            {q ? <Search size={26} strokeWidth={1.4} /> : <Folder size={26} strokeWidth={1.4} />}
+            <strong>{t(q ? "historyNoMatch" : "historyEmpty")}</strong>
+            <p>{t(q ? "historyView.noMatchHint" : "historyView.emptyHint")}</p>
+            {q && <button type="button" className="qa-mini-btn" onClick={() => { setQuery(""); searchRef.current?.focus(); }}>{t("historyView.clearSearch")}</button>}
+          </div>
+        )}
+      </div>
+      {selectMode ? (
+        <div className="qa-history-batch">
+          <div className="qa-history-batch-summary">
+            <span>{t("historySelected", { n: chosen.length })}</span>
+            <button type="button" className="qa-mini-btn" onClick={() => setSelected(allChosen ? [] : selectable.map((session) => session.id))} disabled={!selectable.length}>{t(allChosen ? "historySelectNone" : "historyView.selectVisible")}</button>
+          </div>
+          <button type="button" className="btn btn-danger btn-small" disabled={!chosen.length} onClick={() => onRemoveMany(chosen)}><Trash2 size={13} />{t("deleteManyConfirm", { n: chosen.length })}</button>
+        </div>
+      ) : (
+        <div className="qa-history-footer">
+          <HardDrive size={12} aria-hidden="true" />
+          <span title={sessions.length >= maxSessions ? t("historyAtCap", { n: maxSessions }) : undefined}>{t("historyView.localCount", { n: sessions.length, max: maxSessions })}</span>
         </div>
       )}
-      <label className="qa-sessions-filter">
-        <Search size={13} className="qa-filter-icon" />
-        <input
-          className="qa-filter-input"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-            if (e.key === "Escape") {
-              e.stopPropagation();
-              if (selectMode) exitSelect();
-              else setQuery("");
-            }
-          }}
-          placeholder={t("historySearch")}
-          autoFocus
-        />
-        {query && (
-          <button
-            type="button"
-            className="qa-filter-clear"
-            onClick={() => setQuery("")}
-            title={t("historyClear")}
-            aria-label={t("historyClear")}
-          >
-            <X size={11} />
-          </button>
-        )}
-      </label>
-      <div className="qa-session-list">
-        {visible.map((s) => {
-          const picked = selected.includes(s.id);
-          return (
-            <div
-              key={s.id}
-              className={`qa-session-item${s.id === activeSessionId ? " active" : ""}${
-                picked ? " is-selected" : ""
-              }`}
-            >
-              {selectMode && (
-                <span className={`qa-session-check${picked ? " is-on" : ""}`} aria-hidden="true">
-                  {picked && <Check size={10} />}
-                </span>
-              )}
-              {renamingId === s.id && !selectMode ? (
-                <div className="qa-session-rename">
-                  <input
-                    className="qa-rename-input"
-                    value={renameDraft}
-                    autoFocus
-                    onChange={(e) => setRenameDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      // 输入法选词中的 Enter / ↑↓ 不算提交
-                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                      if (e.key === "Enter") onCommitRename(s.id, renameDraft);
-                      // Esc 只退出重命名：不冒泡到全局链（那里会把整个历史面板关掉）
-                      if (e.key === "Escape") {
-                        e.stopPropagation();
-                        onCancelRename();
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn-icon"
-                    onClick={() => onCommitRename(s.id, renameDraft)}
-                    title={t("renameSave")}
-                  >
-                    <Check size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-icon"
-                    onClick={onCancelRename}
-                    title={t("renameCancel")}
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="qa-session-main"
-                  onClick={() => (selectMode ? toggleOne(s.id) : onOpen(s))}
-                >
-                  <span className="qa-session-title">{s.title || t("newChat")}</span>
-                  <span className="qa-session-meta">
-                    {t("turnsCount", { n: turnCount(s) })} · {relativeTime(s.updatedAt)}
-                  </span>
-                </button>
-              )}
-              {!selectMode && renamingId !== s.id && (
-                <div className="qa-session-actions">
-                  <button
-                    type="button"
-                    className="btn-icon"
-                    onClick={() => onStartRename(s)}
-                    title={t("renameSession")}
-                  >
-                    <Pencil size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-icon"
-                    onClick={() => onRemove(s)}
-                    disabled={busy && s.id === activeSessionId}
-                    title={t("deleteSession")}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              )}
-            </div>
-          );
-        })}
-        {sessions.length === 0 && <span className="ai-hub-hint">{t("historyEmpty")}</span>}
-        {sessions.length > 0 && visible.length === 0 && (
-          <span className="ai-hub-hint">{t("historyNoMatch")}</span>
-        )}
-        {sessions.length >= maxSessions && (
-          <span className="ai-hub-hint">{t("historyAtCap", { n: maxSessions })}</span>
-        )}
-      </div>
     </div>
   );
 }

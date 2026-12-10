@@ -2,7 +2,7 @@ import { listAiHubSessions, removeAiHubSessions, saveAiHubSession } from "./stor
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import type {
-  GlobalState, AppSettings, GitAccount, GitRepoConfig, GitHostConfig,
+  GlobalState, AppSettings, GitAccount, GitRepoConfig, GitHostConfig, AiHubSessionScope,
   RecentProject, WebPlugin, UserScript, ScriptTemplate, HostProfile, CursorAccount,
   AIModelConfig, CloudflaredNamedProfile, GitWorkspace,
   Snippet, WorkTask, CursorUpdateState, CursorCleanupResult,
@@ -367,7 +367,7 @@ interface StoreState extends GlobalState, Invocations {
 
   // AI Hub sessions
   loadAiHubSessions: () => Promise<void>;
-  saveAiHubSession: (id: string, title: string, create: boolean) => Promise<string[]>;
+  saveAiHubSession: (id: string, title: string, create: boolean, scope?: AiHubSessionScope) => Promise<string[]>;
   deleteAiHubSession: (id: string) => Promise<void>;
   /** 批量删除：一次落库，不要循环调用单条删除（每次都会整表重写）。 */
   deleteAiHubSessions: (ids: string[]) => Promise<void>;
@@ -1433,8 +1433,8 @@ export const useGlobalStore = create<StoreState>()(
         set({ aiHubSessions: await listAiHubSessions() });
       }),
 
-      saveAiHubSession: async (id, title, create) => withTable("ai_hub_sessions", async () => {
-        const evicted = await saveAiHubSession(id, title, create);
+      saveAiHubSession: async (id, title, create, scope) => withTable("ai_hub_sessions", async () => {
+        const evicted = await saveAiHubSession(id, title, create, scope);
         set({ aiHubSessions: await listAiHubSessions() });
         return evicted;
       }),

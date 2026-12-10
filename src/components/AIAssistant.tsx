@@ -1804,6 +1804,7 @@ function AIAssistant() {
             <DropdownMenu
               label={t("models.more")}
               triggerClassName="btn btn-secondary btn-small"
+              portal
               items={[
                 {
                   label: syncingId === config.id ? t("models.syncing") : t("models.syncToDsh"),
@@ -1842,6 +1843,7 @@ function AIAssistant() {
               ]}
             >
               <span className="ai-action-label">{t("models.moreShort")}</span>
+              <ChevronDown size={12} aria-hidden="true" />
             </DropdownMenu>
           </span>
         </div>

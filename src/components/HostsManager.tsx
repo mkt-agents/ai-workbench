@@ -1,664 +1,671 @@
-import { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { invoke } from "@tauri-apps/api/core";
-import { useGlobalStore } from "../core/store";
-import { useConfirm } from "./ConfirmModal";
-import ModalTitleRow from "./ModalTitleRow";
-import type { HostProfile } from "../core/types";
 import {
-  Archive,
+  ArrowUpRight,
   Check,
   CheckCircle2,
-  FileText,
-  Globe,
-  HardDrive,
+  Copy,
   History,
-  Network,
+  LoaderCircle,
   Pencil,
-  Plus,
   RotateCw,
   Save,
-  ShieldAlert,
   ShieldCheck,
+  ShieldAlert,
   Trash2,
   Undo2,
   Upload,
+  X,
   XCircle,
 } from "lucide-react";
+import { useGlobalStore } from "../core/store";
+import { useConfirm } from "./ConfirmModal";
+import HostsProfileLibrary from "./hosts/HostsProfileLibrary";
+import HostsNameModal, { type HostNameDialog } from "./hosts/HostsNameModal";
+import HostsEditor from "./hosts/HostsEditor";
+import HostsBackupsModal, { type HostBackup } from "./hosts/HostsBackupsModal";
+import { formatHostBackup, hostsStats, normalizeHosts } from "../lib/hosts";
+import type { HostProfile } from "../core/types";
 
-/** Count active mappings vs comment lines for the editor header stats. */
-function parseHostsStats(content: string): { active: number; comments: number } {
-  let active = 0;
-  let comments = 0;
-  for (const line of content.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    if (trimmed.startsWith("#")) comments += 1;
-    else active += 1;
-  }
-  return { active, comments };
-}
-
-/** Line-ending / trailing-whitespace insensitive, so a profile written verbatim still reads as current. */
-function normalizeHosts(content: string): string {
-  return content.replace(/\r\n/g, "\n").trim();
-}
-
-/** `hosts-20261010-202244.bak` → `2026-10-10 20:22:44`; anything else is shown as-is. */
-function formatBackupName(name: string): string {
-  const m = /^hosts-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.bak$/.exec(name);
-  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` : name;
-}
-
-/**
- * Comment / uncomment every line touched by the selection: if all non-empty lines are
- * already commented, strip one `#`; otherwise prefix `#`. Returns the new text and the
- * selection re-spanning the same lines.
- */
-function toggleCommentLines(text: string, selStart: number, selEnd: number) {
-  const lineStart = text.lastIndexOf("\n", selStart - 1) + 1;
-  const endProbe = selEnd > selStart && text[selEnd - 1] === "\n" ? selEnd - 1 : selEnd;
-  const nl = text.indexOf("\n", endProbe);
-  const lineEnd = nl === -1 ? text.length : nl;
-  const lines = text.slice(lineStart, lineEnd).split("\n");
-  const filled = lines.filter((l) => l.trim());
-  const uncomment = filled.length > 0 && filled.every((l) => l.trimStart().startsWith("#"));
-  const next = lines
-    .map((l) => {
-      if (!l.trim()) return l;
-      return uncomment ? l.replace(/^(\s*)#\s?/, "$1") : `#${l}`;
-    })
-    .join("\n");
-  return {
-    text: text.slice(0, lineStart) + next + text.slice(lineEnd),
-    selStart: lineStart,
-    selEnd: lineStart + next.length,
-  };
-}
-
-function HostsManager() {
+export default function HostsManager() {
   const { t } = useTranslation("hosts");
   const { t: tc } = useTranslation("common");
   const confirm = useConfirm();
-  const hostProfiles = useGlobalStore((s) => s.hostProfiles);
-  const loadHostProfiles = useGlobalStore((s) => s.loadHostProfiles);
-  const addHostProfile = useGlobalStore((s) => s.addHostProfile);
-  const updateHostProfile = useGlobalStore((s) => s.updateHostProfile);
-  const deleteHostProfile = useGlobalStore((s) => s.deleteHostProfile);
+  const profiles = useGlobalStore((state) => state.hostProfiles);
+  const loadProfiles = useGlobalStore((state) => state.loadHostProfiles);
+  const addProfile = useGlobalStore((state) => state.addHostProfile);
+  const updateProfile = useGlobalStore((state) => state.updateHostProfile);
+  const deleteProfile = useGlobalStore((state) => state.deleteHostProfile);
+  const readHosts = useGlobalStore((state) => state.invokeReadSystemHosts);
+  const isAdmin = useGlobalStore((state) => state.invokeIsAdmin);
+  const relaunchAdmin = useGlobalStore((state) => state.invokeRelaunchAsAdmin);
+  const writeHosts = useGlobalStore((state) => state.invokeWriteSystemHosts);
+  const listBackups = useGlobalStore((state) => state.invokeListHostBackups);
+  const backupHosts = useGlobalStore((state) => state.invokeBackupHostsNow);
+  const restoreHosts = useGlobalStore((state) => state.invokeRestoreHostBackup);
+  const removeBackup = useGlobalStore((state) => state.invokeDeleteHostBackup);
 
-  const invokeReadSystemHosts = useGlobalStore((s) => s.invokeReadSystemHosts);
-  const invokeIsAdmin = useGlobalStore((s) => s.invokeIsAdmin);
-  const invokeRelaunchAsAdmin = useGlobalStore((s) => s.invokeRelaunchAsAdmin);
-  const invokeWriteSystemHosts = useGlobalStore((s) => s.invokeWriteSystemHosts);
-  const invokeListHostBackups = useGlobalStore((s) => s.invokeListHostBackups);
-  const invokeRestoreHostBackup = useGlobalStore((s) => s.invokeRestoreHostBackup);
-  const invokeDeleteHostBackup = useGlobalStore((s) => s.invokeDeleteHostBackup);
-
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [content, setContent] = useState("");
+  const [sourceContent, setSourceContent] = useState("");
   const [systemContent, setSystemContent] = useState("");
-  /** Content as last read from / written to the system file; difference = unsaved edits. */
-  const [baseline, setBaseline] = useState("");
-  const readGen = useRef(0);
-  const [canWrite, setCanWrite] = useState(true);
-  const [backupBusy, setBackupBusy] = useState(false);
-  const [backups, setBackups] = useState<{ path: string; name: string }[]>([]);
-  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
-  const [showModal, setShowModal] = useState(false);
-  const [editing, setEditing] = useState<HostProfile | null>(null);
-  const [formData, setFormData] = useState({ name: "", content: "" });
+  const [systemLoaded, setSystemLoaded] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [canWrite, setCanWrite] = useState<boolean | null>(null);
+  const [readError, setReadError] = useState("");
+  const [profilesError, setProfilesError] = useState("");
+  const [backups, setBackups] = useState<HostBackup[]>([]);
+  const [backupsError, setBackupsError] = useState("");
+  const [search, setSearch] = useState("");
+  const [showBackups, setShowBackups] = useState(false);
+  const [nameDialog, setNameDialog] = useState<HostNameDialog | null>(null);
+  const [nameError, setNameError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [message, setMessage] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
-  const showMsg = useCallback((type: "success" | "error", text: string) => {
-    setMessage({ type, text });
-    setTimeout(() => setMessage(null), 4000);
-  }, []);
+  const selected = profiles.find((profile) => profile.id === selectedId);
+  const dirty = content !== sourceContent;
+  const stats = useMemo(() => hostsStats(content), [content]);
+  const systemNorm = useMemo(
+    () => normalizeHosts(systemContent),
+    [systemContent],
+  );
+  const isApplied = systemLoaded && normalizeHosts(content) === systemNorm;
+  const currentProfile = profiles.find(
+    (profile) => systemLoaded && normalizeHosts(profile.content) === systemNorm,
+  );
+  const visibleProfiles = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return profiles.filter(
+      (profile) =>
+        !query ||
+        `${profile.name}\n${profile.content}`.toLowerCase().includes(query),
+    );
+  }, [profiles, search]);
 
-  const refreshMeta = async () => {
-    await Promise.all([
-      loadHostProfiles(),
-      invokeIsAdmin().then(setCanWrite),
-      invokeListHostBackups().then(setBackups).catch(() => setBackups([])),
-    ]);
-  };
+  const notify = useCallback(
+    (type: "success" | "error", text: string) => setMessage({ type, text }),
+    [],
+  );
+  useEffect(() => {
+    if (!message || message.type === "error") return;
+    const timer = window.setTimeout(() => setMessage(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [message]);
 
-  const reloadEditor = async () => {
-    const gen = ++readGen.current;
-    const c = await invokeReadSystemHosts();
-    if (gen !== readGen.current) return;
-    setSystemContent(c);
-    setBaseline(c);
-  };
-
-  const hostStats = useMemo(() => parseHostsStats(systemContent), [systemContent]);
-  const editorDirty = systemContent !== baseline;
-  const lineCount = useMemo(() => systemContent.split("\n").length, [systemContent]);
-  const baselineNorm = useMemo(() => normalizeHosts(baseline), [baseline]);
-  const editorRef = useRef<HTMLTextAreaElement>(null);
-  const gutterRef = useRef<HTMLDivElement>(null);
-  const [relaunching, setRelaunching] = useState(false);
-
-  const editContent = (next: string) => {
-    readGen.current += 1;
-    setSystemContent(next);
-  };
+  const refreshBackups = useCallback(async () => {
+    try {
+      setBackups(await listBackups());
+      setBackupsError("");
+    } catch (error) {
+      setBackupsError(t("backupListFailed", { error: String(error) }));
+    }
+  }, [listBackups, t]);
 
   useEffect(() => {
-    refreshMeta();
-    void reloadEditor();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Esc closes the profile modal, matching the overlay-click affordance.
-  useEffect(() => {
-    if (!showModal) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowModal(false);
+    let cancelled = false;
+    const load = async () => {
+      const results = await Promise.allSettled([
+        readHosts(),
+        isAdmin(),
+        loadProfiles(),
+        listBackups(),
+      ]);
+      if (cancelled) return;
+      const [system, admin, profileResult, backupResult] = results;
+      if (system.status === "fulfilled") {
+        setSystemContent(system.value);
+        setContent(system.value);
+        setSourceContent(system.value);
+        setSystemLoaded(true);
+      } else setReadError(t("readFailed", { error: String(system.reason) }));
+      setCanWrite(admin.status === "fulfilled" ? admin.value : false);
+      if (profileResult.status === "rejected")
+        setProfilesError(
+          t("profilesLoadFailed", { error: String(profileResult.reason) }),
+        );
+      if (backupResult.status === "fulfilled") setBackups(backupResult.value);
+      else
+        setBackupsError(
+          t("backupListFailed", { error: String(backupResult.reason) }),
+        );
+      setLoading(false);
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [showModal]);
+    void load();
+    return () => {
+      cancelled = true;
+    };
+    // Language changes must not reload the system file over the selected profile's draft.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readHosts, isAdmin, loadProfiles, listBackups]);
 
-  const readSystem = async () => {
-    if (editorDirty) {
-      const ok = await confirm({
-        title: t("discardTitle"),
-        message: t("discardMessage"),
-        confirmText: t("read"),
-        icon: "warning",
-      });
-      if (!ok) return;
-    }
+  /** Serialize both confirmation and the action, including the frame before React re-renders. */
+  const perform = async (action: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
     try {
-      await reloadEditor();
-      showMsg("success", t("readOk"));
-    } catch (e) {
-      showMsg("error", t("readFailed", { error: String(e) }));
-    }
-  };
-
-  const writeSystem = async () => {
-    if (!canWrite) {
-      showMsg("error", t("cannotWrite"));
-      return;
-    }
-    if (systemContent === baseline) {
-      showMsg("success", t("noChanges"));
-      return;
-    }
-    // Overwriting the system hosts file affects every app on the machine; confirm first.
-    const ok = await confirm({
-      title: t("writeTitle"),
-      message: t("writeMessage"),
-      warning: t("writeWarning"),
-      confirmText: t("write"),
-      icon: "warning",
-    });
-    if (!ok) return;
-    try {
-      const msg = await invokeWriteSystemHosts(systemContent);
-      await reloadEditor();
-      showMsg("success", msg || t("writeOk"));
-      await refreshMeta();
-    } catch (e) {
-      showMsg("error", t("writeFailed", { error: String(e) }));
-    }
-  };
-
-  const handleBackupNow = async () => {
-    if (backupBusy) return;
-    setBackupBusy(true);
-    try {
-      const path = await invoke<string>("backup_hosts_now");
-      await refreshMeta();
-      showMsg("success", t("backupOk", { path }));
-    } catch (e) {
-      showMsg("error", t("backupFailed", { error: String(e) }));
+      await action();
+    } catch (error) {
+      notify("error", String(error));
     } finally {
-      setBackupBusy(false);
+      busyRef.current = false;
+      setBusy(false);
     }
   };
 
-  /** Prefill a new profile with the current editor content. */
-  const handleSaveAsProfile = () => {
-    setEditing(null);
-    setFormData({ name: "", content: systemContent });
-    setShowModal(true);
-  };
-
-  const applyProfile = async (profile: HostProfile) => {
-    if (!canWrite) {
-      showMsg("error", t("cannotWrite"));
-      return;
-    }
-    const ok = await confirm({
-      title: t("applyTitle"),
-      message: t("applyMessage", { name: profile.name }),
-      warning: t("applyWarning"),
-      confirmText: t("apply"),
+  const canDiscard = async () =>
+    !dirty ||
+    (await confirm({
+      title: t("discardTitle"),
+      message: selected
+        ? t("discardProfileMessage", { name: selected.name })
+        : t("discardMessage"),
+      confirmText: t("discardAndContinue"),
       icon: "warning",
+    }));
+
+  const selectSource = (profile: HostProfile | null) => {
+    if ((profile?.id ?? null) === selectedId) return;
+    void perform(async () => {
+      if (!(await canDiscard())) return;
+      const next = profile?.content ?? systemContent;
+      setSelectedId(profile?.id ?? null);
+      setContent(next);
+      setSourceContent(next);
     });
-    if (!ok) return;
-    try {
-      const msg = await invokeWriteSystemHosts(profile.content);
-      await reloadEditor();
-      showMsg("success", msg || t("applyOk", { name: profile.name }));
-      await refreshMeta();
-    } catch (e) {
-      showMsg("error", t("applyFailed", { error: String(e) }));
-    }
   };
 
-  const handleAdd = () => {
-    setEditing(null);
-    setFormData({ name: "", content: systemContent || "# hosts\n127.0.0.1 localhost\n" });
-    setShowModal(true);
-  };
-
-  const handleEdit = (profile: HostProfile) => {
-    setEditing(profile);
-    setFormData({ name: profile.name, content: profile.content });
-    setShowModal(true);
-  };
-
-  const handleDelete = async (id: string) => {
-    const profile = hostProfiles.find((p) => p.id === id);
-    const ok = await confirm({
-      title: t("deleteTitle"),
-      message: t("deleteMessage", { name: profile?.name || id }),
-      confirmText: tc("actions.delete"),
-      icon: "danger",
-    });
-    if (!ok) return;
-    try {
-      await deleteHostProfile(id);
-      showMsg("success", t("deleted"));
-    } catch (e) {
-      showMsg("error", `${tc("status.error")}: ${e}`);
-    }
-  };
-
-  const handleSubmit = async () => {
-    if (!formData.name.trim() || !formData.content.trim()) {
-      showMsg("error", t("nameRequired"));
-      return;
-    }
-    const nameNorm = formData.name.trim().toLowerCase();
-    if (
-      hostProfiles.some(
-        (p) => p.id !== editing?.id && p.name.trim().toLowerCase() === nameNorm
-      )
-    ) {
-      showMsg("error", t("nameDuplicate"));
-      return;
-    }
-    try {
-      if (editing) {
-        await updateHostProfile(editing.id, {
-          name: formData.name.trim(),
-          content: formData.content,
-        });
-      } else {
-        await addHostProfile({
-          id: Date.now().toString(),
-          name: formData.name.trim(),
-          content: formData.content,
-        });
+  const refreshSystem = () =>
+    void perform(async () => {
+      if (!selected && !(await canDiscard())) return;
+      try {
+        const next = await readHosts();
+        setSystemContent(next);
+        setSystemLoaded(true);
+        setReadError("");
+        if (!selected) {
+          setContent(next);
+          setSourceContent(next);
+        }
+        setCanWrite(await isAdmin());
+        notify("success", t("readOk"));
+      } catch (error) {
+        setSystemLoaded(false);
+        setReadError(t("readFailed", { error: String(error) }));
       }
-      showMsg("success", t("saved"));
-      setShowModal(false);
-    } catch (e) {
-      showMsg("error", `${tc("status.error")}: ${e}`);
-    }
-  };
-
-  const restoreBackup = async (path: string, name: string) => {
-    if (!canWrite) {
-      showMsg("error", t("cannotWrite"));
-      return;
-    }
-    const ok = await confirm({
-      title: t("restoreTitle"),
-      message: t("restoreMessage", { name }),
-      confirmText: t("restore"),
-      icon: "warning",
     });
-    if (!ok) return;
-    try {
-      const msg = await invokeRestoreHostBackup(path);
-      await reloadEditor();
-      showMsg("success", msg || t("restoreOk"));
-      await refreshMeta();
-    } catch (e) {
-      showMsg("error", t("restoreFailed", { error: String(e) }));
-    }
+
+  const saveProfile = async () => {
+    if (!selected || !dirty) return;
+    await updateProfile(selected.id, { content });
+    setSourceContent(content);
+    notify("success", t("profileSaved", { name: selected.name }));
   };
 
-  const deleteBackup = async (path: string, name: string) => {
-    const ok = await confirm({
-      title: t("deleteBackupTitle"),
-      message: t("deleteBackupMessage", { name: formatBackupName(name) }),
-      confirmText: tc("actions.delete"),
-      icon: "danger",
-    });
-    if (!ok) return;
-    try {
-      await invokeDeleteHostBackup(path);
-      setBackups((prev) => prev.filter((b) => b.path !== path));
-      showMsg("success", t("deleted"));
-    } catch (e) {
-      showMsg("error", String(e));
-    }
-  };
-
-  const relaunchAsAdmin = async () => {
-    if (relaunching) return;
-    if (editorDirty) {
+  const applyToSystem = () =>
+    void perform(async () => {
+      if (!canWrite || !systemLoaded || isApplied) return;
       const ok = await confirm({
-        title: t("relaunchAdmin"),
-        message: t("relaunchDirty"),
-        confirmText: t("relaunchAdmin"),
+        title: selected ? t("applyTitle") : t("writeTitle"),
+        message: selected
+          ? t("applyMessage", { name: selected.name })
+          : t("writeMessage"),
+        warning: dirty && selected ? t("saveApplyWarning") : t("writeWarning"),
+        confirmText: selected
+          ? dirty
+            ? t("saveAndApply")
+            : t("applyToSystem")
+          : t("write"),
         icon: "warning",
       });
       if (!ok) return;
-    }
-    setRelaunching(true);
-    try {
-      await invokeRelaunchAsAdmin();
-    } catch (e) {
-      showMsg("error", String(e));
-      setRelaunching(false);
-    }
+      if (selected && dirty) await saveProfile();
+      await writeHosts(content);
+      setSystemContent(content);
+      if (!selected) setSourceContent(content);
+      setReadError("");
+      notify(
+        "success",
+        selected ? t("applyOk", { name: selected.name }) : t("writeOk"),
+      );
+      await refreshBackups();
+    });
+
+  const saveCurrent = () => {
+    if (selected) void perform(saveProfile);
+    else applyToSystem();
   };
 
-  const onEditorKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-    const key = e.key.toLowerCase();
-    if (key === "s") {
-      e.preventDefault();
-      void writeSystem();
-    } else if (key === "/") {
-      e.preventDefault();
-      const el = e.currentTarget;
-      const r = toggleCommentLines(el.value, el.selectionStart, el.selectionEnd);
-      editContent(r.text);
-      requestAnimationFrame(() => {
-        el.setSelectionRange(r.selStart, r.selEnd);
-      });
-    }
+  const openNameDialog = (kind: HostNameDialog["kind"]) => {
+    setNameError("");
+    setNameDialog({
+      kind,
+      name: kind === "rename" ? (selected?.name ?? "") : "",
+      content: kind === "new" ? "# hosts\n127.0.0.1 localhost\n" : content,
+    });
   };
+
+  const submitName = () =>
+    void perform(async () => {
+      if (!nameDialog) return;
+      const name = nameDialog.name.trim();
+      if (!name) {
+        setNameError(t("nameRequired"));
+        return;
+      }
+      if (
+        profiles.some(
+          (profile) =>
+            (nameDialog.kind !== "rename" || profile.id !== selectedId) &&
+            profile.name.trim().toLowerCase() === name.toLowerCase(),
+        )
+      ) {
+        setNameError(t("nameDuplicate"));
+        return;
+      }
+      try {
+        if (nameDialog.kind === "rename" && selected) {
+          await updateProfile(selected.id, { name });
+        } else {
+          if (nameDialog.kind === "new" && !(await canDiscard())) return;
+          const id = crypto.randomUUID();
+          await addProfile({ id, name, content: nameDialog.content });
+          setSelectedId(id);
+          setContent(nameDialog.content);
+          setSourceContent(nameDialog.content);
+          setSearch("");
+        }
+        setNameDialog(null);
+        notify("success", t("saved"));
+      } catch (error) {
+        setNameError(String(error));
+      }
+    });
+
+  const deleteSelected = () =>
+    void perform(async () => {
+      if (!selected) return;
+      if (
+        !(await confirm({
+          title: t("deleteTitle"),
+          message: t("deleteMessage", { name: selected.name }),
+          warning: dirty ? t("deleteDirtyWarning") : undefined,
+          confirmText: tc("actions.delete"),
+          icon: "danger",
+        }))
+      )
+        return;
+      await deleteProfile(selected.id);
+      setSelectedId(null);
+      setContent(systemContent);
+      setSourceContent(systemContent);
+      notify("success", t("deleted"));
+    });
+
+  const backupNow = () =>
+    void perform(async () => {
+      await backupHosts();
+      await refreshBackups();
+      notify("success", t("backupCreated"));
+    });
+
+  const restoreBackup = (backup: HostBackup) =>
+    void perform(async () => {
+      if (!canWrite) return;
+      if (
+        !(await confirm({
+          title: t("restoreTitle"),
+          message: t("restoreMessage", { name: formatHostBackup(backup.name) }),
+          warning: dirty ? t("restoreDirtyWarning") : t("writeWarning"),
+          confirmText: t("restore"),
+          icon: "warning",
+        }))
+      )
+        return;
+      await restoreHosts(backup.path);
+      // A successful restore is distinct from a subsequent read failure; never leave a stale, writable editor.
+      setSelectedId(null);
+      setSystemLoaded(false);
+      setContent("");
+      setSourceContent("");
+      try {
+        const next = await readHosts();
+        setSystemContent(next);
+        setContent(next);
+        setSourceContent(next);
+        setSystemLoaded(true);
+        setReadError("");
+        setShowBackups(false);
+        notify("success", t("restoreOk"));
+      } catch (error) {
+        setReadError(t("restoreReadFailed", { error: String(error) }));
+      }
+      await refreshBackups();
+    });
+
+  const deleteBackup = (backup: HostBackup) =>
+    void perform(async () => {
+      if (
+        !(await confirm({
+          title: t("deleteBackupTitle"),
+          message: t("deleteBackupMessage", {
+            name: formatHostBackup(backup.name),
+          }),
+          confirmText: tc("actions.delete"),
+          icon: "danger",
+        }))
+      )
+        return;
+      await removeBackup(backup.path);
+      setBackups((previous) =>
+        previous.filter((item) => item.path !== backup.path),
+      );
+      notify("success", t("deleted"));
+    });
+
+  const relaunch = () =>
+    void perform(async () => {
+      if (
+        dirty &&
+        !(await confirm({
+          title: t("relaunchAdmin"),
+          message: t("relaunchDirty"),
+          confirmText: t("relaunchAdmin"),
+          icon: "warning",
+        }))
+      )
+        return;
+      await relaunchAdmin();
+    });
+
+  const disabled = busy || loading;
+  const writeDisabled = disabled || !canWrite || !systemLoaded || isApplied;
+  const writeHint = !canWrite
+    ? t("cannotWrite")
+    : !systemLoaded
+      ? t("readBeforeWrite")
+      : isApplied
+        ? t("alreadyApplied")
+        : undefined;
 
   return (
     <div className="page-scrollable hosts-page">
-      {!canWrite && (
-        <div className="hosts-admin-banner">
-          <ShieldAlert size={15} />
-          <span className="hosts-admin-text">{t("adminWarning")}</span>
+      <div className="hosts-overview">
+        <div className="hosts-live-summary">
+          <span
+            className={`hosts-live-dot${systemLoaded ? " is-ready" : ""}`}
+          />
+          <span>{t("systemStatus")}</span>
+          <strong>
+            {loading
+              ? t("loading")
+              : !systemLoaded
+                ? t("notLoaded")
+                : (currentProfile?.name ?? t("customSystem"))}
+          </strong>
+        </div>
+        <div className="hosts-overview-actions">
           <button
             className="btn btn-secondary btn-small"
-            onClick={() => void relaunchAsAdmin()}
-            disabled={relaunching}
+            onClick={refreshSystem}
+            disabled={disabled}
           >
-            {relaunching ? <RotateCw size={12} className="spin" /> : <ShieldCheck size={12} />}
+            <RotateCw size={13} />
+            {t("refreshSystem")}
+          </button>
+          <button
+            className="btn btn-secondary btn-small"
+            onClick={() => setShowBackups(true)}
+            disabled={loading}
+          >
+            <History size={13} />
+            {t("backups")}
+            <span className="hosts-count">{backups.length}</span>
+          </button>
+        </div>
+      </div>
+      {canWrite === false && (
+        <div className="hosts-admin-banner">
+          <ShieldAlert size={16} />
+          <div className="hosts-admin-text">
+            <strong>{t("adminTitle")}</strong>
+            <span>{t("adminWarning")}</span>
+          </div>
+          <button
+            className="btn btn-secondary btn-small"
+            onClick={relaunch}
+            disabled={disabled}
+          >
+            <ShieldCheck size={13} />
             {t("relaunchAdmin")}
           </button>
         </div>
       )}
+      <div className="hosts-workspace" aria-busy={disabled}>
+        <HostsProfileLibrary
+          totalCount={profiles.length}
+          visibleProfiles={visibleProfiles}
+          selectedId={selectedId}
+          systemLoaded={systemLoaded}
+          systemNorm={systemNorm}
+          loading={loading}
+          disabled={disabled}
+          error={profilesError}
+          search={search}
+          onSearch={setSearch}
+          onSelect={selectSource}
+          onAdd={() => openNameDialog("new")}
+          onRetry={() =>
+            void perform(async () => {
+              await loadProfiles();
+              setProfilesError("");
+            })
+          }
+        />
 
-      <div className="hosts-layout">
-        <section className="card hosts-card hosts-editor-card">
-          <header className="hosts-card-head">
-            <h3 className="hosts-card-title">
-              <FileText size={14} />
-              {t("systemEditor")}
-            </h3>
-            {editorDirty && <span className="hosts-unsaved">{t("unsaved")}</span>}
-            <span className="hosts-title-meta">{t("statsEntries", hostStats)}</span>
-          </header>
-          <div className="hosts-editor-wrap">
-            <div className="hosts-gutter" ref={gutterRef} aria-hidden>
-              {Array.from({ length: lineCount }, (_, i) => (
-                <div key={i}>{i + 1}</div>
-              ))}
+        <section className="card hosts-editor-card">
+          <header className="hosts-editor-head">
+            <div className="hosts-editor-heading">
+              <span className="hosts-editor-eyebrow">
+                {selected ? t("profileFile") : t("systemFile")}
+              </span>
+              <div className="hosts-editor-title-row">
+                <h2 title={selected?.name}>{selected?.name ?? "hosts"}</h2>
+                {dirty ? (
+                  <span className="hosts-unsaved">{t("unsaved")}</span>
+                ) : isApplied ? (
+                  <span className="hosts-current-tag">
+                    <CheckCircle2 size={11} />
+                    {t("systemUsing")}
+                  </span>
+                ) : (
+                  <span className="hosts-saved-tag">
+                    <Check size={11} />
+                    {t(selected ? "savedStatus" : "notLoaded")}
+                  </span>
+                )}
+              </div>
+              <p>
+                {selected
+                  ? t("profileEditorHint")
+                  : "%WINDIR%\\System32\\drivers\\etc\\hosts"}
+              </p>
             </div>
-            <textarea
-              ref={editorRef}
-              className="hosts-editor hosts-editor-page"
-              value={systemContent}
-              onChange={(e) => editContent(e.target.value)}
-              onKeyDown={onEditorKeyDown}
-              onScroll={(e) => {
-                if (gutterRef.current) gutterRef.current.scrollTop = e.currentTarget.scrollTop;
-              }}
-              wrap="off"
-              spellCheck={false}
-            />
-          </div>
-          <footer className="hosts-editor-actions">
-            <div className="hosts-actions-group">
-              <button className="btn btn-secondary btn-small" onClick={readSystem}>
-                <RotateCw size={12} />
-                {t("read")}
-              </button>
-              <button
-                className="btn btn-secondary btn-small"
-                onClick={() => void handleBackupNow()}
-                disabled={backupBusy}
-              >
-                <Archive size={12} />
-                {t("backupNow")}
-              </button>
-              <span className="hosts-shortcuts">{t("shortcutsHint")}</span>
-            </div>
-            <div className="hosts-actions-group">
-              {editorDirty && (
-                <button
-                  className="btn btn-secondary btn-small"
-                  onClick={() => {
-                    editContent(baseline);
-                    editorRef.current?.focus();
-                  }}
-                >
-                  <Undo2 size={12} />
-                  {t("revert")}
-                </button>
+            <div className="hosts-editor-head-actions">
+              {selected && (
+                <>
+                  <button
+                    className="hosts-icon-btn"
+                    onClick={() => openNameDialog("rename")}
+                    disabled={disabled}
+                    aria-label={t("renameProfile")}
+                    title={t("renameProfile")}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                  <button
+                    className="hosts-icon-btn is-danger"
+                    onClick={deleteSelected}
+                    disabled={disabled}
+                    aria-label={t("deleteProfile")}
+                    title={t("deleteProfile")}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </>
               )}
               <button
                 className="btn btn-secondary btn-small"
-                onClick={handleSaveAsProfile}
-                disabled={!systemContent.trim()}
+                onClick={() => openNameDialog("copy")}
+                disabled={disabled || (!selected && !systemLoaded)}
               >
-                <Save size={12} />
+                <Copy size={13} />
                 {t("saveAsProfile")}
               </button>
+            </div>
+          </header>
+          <div className="hosts-editor-meta">
+            <span>
+              <span className="hosts-entry-dot" />
+              {t("activeEntries", { count: stats.active })}
+            </span>
+            <span>{t("commentLines", { count: stats.comments })}</span>
+            <span className="hosts-editor-context">
+              {selected ? t("profileScope") : t("systemScope")}
+            </span>
+          </div>
+          {!selected && readError ? (
+            <div className="hosts-read-error" role="alert">
+              <XCircle size={26} />
+              <h3>{t("readErrorTitle")}</h3>
+              <p>{readError}</p>
+              <button
+                className="btn btn-secondary"
+                onClick={refreshSystem}
+                disabled={disabled}
+              >
+                <RotateCw size={13} />
+                {t("retry")}
+              </button>
+            </div>
+          ) : (
+            <HostsEditor
+              value={content}
+              disabled={disabled || (!selected && !systemLoaded)}
+              onChange={setContent}
+              onSave={saveCurrent}
+            />
+          )}
+          <footer className="hosts-editor-actions">
+            <div className="hosts-save-status">
+              {busy ? (
+                <LoaderCircle size={14} className="spin" />
+              ) : dirty ? (
+                <span className="hosts-dirty-dot" />
+              ) : (
+                <Check size={14} />
+              )}
+              <span>
+                {busy
+                  ? t("processing")
+                  : dirty
+                    ? t("pendingChanges")
+                    : selected
+                      ? t("profileSavedStatus")
+                      : t(systemLoaded ? "systemSynced" : "notLoaded")}
+              </span>
+            </div>
+            <div className="hosts-actions-group">
+              {dirty && (
+                <button
+                  className="hosts-text-btn"
+                  onClick={() => setContent(sourceContent)}
+                  disabled={disabled}
+                >
+                  <Undo2 size={13} />
+                  {t("revert")}
+                </button>
+              )}
+              {selected && (
+                <button
+                  className="btn btn-secondary btn-small"
+                  onClick={() => void perform(saveProfile)}
+                  disabled={disabled || !dirty}
+                >
+                  <Save size={13} />
+                  {t("saveProfile")}
+                </button>
+              )}
               <button
                 className="btn btn-primary btn-small"
-                onClick={writeSystem}
-                disabled={!canWrite || !editorDirty}
-                title={!canWrite ? t("cannotWrite") : !editorDirty ? t("noChanges") : undefined}
+                onClick={applyToSystem}
+                disabled={writeDisabled}
+                title={writeHint}
               >
-                <Upload size={12} />
-                {t("write")}
+                {selected ? <ArrowUpRight size={14} /> : <Upload size={14} />}
+                {selected
+                  ? dirty
+                    ? t("saveAndApply")
+                    : t("applyToSystem")
+                  : t("write")}
               </button>
             </div>
           </footer>
         </section>
-
-        <aside className="hosts-side">
-          <section className="card hosts-card">
-            <header className="hosts-card-head">
-              <h3 className="hosts-card-title">
-                <Network size={14} />
-                {t("profiles")}
-              </h3>
-              <button className="btn btn-secondary btn-small hosts-head-btn" onClick={handleAdd}>
-                <Plus size={12} />
-                {t("addProfile")}
-              </button>
-            </header>
-            {hostProfiles.length === 0 ? (
-              <div className="hosts-empty">
-                <Globe size={22} strokeWidth={1.5} />
-                <p>{t("noProfiles")}</p>
-              </div>
-            ) : (
-              <ul className="hosts-list">
-                {hostProfiles.map((p) => {
-                  const isCurrent = baselineNorm !== "" && normalizeHosts(p.content) === baselineNorm;
-                  return (
-                  <li key={p.id} className={`hosts-row${isCurrent ? " is-current" : ""}`}>
-                    <span className="hosts-row-icon">
-                      {isCurrent ? <CheckCircle2 size={13} /> : <Network size={13} />}
-                    </span>
-                    <div className="hosts-row-info" title={p.content.slice(0, 400)}>
-                      <div className="hosts-row-name">
-                        {p.name}
-                        {isCurrent && <span className="hosts-current-tag">{t("current")}</span>}
-                      </div>
-                      <div className="hosts-row-sub">
-                        {t("entriesCount", {
-                          count: p.content
-                            .split("\n")
-                            .filter((l) => l.trim() && !l.trim().startsWith("#")).length,
-                        })}
-                      </div>
-                    </div>
-                    <div className="hosts-row-actions">
-                      <button
-                        type="button"
-                        className="hosts-icon-btn"
-                        onClick={() => handleEdit(p)}
-                        title={tc("actions.edit")}
-                        aria-label={`${tc("actions.edit")} ${p.name}`}
-                      >
-                        <Pencil size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        className="hosts-icon-btn is-danger"
-                        onClick={() => handleDelete(p.id)}
-                        title={tc("actions.delete")}
-                        aria-label={`${tc("actions.delete")} ${p.name}`}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                      {!isCurrent && (
-                        <button
-                          className="btn btn-secondary btn-small"
-                          onClick={() => applyProfile(p)}
-                          disabled={!canWrite}
-                          title={!canWrite ? t("cannotWrite") : undefined}
-                        >
-                          {t("apply")}
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-
-          <section className="card hosts-card">
-            <header className="hosts-card-head">
-              <h3 className="hosts-card-title">
-                <HardDrive size={14} />
-                {t("backups")}
-              </h3>
-              {backups.length > 0 && <span className="hosts-title-meta">{backups.length}</span>}
-            </header>
-            {backups.length === 0 ? (
-              <div className="hosts-empty">
-                <HardDrive size={22} strokeWidth={1.5} />
-                <p>{t("noBackups")}</p>
-              </div>
-            ) : (
-              <ul className="hosts-list">
-                {backups.map((b) => (
-                  <li key={b.path} className="hosts-row">
-                    <span className="hosts-row-icon">
-                      <History size={13} />
-                    </span>
-                    <div className="hosts-row-info" title={b.path}>
-                      <div className="hosts-row-name hosts-row-mono">{formatBackupName(b.name)}</div>
-                    </div>
-                    <div className="hosts-row-actions">
-                      <button
-                        type="button"
-                        className="hosts-icon-btn is-danger"
-                        onClick={() => void deleteBackup(b.path, b.name)}
-                        title={tc("actions.delete")}
-                        aria-label={`${tc("actions.delete")} ${formatBackupName(b.name)}`}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                      <button
-                        className="btn btn-secondary btn-small"
-                        onClick={() => restoreBackup(b.path, b.name)}
-                        disabled={!canWrite}
-                        title={!canWrite ? t("cannotWrite") : undefined}
-                      >
-                        {t("restore")}
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        </aside>
       </div>
-
-      {showModal && (
-        <div className="modal-overlay">
-          <div className="modal hosts-profile-modal">
-            <ModalTitleRow
-              title={editing ? t("editProfile") : t("addProfile")}
-              onClose={() => setShowModal(false)}
-            />
-            <div className="hosts-profile-modal-body">
-              <div className="input-group">
-                <label className="input-label">{t("name")}</label>
-                <input
-                  className="input-field"
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                />
-              </div>
-              <div className="input-group hosts-profile-content-group">
-                <label className="input-label">{t("content")}</label>
-                <textarea
-                  className="hosts-editor hosts-profile-editor"
-                  value={formData.content}
-                  onChange={(e) => setFormData({ ...formData, content: e.target.value })}
-                  spellCheck={false}
-                />
-              </div>
-            </div>
-            <div className="modal-actions">
-              <button className="btn btn-secondary" onClick={() => setShowModal(false)}>
-                {tc("actions.cancel")}
-              </button>
-              <button
-                className="btn btn-primary"
-                onClick={handleSubmit}
-                disabled={!formData.name.trim() || !formData.content.trim()}
-              >
-                {editing ? tc("actions.save") : tc("actions.add")}
-              </button>
-            </div>
-          </div>
-        </div>
+      {showBackups && (
+        <HostsBackupsModal
+          backups={backups}
+          error={backupsError}
+          busy={busy}
+          canRestore={canWrite === true}
+          onClose={() => setShowBackups(false)}
+          onRetry={() => void perform(refreshBackups)}
+          onBackup={backupNow}
+          onRestore={restoreBackup}
+          onDelete={deleteBackup}
+        />
       )}
-
+      {nameDialog && (
+        <HostsNameModal
+          dialog={nameDialog}
+          error={nameError}
+          busy={busy}
+          onClose={() => setNameDialog(null)}
+          onNameChange={(name) => {
+            setNameDialog({ ...nameDialog, name });
+            setNameError("");
+          }}
+          onSubmit={submitName}
+        />
+      )}
       {message && (
-        <div className={`toast toast-${message.type}`} role="status">
+        <div
+          className={`toast toast-${message.type} hosts-toast`}
+          role={message.type === "error" ? "alert" : "status"}
+        >
           <span className="toast-icon">
-            {message.type === "success" ? <Check size={16} /> : <XCircle size={16} />}
+            {message.type === "success" ? (
+              <Check size={16} />
+            ) : (
+              <XCircle size={16} />
+            )}
           </span>
-          {message.text}
+          <span>{message.text}</span>
+          <button
+            className="hosts-icon-btn"
+            onClick={() => setMessage(null)}
+            aria-label={tc("actions.close")}
+          >
+            <X size={14} />
+          </button>
         </div>
       )}
     </div>
   );
 }
-
-export default HostsManager;

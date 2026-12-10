@@ -15,6 +15,7 @@ import AskThread from "./AskThread";
 import AskEmpty from "./AskEmpty";
 import AskErrorCard from "./AskErrorCard";
 import AskComposer from "./AskComposer";
+import AskScopeBar from "./AskScopeBar";
 import ContextBudgetDetails from "./ContextBudgetDetails";
 import { contextMeter } from "./contextUsage";
 
@@ -68,7 +69,6 @@ export type AskPanelProps = {
   onContinue: () => void;
   agentTask: AgentTask | null;
   onResumeTask: () => void;
-  hasSnippets: boolean;
   /** 插入 `/`：命令、技能、提示词统一由命令面板列出。 */
   onToggleSnippets: () => void;
   onPasteClipboard: () => void;
@@ -76,16 +76,20 @@ export type AskPanelProps = {
   onPasteFiles: () => void;
   onAttachFile: () => void;
   onSend: () => void;
-  /** Project picker, shown at the top-left of the composer. */
+  /** Project picker in the persistent scope bar above the transcript. */
   repoControl: ReactNode;
-  /** 钉住的任务模式 chip：独占一行，点一下解除；不钉时为 null。 */
+  scopeLabel: string;
+  onOpenSidebar: () => void;
+  sidebarOpen: boolean;
+  attachmentControl?: ReactNode;
+  /** 钉住的任务模式 chip：工作区旁显示，点一下解除。 */
   modeChip?: ReactNode;
   /** 当前钉住的模式 id（空态文案用）；与 modeChip 同步。 */
   pinnedMode?: HarnessMode | null;
   /** Code | Work 轨切换；与任务模式正交。 */
   track?: HarnessTrack;
   onTrack?: (track: HarnessTrack) => void;
-  /** Model picker, shown at the bottom-right, beside send. */
+  /** Model picker in the composer toolbar. */
   modelControl: ReactNode;
   /** `/` 命令与 `@` 文件引用共用的浮层；null = 没有候选。 */
   palette?: {
@@ -179,7 +183,16 @@ export default function AskPanel(props: AskPanelProps) {
     </button>
   );
   return (
-    <div className="qa-stage">
+    <div className={`qa-stage${showThread ? "" : " is-empty"}`}>
+      <AskScopeBar
+        repoControl={props.repoControl}
+        modeChip={props.modeChip}
+        track={track}
+        onTrack={props.onTrack}
+        label={props.scopeLabel}
+        onOpenSidebar={props.onOpenSidebar}
+        sidebarOpen={props.sidebarOpen}
+      />
       {agentTask ? (
         <AgentTaskCard
           key={`${agentTask.sessionId}:${agentTask.taskId}`}

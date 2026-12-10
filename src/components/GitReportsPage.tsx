@@ -69,14 +69,14 @@ export default function GitReportsPage({ active = true, target, onTargetChange }
   }, [active, target, currentGitRepo, summaries, onTargetChange]);
   const targetGroup = target?.kind === "folder" && target.paths.length > 0 ? allGroups.find((g) => {
     const paths = g.projects.filter((p) => summaries[p.path]?.isGit).map((p) => p.path);
-    return (g.workspace?.name ?? t("workspace.other")) === target.name && paths.length === target.paths.length && paths.every((path) => target.paths.includes(path));
+    return !g.repo && g.name === target.name && paths.length === target.paths.length && paths.every((path) => target.paths.includes(path));
   }) : undefined;
   const targetValue = target?.kind === "repo" ? `repo:${target.path}` : targetGroup ? `folder:${targetGroup.key}` : target?.kind === "folder" ? "subset" : "";
   const chooseTarget = (value: string) => {
     if (value.startsWith("repo:")) onTargetChange({ kind: "repo", path: value.slice(5) });
     else {
       const g = allGroups.find((group) => group.key === value.slice(7));
-      if (g) onTargetChange({ kind: "folder", name: g.workspace?.name ?? t("workspace.other"), paths: g.projects.filter((p) => summaries[p.path]?.isGit).map((p) => p.path) });
+      if (g) onTargetChange(g.repo ? { kind: "repo", path: g.repo.path } : { kind: "folder", name: g.name, paths: g.projects.filter((p) => summaries[p.path]?.isGit).map((p) => p.path) });
     }
   };
 
@@ -102,7 +102,7 @@ export default function GitReportsPage({ active = true, target, onTargetChange }
           )}
           {groups.map((g) => {
             const isCollapsed = collapsed.has(g.key) && !deferredQuery.trim() && !(target?.kind === "repo" && g.projects.some((p) => p.path === target.path));
-            const name = g.workspace ? g.workspace.name : t("workspace.other");
+            const name = g.name;
             const pending = g.projects.some((p) => !summaries[p.path]);
             const gitPaths = g.projects.filter((p) => summaries[p.path]?.isGit).map((p) => p.path);
             const folderTarget: ReportTarget = { kind: "folder", name, paths: gitPaths };
@@ -110,7 +110,7 @@ export default function GitReportsPage({ active = true, target, onTargetChange }
             const Chevron = isCollapsed ? ChevronRight : ChevronDown;
             return (
               <div key={g.key} className="tr-tree-group">
-                <div className={`tr-tree-folder${folderSelected ? " is-selected" : ""}`}>
+                {!g.repo && <div className={`tr-tree-folder${folderSelected ? " is-selected" : ""}`}>
                   <button
                     type="button"
                     className="tr-tree-caret"
@@ -136,9 +136,9 @@ export default function GitReportsPage({ active = true, target, onTargetChange }
                     <span className="tr-tree-name">{name}</span>
                     <span className="tr-tree-count">{gitPaths.length}</span>
                   </button>
-                </div>
-                {!isCollapsed && (
-                  <div className="tr-tree-children">
+                </div>}
+                {(g.repo || !isCollapsed) && (
+                  <div className={g.repo ? "tr-tree-standalone" : "tr-tree-children"}>
                     {g.projects.map((p) => {
                       const summary = summaries[p.path];
                       const isGit = summary?.isGit;
@@ -178,7 +178,7 @@ export default function GitReportsPage({ active = true, target, onTargetChange }
           })}
           </div>
         </aside>
-        <div className="git-report-target-select"><Select className="input-field" value={targetValue} onValueChange={value => chooseTarget(value)} aria-label={t("studio.reportScope")}><option value="">{t("reports.empty")}</option>{target?.kind === "folder" && !targetGroup && <option value="subset">{t("studio.selectedReportRepos", { count: target.paths.length, name: target.name })}</option>}{allGroups.map((g) => <optgroup key={g.key} label={g.workspace?.name ?? t("workspace.other")}><option value={`folder:${g.key}`}>{t("studio.entireWorkspace")}</option>{g.projects.map((p) => <option key={p.path} value={`repo:${p.path}`} disabled={summaries[p.path]?.isGit === false}>{p.name || p.path}</option>)}</optgroup>)}</Select></div>
+        <div className="git-report-target-select"><Select className="input-field" value={targetValue} onValueChange={value => chooseTarget(value)} aria-label={t("studio.reportScope")}><option value="">{t("reports.empty")}</option>{target?.kind === "folder" && !targetGroup && <option value="subset">{t("studio.selectedReportRepos", { count: target.paths.length, name: target.name })}</option>}{allGroups.map((g) => g.repo ? <option key={g.key} value={`repo:${g.repo.path}`} disabled={summaries[g.repo.path]?.isGit === false}>{g.name}</option> : <optgroup key={g.key} label={g.name}><option value={`folder:${g.key}`}>{t("studio.entireWorkspace")}</option>{g.projects.map((p) => <option key={p.path} value={`repo:${p.path}`} disabled={summaries[p.path]?.isGit === false}>{p.name || p.path}</option>)}</optgroup>)}</Select></div>
 
         <div className="tr-report-main">
           {target ? (

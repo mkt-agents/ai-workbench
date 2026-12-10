@@ -1,14 +1,17 @@
 /**
  * Shared workspace-grouping for the repo list and the regression-report tree.
- * Pure: folds recent projects into groups keyed by their owning workspace, with
- * an "other" catch-all for anything unassigned.
+ * Pure: folds recent projects into their owning workspace. Standalone repos
+ * have individual entries; a workspace that is a single repo selects it directly.
  */
-import { findWorkspaceForRepo } from "./pathUtils";
+import { findWorkspaceForRepo, pathKey, projectNameFromPath } from "./pathUtils";
 import type { GitWorkspace, RecentProject } from "./types";
 
 export type RepoGroup = {
   key: string;
+  name: string;
+  path: string;
   workspace: GitWorkspace | null;
+  repo: RecentProject | null;
   projects: RecentProject[];
 };
 
@@ -24,7 +27,6 @@ export function buildRepoGroups(
   const byWs = new Map<number, RecentProject[]>();
   const others: RecentProject[] = [];
   for (const p of recentProjects) {
-    if (q && !`${p.name} ${p.path}`.toLowerCase().includes(q)) continue;
     const ws = findWorkspaceForRepo(p.path, gitWorkspaces);
     if (ws) {
       const list = byWs.get(ws.id) || [];
@@ -36,15 +38,28 @@ export function buildRepoGroups(
   }
   const result: RepoGroup[] = [];
   for (const ws of gitWorkspaces) {
+    const projects = byWs.get(ws.id) || [];
+    const rootRepo = projects.find((p) => pathKey(p.path) === pathKey(ws.path));
     result.push({
       key: `ws-${ws.id}`,
+      name: rootRepo ? rootRepo.name || projectNameFromPath(rootRepo.path) : ws.name,
+      path: ws.path,
       workspace: ws,
-      projects: byWs.get(ws.id) || [],
+      repo: rootRepo && projects.length === 1 ? rootRepo : null,
+      projects,
     });
   }
-  if (others.length > 0 || gitWorkspaces.length === 0) {
-    result.push({ key: "other", workspace: null, projects: others });
+  for (const repo of others) {
+    result.push({ key: `repo-${pathKey(repo.path)}`, name: repo.name || projectNameFromPath(repo.path), path: repo.path, workspace: null, repo, projects: [repo] });
   }
   // While searching, groups without matches are just noise.
-  return q ? result.filter((g) => g.projects.length > 0) : result;
+  return q ? result.map((g) => ({ ...g, projects: g.projects.filter((p) => `${p.name ?? ""} ${p.path}`.toLowerCase().includes(q)) })).filter((g) => g.projects.length > 0) : result;
+}
+
+export function repoScopeForPath(repoPath: string | undefined, groups: RepoGroup[]): string | null {
+  return groups.find((g) => g.projects.some((p) => pathKey(p.path) === pathKey(repoPath ?? "")))?.key ?? groups[0]?.key ?? null;
+}
+
+export function projectsInRepoScope(scope: string, groups: RepoGroup[]): RecentProject[] {
+  return scope === "all" ? groups.flatMap((g) => g.projects) : groups.find((g) => g.key === scope)?.projects ?? [];
 }

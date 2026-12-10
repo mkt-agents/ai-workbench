@@ -1317,6 +1317,16 @@
   margin-left: auto;
 }
 
+.ai-model-actions-tools .btn[aria-expanded="true"] {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+}
+
+.ai-model-actions-tools .btn[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+
 .ai-model-icon-btn {
   display: inline-flex;
   align-items: center;

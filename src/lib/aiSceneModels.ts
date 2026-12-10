@@ -44,7 +44,7 @@ export function modelProtocol(model: AIModelConfig): "anthropic" | "openai" {
 
 /**
  * A second model for the agent to fall back to when the primary fails a whole round
- * (connection / 4xx / 5xx / empty answer) before emitting any text.
+ * (connection / transient HTTP errors / empty answer) before emitting any text.
  *
  * Must speak the same protocol: a turn's messages and tool schemas are already formatted
  * for one of them, so swapping across `/chat/completions` and `/v1/messages` mid-turn

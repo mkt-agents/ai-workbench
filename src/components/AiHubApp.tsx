@@ -6,7 +6,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { useGlobalStore, MAX_AI_HUB_SESSIONS } from "../core/store";
 import type { AIModelConfig, AiHubSession, AiHubTurn } from "../core/types";
 import { bootApp } from "../core/boot";
-import { writeStoredString } from "../core/localState";
+import { readStoredString, writeStoredString } from "../core/localState";
 import { TIANJI_SETTINGS_ROUTE } from "../lib/navStructure";
 import { applyDocumentTheme } from "../lib/theme";
 import { PET_TRACK_EVENT } from "../lib/petSkins";
@@ -27,11 +27,12 @@ import {
 import AskPanel from "./aiHub/AskPanel";
 import AiHubHeader, { type AiHubMode } from "./aiHub/AiHubHeader";
 import AttachmentBar from "./aiHub/AttachmentBar";
-import ContextPicker from "./aiHub/ContextPicker";
+import ContextSettings from "./aiHub/ContextSettings";
 import ParamModal from "./aiHub/ParamModal";
 
 import QuickSelect from "./aiHub/QuickSelect";
 import SessionHistory from "./aiHub/SessionHistory";
+import AiHubSidebarRail from "./aiHub/AiHubSidebarRail";
 import ToolsPanel from "./aiHub/ToolsPanel";
 import { useNextSuggestion } from "./aiHub/useNextSuggestion";
 import { DEFAULT_CHIPS } from "./aiHub/config";
@@ -204,7 +205,13 @@ function AiHubApp() {
   /** Persisted-session id the current chat belongs to (null = fresh chat). */
   const sessionOpenGeneration = useRef(0);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(() => {
+    const saved = readStoredString("qa-sidebar-open");
+    return window.innerWidth >= 900 && saved !== "0";
+  });
+  const closeSidebarOnNarrow = () => {
+    if (window.innerWidth < 900) setHistoryOpen(false);
+  };
   /** Inline rename state: which session + draft title. */
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -400,6 +407,7 @@ function AiHubApp() {
     onNotice: showHint,
     onRemovedActive: stream.resetChat,
     flushTranscript: stream.flushTranscript,
+    scope: { root: repo.agentRoot, focus: repo.focusedRepos.length ? repo.focusedRepos : repo.agentRoot ? [repo.agentRoot] : [], track },
   });
   persistRef.current = sessions.persistTurns;
   ensureSessionRef.current = sessions.ensureSession;
@@ -560,7 +568,7 @@ function AiHubApp() {
     [deferredInput, effectiveOverride, stream.answer, stream.history.length],
   );
   const contextIncluded = routePreview.mode === "project";
-  /** Repo name click: flip the auto decision for the next message, or go back to auto. */
+  /** Summary toggle: override the auto decision for the next message, or go back to auto. */
   const toggleInclude = () => {
     if (permission !== "read") return;
     setRouteOverride((cur) => (cur !== "auto" ? "auto" : contextIncluded ? "chat" : "project"));
@@ -814,10 +822,13 @@ function AiHubApp() {
     sessionOpenGeneration.current++;
     if (stream.busy) return;
     stream.resetChat();
+    setComposerInput("");
+    setOpenPop(null);
+    setRenamingId(null);
     setRouteOverride("auto");
     setAttachments([]);
     setActiveSessionId(null);
-    setHistoryOpen(false);
+    closeSidebarOnNarrow();
     requestAnimationFrame(() => inputRef.current?.focus());
   };
 
@@ -865,7 +876,7 @@ function AiHubApp() {
       return;
     }
     const question = input.trim();
-    setHistoryOpen(false);
+    closeSidebarOnNarrow();
     void (async () => {
       try {
         const action = item.action;
@@ -905,7 +916,7 @@ function AiHubApp() {
 
   const doSend = async () => {
     if (!(await confirmComputerAck())) return;
-    setHistoryOpen(false);
+    closeSidebarOnNarrow();
     void stream.send();
   };
 
@@ -949,8 +960,12 @@ function AiHubApp() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
+      if (mode === "tools") {
+        void closeWindow();
+        return;
+      }
       // Layered escape: dismiss the topmost layer first, and only stop the round
       // once nothing is in the way (Esc used to kill a running turn while a popover
       // was open, because 停流 sat at the head of the chain).
@@ -975,7 +990,7 @@ function AiHubApp() {
         setOpenPop(null);
         return;
       }
-      if (historyOpen) {
+      if (historyOpen && window.innerWidth < 900) {
         setHistoryOpen(false);
         return;
       }
@@ -994,6 +1009,7 @@ function AiHubApp() {
       void closeWindow();
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (mode !== "ask" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       // Ctrl/Cmd+N: new chat
       if ((e.ctrlKey || e.metaKey) && e.key === "n") {
         e.preventDefault();
@@ -1019,10 +1035,9 @@ function AiHubApp() {
     setOpenPop((cur) => (cur === id ? null : id));
   };
 
-  // Switching modes unmounts ask chrome; drop popovers / history drawer.
+  // Tabs stay mounted: dismiss transient menus while preserving sidebar and draft state.
   useEffect(() => {
     setOpenPop(null);
-    setHistoryOpen(false);
     snippets.setSnippetOpen(false);
     snippets.setParamTarget(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1037,9 +1052,9 @@ function AiHubApp() {
     let unlisten: (() => void) | undefined;
     void listen("ai-hub-shown", () => {
       setOpenPop(null);
-      setHistoryOpen(false);
+      if (window.innerWidth < 900) setHistoryOpen(false);
       refreshInstalledApps();
-      requestAnimationFrame(() => inputRef.current?.focus());
+      if (modeRef.current === "ask") requestAnimationFrame(() => inputRef.current?.focus());
     }).then((fn) => {
       unlisten = fn;
     });
@@ -1080,9 +1095,18 @@ function AiHubApp() {
       const page = await pageAiHubSession(session.id);
       if (generation !== sessionOpenGeneration.current || stream.isBusy()) return;
       stream.loadSession(session.id, page);
+      if (session.scope) {
+        const focus = session.scope.focus.filter((entry) => !entry.startsWith("ws:") || repo.repoGroups.some((group) => group.token === entry));
+        repo.selectFocus(focus.length ? focus : session.scope.root ? [session.scope.root] : []);
+        setSettings({ aiHubTrack: session.scope.track === "work" ? "work" : "code", currentGitRepo: session.scope.root || undefined });
+      } else {
+        // Unknown legacy chats must not silently acquire the previously selected workspace.
+        repo.selectFocus([]);
+        setSettings({ currentGitRepo: undefined });
+      }
       setRouteOverride("auto");
       setActiveSessionId(session.id);
-      setHistoryOpen(false);
+      closeSidebarOnNarrow();
       requestAnimationFrame(() => inputRef.current?.focus());
     } catch (error) {
       if (generation === sessionOpenGeneration.current) stream.setError(String(error));
@@ -1172,7 +1196,7 @@ function AiHubApp() {
   }
 
   return (
-    <div className="ai-hub-root">
+    <div className={`ai-hub-root${historyOpen && mode === "ask" ? " has-sidebar" : ""}`}>
       <AiHubHeader
         mode={mode}
         onMode={setMode}
@@ -1180,10 +1204,6 @@ function AiHubApp() {
         agentApproval={stream.agentApproval}
         onDecideAgent={(decision) => void stream.decideAgent(decision)}
         onStop={() => void stream.stopStream()}
-        historyOpen={historyOpen}
-        onToggleHistory={() => setHistoryOpen((v) => !v)}
-        onNewChat={startNewChat}
-        onOpenSettings={() => void openTianjiSettings()}
         pinned={pinned}
         onTogglePinned={togglePinned}
         maximized={windowBounds.maximized}
@@ -1196,8 +1216,24 @@ function AiHubApp() {
         </div>
       )}
 
+      <div className="qa-body-layout">
+      {mode === "ask" && !historyOpen && (
+        <AiHubSidebarRail
+          busy={stream.busy}
+          onExpand={() => {
+            setOpenPop(null);
+            setHistoryOpen(true);
+            writeStoredString("qa-sidebar-open", "1");
+          }}
+          onNewChat={startNewChat}
+          onOpenSettings={() => void openTianjiSettings()}
+        />
+      )}
       {toolsMounted && (
         <div
+          id="qa-tools-panel"
+          role="tabpanel"
+          aria-labelledby="qa-tools-tab"
           className={`ai-hub-pane${mode === "tools" ? " is-active" : ""}`}
           aria-hidden={mode !== "tools"}
         >
@@ -1205,15 +1241,13 @@ function AiHubApp() {
         </div>
       )}
       <div
-        className={`ai-hub-pane${mode === "ask" ? " is-active" : ""}`}
+        id="qa-ask-panel"
+        role="tabpanel"
+        aria-labelledby="qa-ask-tab"
+        className={`ai-hub-pane ai-hub-ask-pane${mode === "ask" ? " is-active" : ""}`}
         aria-hidden={mode !== "ask"}
       >
-          <AttachmentBar
-            attachments={attachments}
-            onRemove={(id) => setAttachments((prev) => prev.filter((x) => x.id !== id))}
-            onOcr={(id) => void ocrAttachment(id)}
-          />
-
+          <div className="qa-chat-main">
           {dropHint && (
             <div className="qa-drop-hint" role="status">
               {t("attach.dropHint")}
@@ -1227,6 +1261,13 @@ function AiHubApp() {
 
           {/* `/` 只有一个面板：命令、技能、片段都在这里，旧的片段浮层已下线。 */}
           <AskPanel
+            attachmentControl={
+              <AttachmentBar
+                attachments={attachments}
+                onRemove={(id) => setAttachments((prev) => prev.filter((x) => x.id !== id))}
+                onOcr={(id) => void ocrAttachment(id)}
+              />
+            }
             input={input}
             setInput={setComposerInput}
             inputRef={inputRef}
@@ -1238,7 +1279,7 @@ function AiHubApp() {
               requestAnimationFrame(() => inputRef.current?.focus());
             }}
             onSuggestionDismiss={dismissSuggestion}
-            modelName={selectedModel?.name || ""}
+            modelName={stream.source?.modelName || selectedModel?.name || ""}
             error={stream.error}
             failedMode={stream.failedMode}
             onRetry={(asChat) => stream.retry(asChat)}
@@ -1274,7 +1315,6 @@ function AiHubApp() {
               : () => void stream.send(t("agent.continuePrompt"))}
             agentTask={agentTask}
             onResumeTask={resumeAgentTask}
-            hasSnippets={(snippets.snippets?.length ?? 0) > 0 || harnessSkills.length > 0}
             // 工具栏的片段按钮改成「插入 /」：命令、技能、片段都在同一个面板里。
             onToggleSnippets={() => {
               setComposerInput((prev) => (prev.endsWith("/") ? prev : `${prev}${prev.trim() ? "\n" : ""}/`));
@@ -1303,7 +1343,7 @@ function AiHubApp() {
             }}
             modeChip={
               pinnedMode ? (
-                /* 钉住的任务模式：独立一行，点一下解除回到轨默认 */
+                /* 钉住的任务模式：工作区旁显示，点一下解除回到轨默认 */
                 <button
                   type="button"
                   className="qa-mode-pin-chip"
@@ -1318,32 +1358,22 @@ function AiHubApp() {
               ) : null
             }
             repoControl={
-              <ContextPicker
+              <ContextSettings
                 open={openPop === "focus"}
                 onToggleOpen={() => togglePop("focus")}
-                groups={repo.repoGroups}
-                selection={repo.focusedRepos}
-                label={repo.pickerLabel}
-                currentRepo={settings.currentGitRepo || null}
-                onToggleGroup={repo.onToggleGroup}
-                onToggleService={repo.onToggleService}
-                onClear={repo.clearFocus}
-                onScanFolder={() => void repo.scanFolder()}
-                scanning={repo.scanning}
-                removableKeys={repo.removableKeys}
-                onRemoveGroup={repo.removeExtra}
-                single={permission !== "read"}
                 chips={chips}
                 setChip={setChip}
                 onPreview={() => void previewContext()}
                 previewLoading={ctx.ctxLoading}
                 included={contextIncluded}
-                pinned={permission === "read" && routeOverride !== "auto"}
                 locked={permission !== "read"}
                 includeTip={includeTip}
                 onToggleInclude={toggleInclude}
               />
             }
+            scopeLabel={repo.pickerLabel}
+            sidebarOpen={historyOpen}
+            onOpenSidebar={() => setHistoryOpen(true)}
             modelControl={
               <QuickSelect
                 className="qa-model-pick"
@@ -1355,7 +1385,6 @@ function AiHubApp() {
                 }))}
                 onChange={setModelId}
                 placeholder={t("noModel")}
-                alignLeft
                 dropUp
                 ghost
                 open={openPop === "model"}
@@ -1387,11 +1416,12 @@ function AiHubApp() {
             onRestartFrom={restartFrom}
           />
 
+          </div>
           {historyOpen && (
             <div
               className="qa-history-overlay"
               role="dialog"
-              aria-label={t("history")}
+              aria-label={t("historyView.sidebarTitle")}
               onMouseDown={(e) => {
                 if (e.target === e.currentTarget) setHistoryOpen(false);
               }}
@@ -1415,7 +1445,19 @@ function AiHubApp() {
                   onRemoveMany={(list) => void removeSessionsConfirmed(list)}
                   onExportAll={() => void sessions.exportAllSessions()}
                   maxSessions={MAX_AI_HUB_SESSIONS}
-                  relativeTime={sessions.relativeTime}
+                  onClose={() => { setHistoryOpen(false); writeStoredString("qa-sidebar-open", "0"); }}
+                  onNewChat={startNewChat}
+                  onOpenSettings={() => void openTianjiSettings()}
+                  workspaces={repo.repoGroups}
+                  currentRoot={repo.agentRoot}
+                  onSelectWorkspace={(group) => {
+                    if (stream.busy) { flashBusyHint(); return; }
+                    startNewChat();
+                    repo.selectFocus(typeof group === "string" ? [group] : group.token ? [group.token] : group.path ? [group.path] : []);
+                    closeSidebarOnNarrow();
+                  }}
+                  onAddWorkspace={() => { startNewChat(); void repo.scanFolder(); }}
+                  scanning={repo.scanning}
                 />
               </div>
             </div>
@@ -1429,6 +1471,7 @@ function AiHubApp() {
               onConfirm={() => void snippets.confirmSnippetParams()}
             />
           )}
+      </div>
       </div>
       {hintOn && (
         <div className="qa-busy-hint" role="status">

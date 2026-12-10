@@ -1,5 +1,5 @@
 import { pathKey } from "./pathUtils";
-import { buildRepoGroups } from "./repoGroups";
+import { buildRepoGroups, repoScopeForPath } from "./repoGroups";
 import { countByFilter, findPreset, matchesFilter, repoFlags, sortProjects, type RepoFilter } from "./repoStatus";
 import type { GitRepoConfig, GitWorkspace, RecentProject, RepoBatchItem } from "./types";
 
@@ -19,7 +19,13 @@ export function buildRepoBrowser({
   currentPath?: string;
 }) {
   const workspaceGroups = buildRepoGroups(workspaces, projects);
-  const scopeKey = scope === "all" || workspaceGroups.some((g) => g.key === scope) ? scope : "all";
+  const standaloneGroups = workspaceGroups.filter((g) => !g.workspace);
+  const legacyScope = scope === "other"
+    ? currentPath && workspaceGroups.some((g) => g.projects.some((p) => pathKey(p.path) === pathKey(currentPath)))
+      ? repoScopeForPath(currentPath, workspaceGroups)
+      : standaloneGroups.length === 1 ? standaloneGroups[0].key : "all"
+    : scope;
+  const scopeKey = legacyScope && (legacyScope === "all" || workspaceGroups.some((g) => g.key === legacyScope)) ? legacyScope : "all";
   const terms = query.trim().toLowerCase().replace(/\\/g, "/").split(/\s+/).filter(Boolean);
   const searchedGroups = workspaceGroups
     .filter((g) => scopeKey === "all" || g.key === scopeKey)
@@ -27,7 +33,7 @@ export function buildRepoBrowser({
       ...g,
       projects: g.projects.filter((p) => {
         const s = summaries[p.path];
-        const text = `${p.name ?? ""} ${pathKey(p.path)} ${g.workspace?.name ?? ""} ${s?.branch ?? ""} ${s?.userName ?? ""} ${s?.userEmail ?? ""}`.toLowerCase();
+        const text = `${p.name ?? ""} ${pathKey(p.path)} ${g.name} ${g.workspace?.name ?? ""} ${s?.branch ?? ""} ${s?.userName ?? ""} ${s?.userEmail ?? ""}`.toLowerCase();
         return terms.every((term) => text.includes(term));
       }),
     }));

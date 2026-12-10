@@ -9,6 +9,8 @@
   "maximizeWindow": "放大窗口（双击标题栏也可）",
   "restoreWindow": "还原窗口大小",
   "noModel": "请先在主窗口配置 AI 模型",
+  "modelSearch": "搜索模型名称或型号…",
+  "modelNoMatch": "没有匹配的模型",
   "mode": {
     "current": "当前：{{mode}} 模式 · 输入 /mode 可切换",
     "pill": "{{mode}}模式",
@@ -67,7 +69,7 @@
   },
   "errorRaw": "查看原始报错",
   "emptyInput": "请输入问题",
-  "placeholder": "问一句…（Enter 发送 · Shift+Enter 换行）",
+  "placeholder": "描述你想完成的任务，或直接提问…",
   "track": {
     "label": "产品轨",
     "code": "Code",
@@ -75,10 +77,10 @@
     "codeDesc": "代码与仓库：读改文件、git、命令",
     "workDesc": "文档与办公：改写、表格、周报、调研"
   },
-  "emptyHint": "从一句问题开始",
-  "emptyHintSub": "在输入框左上角选工作区，AI 会在里面读代码、查 git、改文件；能做到哪一步看左下角的权限",
-  "emptyHintWork": "从一句工作问题开始",
-  "emptyHintSubWork": "附加文件或选工作区后，可改写文案、读表格、写周报；能做到哪一步看左下角的权限",
+  "emptyHint": "今天，一起完成什么？",
+  "emptyHintSub": "在左侧选工作区或继续一段会话。天玑帮你读代码、理清思路、推进任务。",
+  "emptyHintWork": "把手头的工作，交给天玑一起做",
+  "emptyHintSubWork": "附加文档、表格或选一个工作区，从整理信息到起草内容，都可以从这里开始。",
   "emptyHintChat": "从一句问题开始",
   "emptyHintSubChat": "当前是对话模式：纯问答，不改仓库文件；需要动手时解除钉住或换权限",
   "send": "发送",
@@ -284,7 +286,15 @@
     "openCommitPage": "打开提交页处理冲突",
     "conflictNote": "仓库有冲突，需要你在提交页处理",
     "retryNote": "模型服务暂时不可用，正在自动重试",
-    "toolsUnsupported": "当前模型不支持工具调用，本轮只回答"
+    "toolsUnsupported": "当前模型不支持工具调用，本轮只回答",
+    "retryInfo": {
+      "http": "{{model}} · HTTP {{status}}，{{seconds}} 秒后重试 {{attempt}}/{{max}}",
+      "connection": "{{model}} · 连接失败，{{seconds}} 秒后重试 {{attempt}}/{{max}}",
+      "fallback": "{{model}} 不可用，已切换到备用模型 {{nextModel}}",
+      "stream": "{{model}} · 流式读取中断，改用非流式重试",
+      "reasoning": "{{model}} · 输出额度被思考耗尽，已提高到 {{tokens}} token 重试",
+      "empty": "{{model}} · 返回空响应，正在重试"
+    }
   },
   "computer": {
     "banner": "正在操作电脑 · 把鼠标移到屏幕左上角，或点发送键位置的停止，立即停下",
@@ -308,7 +318,7 @@
     "shortcutHint": "在前三档之间切换",
     "diffConfirm": "改前先看 diff",
     "diffConfirmHint": "编辑权限下，改文件前先弹审批卡（带 diff），拒绝就不落盘；不影响只读和完全权限",
-    "placeholderWrite": "要做什么？（Enter 发送 · Shift+Enter 换行）",
+    "placeholderWrite": "描述目标，天玑会按当前权限执行…",
     "nextAs": "下一条按「{{name}}」发送",
     "fullConfirmTitle": "切换到完全权限？",
     "fullConfirmBody": "这一档下，AI 可以操作整台电脑上的文件和程序：读写任意目录、跑命令、启动和结束程序、改 Hosts，都不再询问你。模型支持看图时，还能截屏并操作鼠标键盘。",
@@ -351,7 +361,7 @@
   "history": "历史会话",
   "historyShort": "历史",
   "historyEmpty": "暂无历史会话",
-  "historySearch": "搜索标题或内容…",
+  "historySearch": "搜索工作区或会话…",
   "historyClear": "清空搜索（Esc）",
   "historyNoMatch": "没有匹配的会话",
   "historyAtCap": "已到 {{n}} 条上限，再存一条会移出最早的会话",
@@ -685,16 +695,20 @@
     "selectAll": "选中整个工作区（之后新增的服务也会自动包含）",
     "emptyWs": "空工作区，AI 直接在该文件夹里工作",
     "removeWs": "从列表移除该工作区（不动磁盘上的文件）",
-    "singleNote": "当前档位一次只在一个工作区里工作；选中整个工作区时，AI 可以在其中所有服务里读写。",
+    "singleNote": "一次在一个工作区内工作，可展开选择其中的服务。",
     "keptOne": "当前档位一次只在一个工作区里工作，已保留「{{name}}」",
     "partsHead": "提问时附带",
     "partsToggle": "提问时附带的摘要",
     "note": "AI 会自己读文件、查 git；这里是每次提问先附上的摘要，能少查一轮。只读权限下，只有问题涉及项目时才附带。",
     "previewEmpty": "当前没有可附带的摘要",
     "resize": "拖动调整高度",
-    "includeOn": "已带上 {{name}} · 单击改为不带",
-    "includeOff": "未带工作区 · 单击带上",
-    "includeLocked": "当前档位在 {{name}} 里工作，始终带上"
+    "includeOn": "下一问附带 {{name}} 的项目摘要",
+    "includeOff": "下一问不预先附带项目摘要",
+    "includeLocked": "当前档位在 {{name}} 里工作，始终带上",
+    "noMatch": "没有匹配的工作区或服务，试试其它关键词",
+    "done": "完成",
+    "selectionHint": "选择后用于接下来的提问",
+    "includeSummary": "下一问附带项目摘要"
   },
   "route": {
     "reason": {
@@ -774,8 +788,17 @@
     "budgetExplanation": "内容预算用于系统提示、消息和附件。工具定义与输出预留另占窗口；内容预算达到 80% 时自动压缩，目标降至约 65%。",
     "unknown": "未识别",
     "adjusted": "本次预算已调整",
-    "sources": { "manual": "手动设置", "provider": "接口声明", "catalog": "内置型号资料", "fallback": "未识别 · 48k 兜底", "unknown": "能力未知" },
-    "outputModes": { "auto": "自动", "manual": "手动" },
+    "sources": {
+      "manual": "手动设置",
+      "provider": "接口声明",
+      "catalog": "内置型号资料",
+      "fallback": "未识别 · 48k 兜底",
+      "unknown": "能力未知"
+    },
+    "outputModes": {
+      "auto": "自动",
+      "manual": "手动"
+    },
     "limits": {
       "model_output_limit": "输出预留已按模型声明的最大输出调整。",
       "small_window": "当前窗口较小，自动输出预留已相应缩减。",
@@ -791,5 +814,80 @@
     "historyChanged": "会话记录已变更。请重新打开此会话后再试。",
     "failed": "本次请求使用了本地裁剪，原文仍可查看。",
     "tooLarge": "当前问题、附件或必要上下文超过模型窗口，请缩小输入范围。"
+  },
+  "composer": {
+    "references": "/ 命令与提示词 · @ 引用文件",
+    "sendHint": "Enter 发送 · Shift+Enter 换行",
+    "stopHint": "正在执行 · Esc 停止"
+  },
+  "starters": {
+    "uncommitted": {
+      "title": "查看当前改动",
+      "desc": "梳理尚未提交的代码"
+    },
+    "impact": {
+      "title": "分析影响范围",
+      "desc": "找出改动涉及的模块与风险"
+    },
+    "commitMsg": {
+      "title": "起草提交信息",
+      "desc": "把改动整理成清晰的说明"
+    },
+    "error": {
+      "title": "排查一个问题",
+      "desc": "粘贴报错，一起定位原因"
+    },
+    "polish": {
+      "title": "润色一段文字",
+      "desc": "让表达更清楚、更自然"
+    },
+    "summarize": {
+      "title": "提炼工作要点",
+      "desc": "整理成可汇报的重点"
+    },
+    "tableAsk": {
+      "title": "分析一份表格",
+      "desc": "附加文件，查合计与异常"
+    },
+    "translate": {
+      "title": "翻译与改写",
+      "desc": "保留原意，调整语言与语气"
+    }
+  },
+  "historyView": {
+    "showMore": "显示其余 {{n}} 个会话",
+    "showLess": "收起较早会话",
+    "results": "找到 {{n}} 个会话",
+    "searching": "正在搜索标题与内容…",
+    "searchFailed": "内容搜索暂不可用，当前仅显示标题匹配。",
+    "select": "选择会话",
+    "done": "完成",
+    "selectVisible": "选择当前结果",
+    "current": "当前会话",
+    "running": "正在回答",
+    "runningProtected": "当前会话正在回答，暂不能删除",
+    "noReply": "尚无回复",
+    "contentMatch": "内容匹配",
+    "manage": "管理历史会话",
+    "sessionActions": "会话操作：{{title}}",
+    "noMatchHint": "试试其它关键词，也可以搜索对话内容。",
+    "emptyHint": "开始一次对话后，会自动保存在这里。",
+    "clearSearch": "清空搜索",
+    "localCount": "本机保存 {{n}} / {{max}} 个会话",
+    "sidebarTitle": "工作区与会话",
+    "sidebarShort": "侧栏",
+    "collapse": "收起侧栏",
+    "expand": "展开侧栏",
+    "expandShort": "展开",
+    "railNew": "新建",
+    "railSettings": "设置",
+    "general": "普通对话",
+    "unassigned": "未归属的历史会话",
+    "toggleWorkspace": "展开或收起 {{name}}",
+    "newInWorkspace": "在 {{name}} 新建会话",
+    "noWorkspaceChats": "这个工作区还没有会话",
+    "startChat": "开始会话",
+    "addWorkspace": "添加工作区",
+    "configureContext": "上下文设置"
   }
 }

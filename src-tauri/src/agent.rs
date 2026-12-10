@@ -122,7 +122,7 @@ pub struct AgentRunRequest {
     /// 只读调用是否允许并发（设置项，默认开）。关掉就一个个跑，步骤顺序更好读。
     #[serde(default = "default_true")]
     pub parallel_reads: bool,
-    /// 429 / 5xx 是否自动重试（设置项，默认开）。关掉直接报错，免得重复计费。
+    /// 临时 HTTP / 连接错误是否在原线路自动重试（默认开）；备用切换独立。
     #[serde(default = "default_true")]
     pub retries: bool,
     /// 搜索是否仍屏蔽 `.gitignore` 里的文件（设置项，默认开）。
@@ -939,17 +939,51 @@ fn retry_after_secs(resp: &reqwest::Response) -> Option<u64> {
     resp.headers().get("retry-after")?.to_str().ok()?.trim().parse().ok()
 }
 
-/// 退避重试补一条 info 步骤：否则用户只看到界面卡住，不知道在等什么。
-fn emit_retry(app: &Option<&AppHandle>, id: &str, attempt: u32, wait: Duration, why: &str) {
+/// Structured retry context is preserved in the desktop transcript and translated by the UI.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RetryInfo<'a> {
+    kind: &'static str,
+    model: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_retries: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wait_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_tokens: Option<i64>,
+}
+
+impl<'a> RetryInfo<'a> {
+    fn new(kind: &'static str, model: &'a str) -> Self {
+        Self { kind, model, next_model: None, status: None, attempt: None, max_retries: None, wait_ms: None, output_tokens: None }
+    }
+}
+
+fn emit_retry_step(app: &AppHandle, id: &str, summary: &str, detail: &str, retry: RetryInfo<'_>) {
+    let _ = app.emit("agent-step", json!({
+        "id": id, "tool": "retry", "status": "info", "summary": summary,
+        "detail": detail, "retry": retry,
+    }));
+}
+
+/// Name the model, real cause, next attempt and delay instead of a generic repeated notice.
+fn emit_retry(app: &Option<&AppHandle>, id: &str, model: &str, attempt: u32, max_retries: u32, wait: Duration, status: Option<u16>, detail: &str) {
     if let Some(app) = app {
-        emit_step(
-            app,
-            id,
-            "retry",
-            "info",
-            &format!("{why}，{:.1} 秒后自动重试（第 {} 次）", wait.as_secs_f64(), attempt + 1),
-            "",
-        );
+        let why = status.map(|code| format!("模型服务返回 HTTP {code}")).unwrap_or_else(|| "连接模型服务失败".into());
+        let mut retry = RetryInfo::new(if status.is_some() { "http" } else { "connection" }, model);
+        retry.status = status;
+        retry.attempt = Some(attempt + 1);
+        retry.max_retries = Some(max_retries);
+        retry.wait_ms = Some(wait.as_millis() as u64);
+        emit_retry_step(app, id,
+            &format!("{model}：{why}，{:.1} 秒后重试（{}/{max_retries}）", wait.as_secs_f64(), attempt + 1),
+            detail, retry);
     }
 }
 
@@ -3095,6 +3129,12 @@ fn retry_wait(attempt: u32, max_retries: u32, status: Option<u16>, retry_after: 
     retry_plan(status, attempt, retry_after)
 }
 
+/// With a usable backup, try the primary once more before switching. Without one,
+/// retain the configured retry budget; a disabled retry setting must stay disabled.
+fn primary_model_retries(configured: u32, has_fallback: bool) -> u32 {
+    if has_fallback { configured.min(1) } else { configured }
+}
+
 /// One model round. With `stream` set the answer text is emitted as it arrives, for
 /// both protocols: OpenAI chunks are folded by `decode_model_body` out of the raw body,
 /// Anthropic SSE is reassembled by `AnthropicStream` into a normal `message` body.
@@ -3228,6 +3268,9 @@ async fn model_turn(
     // 最后一次尝试的失败原因：循环是走完而不是 return 的，别把它换成一句「空内容」
     let mut last_error = String::new();
     for attempt in 0..=max_retries {
+        if is_cancelled(request_id) {
+            return Err(RoundError::fatal(cancelled_message()));
+        }
         let sent = await_cancellable(
             apply_auth_headers(client.post(&url).json(&body), config, anthropic).send(),
             request_id,
@@ -3238,7 +3281,7 @@ async fn model_turn(
             Err(e) => {
                 let msg = friendly_send_error(&e.to_string());
                 if let Some(wait) = retry_wait(attempt, max_retries, None, None) {
-                    emit_retry(&stream, request_id, attempt, wait, "连接模型服务失败");
+                    emit_retry(&stream, request_id, &config.name, attempt, max_retries, wait, None, &msg);
                     await_cancellable(tokio::time::sleep(wait), request_id).await?;
                     continue;
                 }
@@ -3268,8 +3311,11 @@ async fn model_turn(
                 return Err(RoundError::fatal(TOOLS_UNSUPPORTED));
             }
             let msg = friendly_model_error(status.as_u16(), &snippet);
+            if retry_plan(Some(status.as_u16()), 0, None).is_none() {
+                return Err(RoundError::fatal(msg));
+            }
             if let Some(wait) = retry_wait(attempt, max_retries, Some(status.as_u16()), retry_after) {
-                emit_retry(&stream, request_id, attempt, wait, &format!("模型服务返回 {}", status.as_u16()));
+                emit_retry(&stream, request_id, &config.name, attempt, max_retries, wait, Some(status.as_u16()), &msg);
                 await_cancellable(tokio::time::sleep(wait), request_id).await?;
                 continue;
             }
@@ -3338,11 +3384,14 @@ async fn model_turn(
                 match outcome {
                     Ok(raw) => String::from_utf8_lossy(&raw).into_owned(),
                     // 已经吐过字就认账（重发会让用户看到重复内容）；一个字都没出去才退回非流式
-                    Err(_) if !stream_fallback_used && streamed.is_empty() => {
+                    Err(error) if !stream_fallback_used && streamed.is_empty() => {
+                        if is_cancelled(request_id) {
+                            return Err(RoundError::fatal(cancelled_message()));
+                        }
                         stream_fallback_used = true;
                         body_stream = false;
                         body["stream"] = json!(false);
-                        emit_step(app, request_id, "retry", "info", "流式读取中断，改用非流式重试一次", "");
+                        emit_retry_step(app, request_id, "流式读取中断，改用非流式重试一次", &error, RetryInfo::new("stream", &config.name));
                         continue;
                     }
                     // 已经吐过字了：换模型重来会让用户看到两遍，只能报错
@@ -3379,13 +3428,11 @@ async fn model_turn(
                 let boosted = (max_tokens * 2).max(4_096).min(MAX_OUTPUT_TOKENS);
                 body["max_tokens"] = json!(boosted);
                 if let Some(app) = stream {
-                    emit_step(
-                        app,
-                        request_id,
-                        "retry",
-                        "info",
+                    let mut retry = RetryInfo::new("reasoning", &config.name);
+                    retry.output_tokens = Some(boosted);
+                    emit_retry_step(app, request_id,
                         &format!("输出被思考过程耗尽，已把输出上限提高到 {boosted} 重试一次"),
-                        "",
+                        &e, retry,
                     );
                 }
                 // 这次已经是最后一次尝试时，循环会直接结束：把原因留下，
@@ -3397,6 +3444,11 @@ async fn model_turn(
                 empty_retry_used = true;
                 if is_cancelled(request_id) {
                     return Err(RoundError::fatal(cancelled_message()));
+                }
+                if attempt < max_retries {
+                    if let Some(app) = stream {
+                        emit_retry_step(app, request_id, "模型返回空响应，正在重试", "", RetryInfo::new("empty", &config.name));
+                    }
                 }
             }
             Err(e) => return Err(RoundError::fatal(e)),
@@ -4148,7 +4200,9 @@ async fn agent_run_inner(
         .fallback_config
         .clone()
         // 协议不同就不能中途换：messages / tools 已经按主模型的协议拼好了
-        .filter(|c| (c.provider.to_lowercase() == "anthropic") == anthropic);
+        .filter(|c| (c.provider.to_lowercase() == "anthropic") == anthropic)
+        .filter(|c| !c.model.trim().is_empty() && !c.base_url.trim().is_empty())
+        .filter(|c| c.model.trim() != config.model.trim() || trim_trailing_slash(&c.base_url) != trim_trailing_slash(&config.base_url));
     let mut fell_back = false;
     let mut overflow_retry_from: Option<usize> = None;
     let mut degraded_noticed = false;
@@ -4248,7 +4302,7 @@ async fn agent_run_inner(
             // 设置项「Anthropic 流式」关掉时按普通请求发：有些网关的 SSE 会中途断
             if anthropic && !req.anthropic_stream { None } else { Some(&app) },
             &request_id,
-            ctx.max_retries,
+            primary_model_retries(ctx.max_retries, !fell_back && fallback.is_some()),
             request_thinking,
             output_ceiling,
         )
@@ -4276,13 +4330,11 @@ async fn agent_run_inner(
             // 主模型这一轮彻底失败、一个字都没吐出去：让备用模型把这一轮重来（只有一次）
             Err(e) if e.switchable && !fell_back => match fallback.take() {
                 Some(next) => {
-                    emit_step(
-                        &app,
-                        &request_id,
-                        "retry",
-                        "info",
+                    let mut retry = RetryInfo::new("fallback", &config.name);
+                    retry.next_model = Some(&next.name);
+                    emit_retry_step(&app, &request_id,
                         &format!("{} 没能回答，改用备用模型 {} 重试", config.name, next.name),
-                        &e.message,
+                        &e.message, retry,
                     );
                     config = next;
                     overflow_retry_from = None;
@@ -5126,6 +5178,122 @@ mod tests {
         assert!(retry_wait(0, 3, Some(400), None).is_none());
         // 服务商给了 Retry-After 就听它的
         assert_eq!(retry_wait(0, 3, Some(429), Some(7)), Some(Duration::from_secs(7)));
+    }
+
+    #[test]
+    fn primary_model_retry_budget_prefers_available_fallback() {
+        assert_eq!(super::primary_model_retries(3, true), 1);
+        assert_eq!(super::primary_model_retries(3, false), 3);
+        assert_eq!(super::primary_model_retries(0, true), 0);
+        assert_eq!(super::primary_model_retries(0, false), 0);
+        assert_eq!(super::primary_model_retries(1, true), 1);
+    }
+
+    async fn model_retry_http_fixture(status: u16) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let header_end = loop {
+                    let n = socket.read(&mut buffer).await.unwrap();
+                    assert_ne!(n, 0);
+                    raw.extend_from_slice(&buffer[..n]);
+                    if let Some(at) = raw.windows(4).position(|part| part == b"\r\n\r\n") { break at + 4; }
+                };
+                let length: usize = String::from_utf8_lossy(&raw[..header_end]).lines()
+                    .find_map(|line| line.split_once(':').filter(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                        .map(|(_, value)| value.trim().parse().unwrap())).unwrap();
+                while raw.len() < header_end + length {
+                    let n = socket.read(&mut buffer).await.unwrap();
+                    assert_ne!(n, 0);
+                    raw.extend_from_slice(&buffer[..n]);
+                }
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let body = if status == 200 {
+                    json!({"choices":[{"message":{"role":"assistant","content":"backup answered"},"finish_reason":"stop"}]}).to_string()
+                } else {
+                    json!({"error":{"message":"Service temporarily unavailable","type":"api_error"}}).to_string()
+                };
+                socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        (url, count, server)
+    }
+
+    #[tokio::test]
+    async fn model_retry_http_failures_use_two_primary_attempts_before_backup() {
+        use std::sync::atomic::Ordering;
+        let (url, primary_count, primary_server) = model_retry_http_fixture(503).await;
+        let mut config = budget_test_config();
+        config.base_url = url;
+        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let messages = json!([{"role":"user","content":"hello"}]);
+        let error = super::model_turn(&client, &config, false, &messages, "", &[], None, "retry-primary-fixture",
+            super::primary_model_retries(3, true), None, None).await.err().expect("503 must fail");
+        primary_server.abort();
+        assert_eq!(primary_count.load(Ordering::SeqCst), 2);
+        assert!(error.switchable);
+        assert!(error.message.contains("503"));
+        let (url, backup_count, backup_server) = model_retry_http_fixture(200).await;
+        config.base_url = url;
+        let result = super::model_turn(&client, &config, false, &messages, "", &[], None, "retry-backup-fixture", 3, None, None)
+            .await.unwrap_or_else(|error| panic!("{}", error.message));
+        backup_server.abort();
+        assert_eq!(backup_count.load(Ordering::SeqCst), 1);
+        assert_eq!(result.turn.text, "backup answered");
+    }
+
+    #[tokio::test]
+    async fn model_retry_disabled_and_permanent_errors_do_not_repeat() {
+        use std::sync::atomic::Ordering;
+        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let messages = json!([{"role":"user","content":"hello"}]);
+        for (status, retries, expected_count, switchable) in [(503, 0, 1, true), (503, 3, 4, true), (401, 3, 1, false), (400, 3, 1, false)] {
+            let (url, count, server) = model_retry_http_fixture(status).await;
+            let mut config = budget_test_config();
+            config.base_url = url;
+            let error = super::model_turn(&client, &config, false, &messages, "", &[], None, "retry-status-fixture",
+                retries, None, None).await.err().expect("HTTP failure expected");
+            server.abort();
+            assert_eq!(count.load(Ordering::SeqCst), expected_count, "status {status}");
+            assert_eq!(error.switchable, switchable, "status {status}");
+            assert!(error.message.contains(&status.to_string()));
+        }
+    }
+
+    #[tokio::test]
+    async fn model_retry_cancelled_before_request_is_not_switchable() {
+        use std::sync::atomic::Ordering;
+        let (url, count, server) = model_retry_http_fixture(503).await;
+        let mut config = budget_test_config();
+        config.base_url = url;
+        let id = format!("retry-cancel-fixture-{}", std::process::id());
+        let _guard = crate::cancellation::CancelGuard::new(&id);
+        crate::cancellation::cancel_request(&id);
+        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let error = super::model_turn(&client, &config, false, &json!([{"role":"user","content":"hello"}]), "", &[], None,
+            &id, 3, None, None).await.err().expect("cancelled request must fail");
+        server.abort();
+        assert!(!error.switchable);
+        assert!(error.message.contains("AI_REQUEST_CANCELLED"));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn model_retry_diagnostics_use_camel_case_and_do_not_contain_credentials() {
+        let mut retry = super::RetryInfo::new("http", "Primary");
+        retry.status = Some(503);
+        retry.attempt = Some(1);
+        retry.max_retries = Some(1);
+        retry.wait_ms = Some(400);
+        assert_eq!(serde_json::to_value(&retry).unwrap(), json!({
+            "kind":"http", "model":"Primary", "status":503, "attempt":1, "maxRetries":1, "waitMs":400
+        }));
     }
 
     /// Anthropic 1k token 起才缓存：短前缀不打标记（打了也永远命不中）。

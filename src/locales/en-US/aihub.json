@@ -9,6 +9,8 @@
   "maximizeWindow": "Maximize (or double-click the title bar)",
   "restoreWindow": "Restore window size",
   "noModel": "Configure an AI model in the main window first",
+  "modelSearch": "Search model name or ID…",
+  "modelNoMatch": "No matching models",
   "mode": {
     "current": "Mode: {{mode}} · type /mode to switch",
     "pill": "{{mode}} mode",
@@ -67,7 +69,7 @@
   },
   "errorRaw": "Show raw error",
   "emptyInput": "Enter a question",
-  "placeholder": "Ask something… (Enter to send · Shift+Enter for newline)",
+  "placeholder": "Describe a task, or ask a question…",
   "track": {
     "label": "Track",
     "code": "Code",
@@ -75,10 +77,10 @@
     "codeDesc": "Code & repos: files, git, commands",
     "workDesc": "Docs & office: rewrite, tables, reports, research"
   },
-  "emptyHint": "Start with a question",
-  "emptyHintSub": "Pick a workspace at the top left of the input: the AI reads code, checks git and edits files there, as far as the permission at the bottom left allows",
-  "emptyHintWork": "Start with a work question",
-  "emptyHintSubWork": "Attach a file or pick a workspace to rewrite copy, read tables, or write reports — how far it goes depends on the permission at the bottom left",
+  "emptyHint": "What shall we work on today?",
+  "emptyHintSub": "Choose a workspace or continue a chat from the sidebar. Read code, think it through, and move your task forward.",
+  "emptyHintWork": "Let’s work through your next task",
+  "emptyHintSubWork": "Attach a document or spreadsheet, or choose a workspace to start organizing information and drafting content.",
   "emptyHintChat": "Start with a question",
   "emptyHintSubChat": "Chat mode is pinned: answers only, no file edits. Unpin or change permission when you need the agent to act",
   "send": "Send",
@@ -284,7 +286,15 @@
     "openCommitPage": "Resolve on the commit page",
     "conflictNote": "The repository has conflicts — resolve them on the commit page",
     "retryNote": "The model service is unavailable — retrying automatically",
-    "toolsUnsupported": "This model has no tool calling — answering without tools"
+    "toolsUnsupported": "This model has no tool calling — answering without tools",
+    "retryInfo": {
+      "http": "{{model}} · HTTP {{status}}. Retry {{attempt}}/{{max}} in {{seconds}}s",
+      "connection": "{{model}} · Connection failed. Retry {{attempt}}/{{max}} in {{seconds}}s",
+      "fallback": "{{model}} is unavailable. Switched to backup model {{nextModel}}",
+      "stream": "{{model}} · Stream interrupted. Retrying without streaming",
+      "reasoning": "{{model}} · Reasoning exhausted the output budget. Retrying with {{tokens}} tokens",
+      "empty": "{{model}} · Empty response. Retrying"
+    }
   },
   "computer": {
     "banner": "Operating the computer · move the mouse to the top-left corner, or click Stop, to halt at once",
@@ -308,7 +318,7 @@
     "shortcutHint": "cycles the first three levels",
     "diffConfirm": "Show the diff before writing",
     "diffConfirmHint": "At edit level, ask before changing a file (with the diff); denying leaves the file untouched. Read-only and full access are unaffected",
-    "placeholderWrite": "What should I do? (Enter to send · Shift+Enter for newline)",
+    "placeholderWrite": "Describe your goal. AI Hub will act within the current permission…",
     "nextAs": "Next message runs as {{name}}",
     "fullConfirmTitle": "Switch to full access?",
     "fullConfirmBody": "At this level the AI works on files and programs anywhere on this computer: any folder, commands, starting and ending programs, the hosts file — without asking. With a vision model it can also take screenshots and drive the mouse and keyboard.",
@@ -351,7 +361,7 @@
   "history": "History",
   "historyShort": "History",
   "historyEmpty": "No saved sessions yet",
-  "historySearch": "Search titles and content…",
+  "historySearch": "Search workspaces or chats…",
   "historyClear": "Clear search (Esc)",
   "historyNoMatch": "No matching sessions",
   "historyAtCap": "At the {{n}}-session cap: the next save drops the oldest",
@@ -685,16 +695,20 @@
     "selectAll": "Select the whole workspace (services added later are included too)",
     "emptyWs": "Empty workspace — the AI works directly in this folder",
     "removeWs": "Remove this workspace from the list (files on disk are untouched)",
-    "singleNote": "This level works in one workspace at a time; with the whole workspace selected, the AI can read and edit every service in it.",
+    "singleNote": "Work in one workspace at a time. Expand it to select individual services.",
     "keptOne": "This level works in one workspace at a time — kept \"{{name}}\"",
     "partsHead": "Attach with each question",
     "partsToggle": "Summaries attached with each question",
     "note": "The AI reads files and checks git on its own; these summaries go in up front to save a round. With read-only permission they are attached only when the question is about the project.",
     "previewEmpty": "Nothing to attach right now",
     "resize": "Drag to resize",
-    "includeOn": "Including {{name}} · click to leave out",
-    "includeOff": "No workspace · click to include",
-    "includeLocked": "This level works in {{name}}, so it is always included"
+    "includeOn": "Attach the project summary for {{name}} to the next message",
+    "includeOff": "Do not attach a project summary to the next message",
+    "includeLocked": "This level works in {{name}}, so it is always included",
+    "noMatch": "No matching workspaces or services. Try another keyword.",
+    "done": "Done",
+    "selectionHint": "Used for your next questions",
+    "includeSummary": "Attach project summary to the next message"
   },
   "route": {
     "reason": {
@@ -774,8 +788,17 @@
     "budgetExplanation": "Content covers system instructions, messages, and attachments. Tool definitions and reserved output also occupy the window. Compaction starts at 80% of the content budget and targets about 65%.",
     "unknown": "Unknown",
     "adjusted": "The request budget was adjusted",
-    "sources": { "manual": "Manual", "provider": "Provider metadata", "catalog": "Built-in model data", "fallback": "Unknown · 48k fallback", "unknown": "Unknown capability" },
-    "outputModes": { "auto": "Automatic", "manual": "Manual" },
+    "sources": {
+      "manual": "Manual",
+      "provider": "Provider metadata",
+      "catalog": "Built-in model data",
+      "fallback": "Unknown · 48k fallback",
+      "unknown": "Unknown capability"
+    },
+    "outputModes": {
+      "auto": "Automatic",
+      "manual": "Manual"
+    },
     "limits": {
       "model_output_limit": "Reserved output was adjusted to the model's declared output limit.",
       "small_window": "Automatic output was reduced to fit the smaller window.",
@@ -791,5 +814,80 @@
     "historyChanged": "The transcript changed. Reopen the conversation and try again.",
     "failed": "This request used local trimming. The original transcript is still available.",
     "tooLarge": "This question, its attachments, or required context exceeds the model window. Reduce the input and try again."
+  },
+  "composer": {
+    "references": "/ Commands & prompts · @ Files",
+    "sendHint": "Enter to send · Shift+Enter for newline",
+    "stopHint": "Running · Esc to stop"
+  },
+  "starters": {
+    "uncommitted": {
+      "title": "Review current changes",
+      "desc": "Understand uncommitted code"
+    },
+    "impact": {
+      "title": "Explore the impact",
+      "desc": "Find affected modules and risks"
+    },
+    "commitMsg": {
+      "title": "Draft a commit message",
+      "desc": "Turn changes into a clear description"
+    },
+    "error": {
+      "title": "Troubleshoot a problem",
+      "desc": "Paste an error to find the cause"
+    },
+    "polish": {
+      "title": "Polish your writing",
+      "desc": "Make it clearer and more natural"
+    },
+    "summarize": {
+      "title": "Summarize the key points",
+      "desc": "Organize the essentials for a report"
+    },
+    "tableAsk": {
+      "title": "Analyze a spreadsheet",
+      "desc": "Attach a file to check totals and outliers"
+    },
+    "translate": {
+      "title": "Translate and rewrite",
+      "desc": "Keep the meaning, refine the tone"
+    }
+  },
+  "historyView": {
+    "showMore": "Show {{n}} more chats",
+    "showLess": "Show fewer chats",
+    "results": "{{n}} conversations found",
+    "searching": "Searching titles and messages…",
+    "searchFailed": "Message search is unavailable. Showing title matches only.",
+    "select": "Select chats",
+    "done": "Done",
+    "selectVisible": "Select visible",
+    "current": "Current chat",
+    "running": "Answering",
+    "runningProtected": "This chat is answering and cannot be deleted yet",
+    "noReply": "No replies yet",
+    "contentMatch": "Message match",
+    "manage": "Manage chat history",
+    "sessionActions": "Chat actions: {{title}}",
+    "noMatchHint": "Try another keyword. You can also search message content.",
+    "emptyHint": "Your conversations will be saved here automatically.",
+    "clearSearch": "Clear search",
+    "localCount": "Saved locally: {{n}} / {{max}} chats",
+    "sidebarTitle": "Workspaces & chats",
+    "sidebarShort": "Sidebar",
+    "collapse": "Collapse sidebar",
+    "expand": "Open sidebar",
+    "expandShort": "Open",
+    "railNew": "New",
+    "railSettings": "Settings",
+    "general": "General chats",
+    "unassigned": "Unassigned history",
+    "toggleWorkspace": "Expand or collapse {{name}}",
+    "newInWorkspace": "New chat in {{name}}",
+    "noWorkspaceChats": "No conversations in this workspace yet",
+    "startChat": "Start a chat",
+    "addWorkspace": "Add workspace",
+    "configureContext": "Context settings"
   }
 }
