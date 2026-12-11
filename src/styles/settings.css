@@ -983,7 +983,7 @@
   white-space: nowrap;
 }
 
-.settings-page .setting-hint {
+:is(.settings-page, .wecom-diagnostics-surface) .setting-hint {
   margin: 0;
   padding: 10px 0 0;
   font-size: 12px;
@@ -991,7 +991,7 @@
   line-height: 1.5;
 }
 
-.settings-page .setting-hint + .setting-hint {
+:is(.settings-page, .wecom-diagnostics-surface) .setting-hint + .setting-hint {
   padding-top: 6px;
   border-top: none;
 }
@@ -1757,7 +1757,7 @@
 }
 /* 概览行/控件行里的附加信息（时长 / 请求 / 数据源 / 版本号）统一做成小胶囊，
    和状态胶囊同一视觉重量与行高，放在同一行才不会高低不齐 */
-.settings-page .wecom-chip {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-chip {
   display: inline-flex;
   align-items: center;
   height: 18px;
@@ -1841,7 +1841,7 @@
   font-size: 11px;
   line-height: 1.5;
 }
-.settings-page .wecom-hero-error {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-hero-error {
   flex: 1 0 100%;
   margin: 0;
   font-size: 11.5px;
@@ -1852,7 +1852,7 @@
   color: var(--red);
 }
 /* 字段说明折叠：默认只露一句摘要，长文案收进「说明 ⌄」 */
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-hint {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-hint {
   margin: 1px 0 0;
   min-width: 0;
 }
@@ -1872,7 +1872,7 @@
   color: var(--accent);
   opacity: 0.75;
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-hint > summary {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-hint > summary {
   display: flex;
   align-items: baseline;
   gap: 6px;
@@ -1882,28 +1882,28 @@
   line-height: 1.45;
   color: var(--text-3);
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-hint > summary::-webkit-details-marker {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-hint > summary::-webkit-details-marker {
   display: none;
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-hint > summary:hover {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-hint > summary:hover {
   color: var(--text-2);
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-hint-more {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-hint-more {
   flex: none;
   font-size: 10.5px;
   color: var(--accent);
   white-space: nowrap;
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-hint-more::after {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-hint-more::after {
   content: "⌄";
   display: inline-block;
   margin-left: 2px;
   transition: transform 0.15s ease;
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-hint[open] .wecom-hint-more::after {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-hint[open] .wecom-hint-more::after {
   transform: rotate(180deg);
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-hint > .setting-hint {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-hint > .setting-hint {
   margin: 4px 0 0;
   padding-left: 8px;
   border-left: 2px solid color-mix(in srgb, var(--border-subtle) 70%, transparent);
@@ -2295,7 +2295,7 @@
   gap: 4px 12px;
   margin-top: 2px;
 }
-.settings-page .wecom-channel-pane {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-channel-pane {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -2305,26 +2305,26 @@
   overflow-y: auto;
   padding: 2px;
 }
-.settings-page .wecom-channel-pane > * {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-channel-pane > * {
   flex: none;
 }
-.settings-page .wecom-channel-pane:has(> .wecom-diag-workspace) {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-channel-pane:has(> .wecom-diag-workspace) {
   padding-block-end: 0;
 }
 /* 面板填满右栏。列表空间不足时保留可滚动的最小高度，外层页签可以继续滚动。 */
-.settings-page .wecom-channel-pane > .wecom-diag-workspace,
-.settings-page .wecom-diag-workspace > .wecom-diag-result {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-channel-pane > .wecom-diag-workspace,
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-workspace > .wecom-diag-result {
   display: flex;
   flex: 1 0 auto;
   flex-direction: column;
   min-width: 0;
 }
-.settings-page .wecom-diag-workspace > *,
-.settings-page .wecom-diag-workspace > .wecom-diag-result > * {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-workspace > *,
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-workspace > .wecom-diag-result > * {
   flex: none;
 }
-.settings-page .wecom-diag-workspace > .wecom-diag-log,
-.settings-page .wecom-diag-workspace > .wecom-diag-result > .wecom-diag-sessions {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-workspace > .wecom-diag-log,
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-workspace > .wecom-diag-result > .wecom-diag-sessions {
   flex: 1 1 0;
   /* 用高度地板参与固有尺寸计算，实际高度由 flex 分配。 */
   block-size: 0;
@@ -2332,7 +2332,7 @@
   max-block-size: none;
 }
 /* display:flex 会压过 UA 的 [hidden]，这里显式关掉 */
-.settings-page .wecom-channel-pane[hidden] {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-channel-pane[hidden] {
   display: none;
 }
 /* KPI 块：数字优先，标签在下；在线数用主色点出来 */
@@ -2370,37 +2370,37 @@
   color: var(--accent);
 }
 /* 机器人对照表：一行一台，点名字或箭头都切到那台的配置 */
-.settings-page .wecom-channel-card {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-channel-card {
   padding: 14px 16px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   background: var(--overlay-1);
 }
-.settings-page .wecom-channel-snapshot > .setting-hint {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-channel-snapshot > .setting-hint {
   margin-top: var(--space-1);
 }
-.settings-page .wecom-channel-snapshot-entry {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-channel-snapshot-entry {
   display: grid;
   gap: var(--space-2);
   padding-block-start: var(--space-2);
   margin-block-start: var(--space-2);
   border-top: 1px solid var(--border-subtle);
 }
-.settings-page .wecom-channel-snapshot-head {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-channel-snapshot-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-1) var(--space-2);
 }
-.settings-page .wecom-channel-snapshot-head h4 {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-channel-snapshot-head h4 {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
   font-size: 12px;
   font-weight: 600;
 }
-.settings-page .wecom-channel-snapshot-entry > :is(.wecom-hint, .wecom-diag-strip) {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-channel-snapshot-entry > :is(.wecom-hint, .wecom-diag-strip) {
   margin: 0;
 }
 .settings-page .wecom-channel-table-wrap {
@@ -3201,7 +3201,7 @@
   gap: 8px;
 }
 /* 状态胶囊：页面内 + 编辑弹框（portal 到 body）共用 */
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-status-pill {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-status-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -3219,35 +3219,35 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-status-dot {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-status-dot {
   flex: none;
   width: 5px;
   height: 5px;
   border-radius: var(--radius-full);
   background: var(--text-3);
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-status-pill.is-connected {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-status-pill.is-connected {
   color: var(--green);
   background: color-mix(in srgb, var(--green) 12%, transparent);
   border-color: color-mix(in srgb, var(--green) 28%, transparent);
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-status-pill.is-connected .wecom-status-dot {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-status-pill.is-connected .wecom-status-dot {
   background: var(--green);
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-status-pill.is-pending {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-status-pill.is-pending {
   color: var(--yellow);
   background: color-mix(in srgb, var(--yellow) 12%, transparent);
   border-color: color-mix(in srgb, var(--yellow) 28%, transparent);
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-status-pill.is-pending .wecom-status-dot {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-status-pill.is-pending .wecom-status-dot {
   background: var(--yellow);
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-status-pill.is-error {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-status-pill.is-error {
   color: var(--red);
   background: color-mix(in srgb, var(--red) 12%, transparent);
   border-color: color-mix(in srgb, var(--red) 28%, transparent);
 }
-:is(.settings-page, .wecom-bot-edit-modal) .wecom-status-pill.is-error .wecom-status-dot {
+:is(.settings-page, .wecom-bot-edit-modal, .wecom-diagnostics-surface) .wecom-status-pill.is-error .wecom-status-dot {
   background: var(--red);
 }
 .settings-page .wecom-pairing-list {
@@ -3308,7 +3308,7 @@
 }
 
 /* 「最新在前」「连不上时看这里」这类附注收成小胶囊，和状态/版本胶囊同一视觉重量 */
-.settings-page .wecom-diag-hint {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-hint {
   flex: none;
   padding: 0 8px;
   border: 1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent);
@@ -3337,7 +3337,7 @@
   box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 /* 日志 tab：分段控件样式，块内的次级切换，不与页面大页签混淆 */
-.settings-page .wecom-log-tabs {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-log-tabs {
   display: inline-flex;
   gap: 2px;
   padding: 2px;
@@ -3345,7 +3345,7 @@
   border-radius: var(--radius-md);
   background: var(--overlay-2);
 }
-.settings-page .wecom-log-tab {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-log-tab {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -3359,22 +3359,22 @@
   cursor: pointer;
   transition: color var(--transition-fast), background-color var(--transition-fast);
 }
-.settings-page .wecom-log-tab:hover {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-log-tab:hover {
   color: var(--text-1);
 }
 /* 激活态要一眼可辨：底座只有 5% 白，激活块至少压到 12% 白 + 主色文字，
    再描一圈细分隔线，不然切 tab 看不出谁被选中 */
-.settings-page .wecom-log-tab.is-active {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-log-tab.is-active {
   background: var(--overlay-4);
   box-shadow: inset 0 0 0 1px var(--border);
   color: var(--text-0);
   font-weight: 600;
 }
-.settings-page .wecom-diag-logs .setting-hint {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-logs .setting-hint {
   font-size: 11px;
 }
 /* 诊断的四块统一成卡片壳，和其余 tab 的分组卡片同一套视觉 */
-.settings-page .wecom-diag-block {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-block {
   min-width: 0;
   margin-bottom: 10px;
   padding: 12px 14px;
@@ -3382,11 +3382,11 @@
   border-radius: var(--radius-lg);
   background: var(--overlay-1);
 }
-.settings-page .wecom-diag-block:last-child {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-block:last-child {
   margin-bottom: 0;
 }
 /* 日志块标题：去掉竖线，明确是分组里的次级小节 */
-.settings-page .wecom-diag-logs .wecom-diag-head {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-logs .wecom-diag-head {
   padding-left: 0;
   border-left-color: transparent;
   font-size: 12px;
@@ -3395,7 +3395,7 @@
 }
 /* 块标题：图标 + 标题当视觉锚点（和其余 tab 的卡片头同一套），
    右侧放「最新在前」或刷新按钮。字号比下面的字段名大，层次才是正的 */
-.settings-page .wecom-diag-head {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3405,13 +3405,13 @@
   line-height: 1.35;
   color: var(--text-1);
 }
-.settings-page .wecom-diag-head-main {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-head-main {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.settings-page .wecom-diag-icon {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-icon {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -3424,29 +3424,29 @@
   color: var(--text-2);
 }
 /* 块内垂直节奏统一成 8px：说明、胶囊行、折叠项、脚注之间间距一致 */
-.settings-page .wecom-diag-block .wecom-hint {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-block .wecom-hint {
   margin-top: 8px;
 }
-.settings-page .wecom-diag-block > .setting-hint {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-block > .setting-hint {
   padding-top: 8px;
 }
 /* 连着的两行提示是同一条信息的续行，只留 4px */
-.settings-page .wecom-diag-block > .setting-hint + .setting-hint {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-block > .setting-hint + .setting-hint {
   padding-top: 4px;
 }
 /* 长说明（筛选口径 / 隐私 / 时间格式）默认收起，块头只留一行摘要，
    贴着标题所以比 8px 再紧一点 */
-.settings-page .wecom-hint.wecom-diag-notes {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-hint.wecom-diag-notes {
   margin: 6px 0 0;
 }
 /* 诊断块的报错行单独上色：灰字里一眼看不出「这次失败了」 */
-.settings-page .wecom-diag-block > .setting-hint[role="alert"],
-.settings-page .wecom-diag-result > .setting-hint[role="alert"],
-.settings-page .wecom-diag-block > .setting-hint[role="alert"] code {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-block > .setting-hint[role="alert"],
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-result > .setting-hint[role="alert"],
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-block > .setting-hint[role="alert"] code {
   color: var(--red);
 }
 /* 结果概览行：选中的请求 + 覆盖范围排成一行胶囊，比几行灰字好扫 */
-.settings-page .wecom-diag-strip {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-strip {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -3455,7 +3455,7 @@
   min-width: 0;
 }
 /* 结果操作（重查 / 复制 / 导出）靠右收进结果卡头部，依赖结果才出现 */
-.settings-page .wecom-diag-result-actions {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-result-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -3463,7 +3463,7 @@
   margin-left: auto;
 }
 /* 概览胶囊里的统计文案较长，窄窗允许折行，不撑破这一行 */
-.settings-page .wecom-diag-strip > .wecom-chip {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-strip > .wecom-chip {
   max-width: 100%;
   height: auto;
   min-height: 18px;
@@ -3471,7 +3471,7 @@
   white-space: normal;
   line-height: 1.35;
 }
-.settings-page .wecom-diag-pill {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -3484,7 +3484,7 @@
   font-size: 10.5px;
   color: var(--text-2);
 }
-.settings-page .wecom-diag-pill > code {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-pill > code {
   min-width: 0;
   max-width: 34ch;
   overflow: hidden;
@@ -3494,7 +3494,7 @@
   color: var(--accent);
 }
 /* 覆盖不全之类的提示：左侧竖条 + 淡黄底，够显眼但不抢成一整块黄框 */
-.settings-page .wecom-diag-warn {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-warn {
   margin: 8px 0 0;
   padding: 4px 0 4px 9px;
   border-left: 2px solid color-mix(in srgb, var(--yellow) 75%, transparent);
@@ -3505,7 +3505,7 @@
   color: color-mix(in srgb, var(--yellow) 60%, var(--text-2));
 }
 /* 列表底部的「加载更多」：整行幽灵按钮，比悬在左下角的小按钮更像收口 */
-.settings-page .wecom-diag-more {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-more {
   display: block;
   width: 100%;
   margin-top: 8px;
@@ -3520,15 +3520,15 @@
   cursor: pointer;
   transition: color var(--transition-fast);
 }
-.settings-page .wecom-diag-more:hover:not(:disabled) {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-more:hover:not(:disabled) {
   color: var(--accent);
 }
-.settings-page .wecom-diag-more:disabled {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-more:disabled {
   color: var(--text-3);
   cursor: default;
 }
 /* 会话旁证里的「查看关联请求」：文字链接式，几十条各带一个描边按钮太吵 */
-.settings-page .wecom-session-action {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session-action {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -3542,15 +3542,15 @@
   text-align: left;
   cursor: pointer;
 }
-.settings-page .wecom-session-action:hover {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session-action:hover {
   text-decoration: underline;
 }
-.settings-page .wecom-session-action:disabled {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session-action:disabled {
   color: var(--text-3);
   text-decoration: none;
   cursor: default;
 }
-.settings-page .wecom-session-action > code {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session-action > code {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3558,25 +3558,25 @@
   font-size: 10.5px;
   color: var(--text-3);
 }
-.settings-page .wecom-diag-form {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-form {
   display: grid;
   gap: var(--space-3);
   margin-top: 8px;
 }
-.settings-page .wecom-diag-search-row,
-.settings-page .wecom-diag-actions {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-search-row,
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
 }
-.settings-page .wecom-diag-search {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-search {
   position: relative;
   flex: 1 1 240px;
   min-width: 0;
 }
-.settings-page .wecom-diag-search svg {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-search svg {
   position: absolute;
   inset-inline-start: var(--space-3);
   top: 50%;
@@ -3584,11 +3584,11 @@
   pointer-events: none;
   color: var(--text-3);
 }
-.settings-page .wecom-diag-search .input-field {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-search .input-field {
   min-height: 34px;
   padding-inline-start: var(--space-8);
 }
-.settings-page .wecom-diag-filter-toggle {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-filter-toggle {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -3601,15 +3601,15 @@
   font: inherit;
   font-size: 11px;
 }
-.settings-page .wecom-diag-filter-toggle:is(:hover, [aria-expanded="true"]) {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-filter-toggle:is(:hover, [aria-expanded="true"]) {
   border-color: var(--border-subtle);
   background: var(--overlay-2);
   color: var(--text-0);
 }
-.settings-page .wecom-diag-filter-toggle[aria-expanded="true"] svg:last-child {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-filter-toggle[aria-expanded="true"] svg:last-child {
   transform: rotate(180deg);
 }
-.settings-page .wecom-diag-advanced:not([hidden]) {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-advanced:not([hidden]) {
   display: grid;
   gap: var(--space-3);
   padding: var(--space-3);
@@ -3617,36 +3617,36 @@
   border-radius: var(--radius-md);
   background: var(--overlay-1);
 }
-.settings-page .wecom-diag-fields {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: var(--space-2);
 }
-.settings-page .wecom-diag-field {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-field {
   display: grid;
   gap: var(--space-1);
   min-width: 0;
   color: var(--text-2);
   font-size: 11.5px;
 }
-.settings-page .wecom-diag-field .input-field {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-field .input-field {
   min-width: 0;
   min-height: 28px;
   font-variant-numeric: tabular-nums;
 }
-.settings-page .wecom-diag-buttons {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-buttons {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-left: auto;
 }
-.settings-page .wecom-diag-buttons .btn {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-buttons .btn {
   min-height: 32px;
   padding-inline: 10px;
 }
 /* 快捷时间：标签 + 一排胶囊，窄窗允许折行，不把右侧按钮挤出去 */
-.settings-page .wecom-diag-quick {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-quick {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -3654,14 +3654,14 @@
   min-width: 0;
   margin-right: auto;
 }
-.settings-page .wecom-diag-quick-label {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-quick-label {
   margin-right: 2px;
   font-size: 11px;
   color: var(--text-3);
   white-space: nowrap;
 }
 /* 胶囊一律从主题 token 混色：浅色 / 深色 / 磨砂几套主题下都不需要单独覆盖 */
-.settings-page .wecom-diag-quick-chip {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-quick-chip {
   min-height: 26px;
   padding: 0 9px;
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border-subtle));
@@ -3675,70 +3675,70 @@
   cursor: pointer;
   transition: color var(--transition-fast), border-color var(--transition-fast), background var(--transition-fast);
 }
-.settings-page .wecom-diag-quick-chip:hover:not(:disabled) {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-quick-chip:hover:not(:disabled) {
   border-color: var(--accent-border);
   background: color-mix(in srgb, var(--accent) 14%, var(--overlay-2));
   color: var(--accent);
 }
-.settings-page .wecom-diag-quick-chip:focus-visible {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-quick-chip:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
   outline-offset: 1px;
 }
 /* 当前生效的那一档实心一点：查询结果对应的区间一眼可辨 */
-.settings-page .wecom-diag-quick-chip.is-active {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-quick-chip.is-active {
   border-color: var(--accent-strong);
   background: var(--accent);
   font-weight: 600;
   color: var(--on-accent);
 }
-.settings-page .wecom-diag-quick-chip:disabled {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-quick-chip:disabled {
   border-color: var(--border-subtle);
   background: var(--overlay-2);
   color: var(--text-3);
   cursor: default;
 }
 /* 结果卡：和筛选卡同一套边框与底色，「筛选 → 结果」两段对称 */
-.settings-page .wecom-diag-result {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-result {
   margin-top: 8px;
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent);
   border-radius: var(--radius-md);
   background: var(--overlay-2);
 }
-.settings-page .wecom-diag-result > .wecom-diag-strip {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-result > .wecom-diag-strip {
   margin-top: 0;
 }
-.settings-page .wecom-diag-result > .setting-hint {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-result > .setting-hint {
   padding-top: 8px;
 }
-.settings-page .wecom-diag-result > .setting-hint + .setting-hint {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-result > .setting-hint + .setting-hint {
   padding-top: 4px;
 }
 /* 卡片已经给了内边距，第一行提示/列表不再自带外边距 */
-.settings-page .wecom-diag-result > .setting-hint:first-child {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-result > .setting-hint:first-child {
   padding-top: 0;
 }
-.settings-page .wecom-diag-result > .wecom-diag-sessions:first-child {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-result > .wecom-diag-sessions:first-child {
   margin-top: 0;
 }
-.settings-page .wecom-diag-result > .wecom-hint {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-result > .wecom-hint {
   margin-top: 8px;
 }
 /* 存储健康当脚注：压到结果末尾，用一条细线和大列表分开 */
-.settings-page .wecom-hint.wecom-diag-storage {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-hint.wecom-diag-storage {
   margin-top: 8px;
   padding-top: 5px;
   border-top: 1px solid color-mix(in srgb, var(--border-subtle) 50%, transparent);
 }
 /* 事件列表按列对齐：时间 / 阶段 / 状态 / 代码，一屏几十行时按列扫 */
-.settings-page .wecom-diag-events-head,
-.settings-page .wecom-diag-sessions.is-events .wecom-session > summary {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-events-head,
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-sessions.is-events .wecom-session > summary {
   display: grid;
   grid-template-columns: 158px 132px 92px minmax(0, 1fr);
   align-items: center;
   gap: 10px;
 }
-.settings-page .wecom-diag-events-head {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-events-head {
   margin-top: 8px;
   padding: 0 5px 4px;
   border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 50%, transparent);
@@ -3746,13 +3746,13 @@
   letter-spacing: 0.04em;
   color: var(--text-3);
 }
-.settings-page .wecom-diag-sessions.is-events {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-sessions.is-events {
   margin-top: 2px;
 }
 /* 阶段是主信息（正文色），代码是附注（等宽小字），三列都单行省略 */
-.settings-page .wecom-event-phase,
-.settings-page .wecom-event-status,
-.settings-page .wecom-event-code {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-event-phase,
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-event-status,
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-event-code {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3760,27 +3760,27 @@
   font-size: 11.5px;
   color: var(--text-2);
 }
-.settings-page .wecom-event-phase {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-event-phase {
   font-weight: 500;
   color: var(--text-1);
 }
-.settings-page .wecom-event-code {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-event-code {
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--text-3);
 }
 @media (max-width: 720px) {
-  .settings-page .wecom-diag-events-head,
-  .settings-page .wecom-diag-sessions.is-events .wecom-session > summary {
+  :is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-events-head,
+  :is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-sessions.is-events .wecom-session > summary {
     grid-template-columns: 128px minmax(0, 1fr) 78px;
   }
-  .settings-page .wecom-diag-events-head > span:nth-child(4),
-  .settings-page .wecom-event-code {
+  :is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-events-head > span:nth-child(4),
+  :is(.settings-page, .wecom-diagnostics-surface) .wecom-event-code {
     display: none;
   }
 }
 /* 日志不折行：长 JSON / 命令行整行保留，横向滚动，读起来不像一堵墙 */
-.settings-page .wecom-diag-log {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-log {
   margin: 8px 0 0;
   max-height: 240px;
   overflow: auto;
@@ -3798,23 +3798,23 @@
   border-radius: var(--radius-sm);
 }
 /* 阶段明细展开后：整块缩进一次（左侧竖线），段与段之间统一 8px */
-.settings-page .wecom-diag-detail {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-detail {
   margin-top: 6px;
   padding-left: 8px;
   border-left: 2px solid color-mix(in srgb, var(--border-subtle) 70%, transparent);
 }
-.settings-page .wecom-diag-detail > .setting-hint {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-detail > .setting-hint {
   margin: 0;
   padding: 8px 0 0;
 }
-.settings-page .wecom-diag-detail > .setting-hint:first-child {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-detail > .setting-hint:first-child {
   padding-top: 0;
 }
-.settings-page .wecom-diag-detail > .wecom-diag-strip {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-detail > .wecom-diag-strip {
   margin-top: 8px;
 }
 /* 阶段表：单独一层滚动框，表头吸顶，数字右对齐才比得出来 */
-.settings-page .wecom-diag-tablebox {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-tablebox {
   margin-top: 8px;
   max-height: 280px;
   overflow: auto;
@@ -3822,7 +3822,7 @@
   border: 1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent);
   border-radius: var(--radius-sm);
 }
-.settings-page .wecom-diag-table {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table {
   width: 100%;
   /* separate + 零间距：collapse 模式下 Chromium 不给单元格应用 backdrop-filter，
      吸顶表头的磨砂会整个失效；边框都是单侧定义，separate 视觉不变 */
@@ -3833,17 +3833,17 @@
   font-size: 11.5px;
   line-height: 1.45;
 }
-.settings-page .wecom-diag-table th,
-.settings-page .wecom-diag-table td {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table th,
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table td {
   padding: 4px 10px;
   text-align: left;
   white-space: nowrap;
 }
 /* 数值列右对齐：同一列的数字个位对齐，才比得出大小 */
-.settings-page .wecom-diag-table :is(th, td):not(:first-child) {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table :is(th, td):not(:first-child) {
   text-align: right;
 }
-.settings-page .wecom-diag-table thead th {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table thead th {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -3855,36 +3855,36 @@
   letter-spacing: 0.02em;
   color: var(--text-3);
 }
-.settings-page .wecom-diag-table tbody tr + tr {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table tbody tr + tr {
   border-top: 1px solid color-mix(in srgb, var(--border-subtle) 40%, transparent);
 }
-.settings-page .wecom-diag-table tbody th {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table tbody th {
   font-weight: 500;
   color: var(--text-1);
 }
-.settings-page .wecom-diag-table tbody th code {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table tbody th code {
   margin-left: 2px;
   font-size: 10px;
   font-weight: 400;
   color: var(--text-3);
 }
-.settings-page .wecom-diag-table tbody td {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table tbody td {
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
 /* 合计行：比明细重一档，跟上面几行分开 */
-.settings-page .wecom-diag-table tbody tr.is-total {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table tbody tr.is-total {
   border-top: 1px solid var(--border-subtle);
 }
-.settings-page .wecom-diag-table tbody tr.is-total th,
-.settings-page .wecom-diag-table tbody tr.is-total td {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table tbody tr.is-total th,
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table tbody tr.is-total td {
   color: var(--text-1);
   font-weight: 600;
 }
 /* —— 文档更新记录：独立表样式 ——
    不复用诊断表（那套是「数值列右对齐 + nowrap」），否则摘要列不换行，
    表格会直接从卡片右边缘撑出去。这里固定前五列、摘要吃剩余宽度并两行截断。 */
-.settings-page .wecom-diag-table-wrap {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table-wrap {
   margin-top: 8px;
   overflow: auto;
   border: 1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent);
@@ -3892,7 +3892,7 @@
   background: color-mix(in srgb, var(--overlay-1) 70%, transparent);
 }
 /* 文档更新记录最多 30 条：给个高度上限，让「执行与推送」这页不至于被表格拉成一长条 */
-.settings-page .wecom-diag-table-wrap:has(> .wecom-docgen-table) {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-table-wrap:has(> .wecom-docgen-table) {
   max-height: 300px;
 }
 .settings-page .wecom-docgen-table {
@@ -4038,7 +4038,7 @@
 }
 
 /* 会话日志：一条一行摘要，点开才铺正文，避免整页被答案文本淹没 */
-.settings-page .wecom-diag-sessions {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-sessions {
   margin: 4px 0 0;
   padding: 0;
   list-style: none;
@@ -4048,10 +4048,10 @@
   max-height: 320px;
   overflow: auto;
 }
-.settings-page .wecom-diag-sessions > li + li {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-sessions > li + li {
   border-top: 1px solid color-mix(in srgb, var(--border-subtle) 45%, transparent);
 }
-.settings-page .wecom-session > summary {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session > summary {
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -4060,13 +4060,13 @@
   list-style: none;
   cursor: pointer;
 }
-.settings-page .wecom-session > summary::-webkit-details-marker {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session > summary::-webkit-details-marker {
   display: none;
 }
-.settings-page .wecom-session > summary:hover {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session > summary:hover {
   background: var(--bg-hover);
 }
-.settings-page .wecom-session-peek {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session-peek {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -4076,12 +4076,12 @@
   color: var(--text-2);
 }
 /* 会话正文的复制按钮：正文上方一行、靠右的小描边按钮，不压在文字上 */
-.settings-page .wecom-session-tools {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session-tools {
   display: flex;
   justify-content: flex-end;
   margin: 2px 0 0;
 }
-.settings-page .wecom-session-copy {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session-copy {
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -4094,19 +4094,19 @@
   color: var(--text-3);
   cursor: pointer;
 }
-.settings-page .wecom-session-copy:hover {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session-copy:hover {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
 }
-.settings-page .wecom-session-copy.is-copied {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session-copy.is-copied {
   color: var(--green);
   border-color: var(--green-border);
 }
-.settings-page .wecom-session-copy.is-failed {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session-copy.is-failed {
   color: var(--red);
   border-color: var(--red-border);
 }
-.settings-page .wecom-session-full {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-session-full {
   margin: 2px 0 6px;
   padding: 8px 10px;
   max-height: 260px;
@@ -4119,13 +4119,13 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
-.settings-page .wecom-diag-ts {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-ts {
   flex: none;
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--text-3);
 }
-.settings-page .wecom-diag-u {
+:is(.settings-page, .wecom-diagnostics-surface) .wecom-diag-u {
   flex: none;
   max-width: 120px;
   overflow: hidden;

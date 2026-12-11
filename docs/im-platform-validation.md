@@ -57,3 +57,7 @@ Browser 插件未提供，使用已安装 Playwright 和 Edge，以 Vite 本地�
 ## IM页面优化增量（2026-12-11）
 
 纯前端布局与交互变更：npm build、CSS和既有IM/能力回归通过。浏览器夹具 .build-tmp/im-polish-regression.mjs 验证筛选/搜索/完整ID复制/方案直达/弹窗Esc/800px保存栏/主题与英文，无pageerror。截图 im-polish-*.png 为虚构账号模拟数据，不是线上运行证明。本轮未重复Rust测试，未主动点击真实账号开关或重连。
+
+## 运行记录增量（2026-12-11）
+
+修复旧settings CSS容器依赖（复现标题display:block，修复flex），运行记录三工作区与任务草稿内存。浏览器 .build-tmp/im-runs-regression.mjs / im-runs-failure-layout.mjs 验证范围钻取、查询保留、任务启动/原码审批/结果复制/请求跳转/取消与异常结果保留、800px/英文主题，无页面异常。诊断样式 .build-tmp/im-diagnostics-regression.mjs 曾覆盖事件表/高级筛选/会话和通道日志。前端构建/CSS及既有回归通过，未调用真实BOT，未重复Rust全量。

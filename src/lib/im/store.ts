@@ -14,6 +14,8 @@ interface ImState {
   error: string;
   activeTask: ImTaskStatus | null;
   setActiveTask: (task: ImTaskStatus | null) => void;
+  runTaskDraft: { profileId: string; text: string };
+  setRunTaskDraft: (draft: { profileId: string; text: string }) => void;
   initialize: () => Promise<void>;
   refreshStatus: () => Promise<void>;
   saveWorkspace: (workspace: ImWorkspace) => Promise<void>;
@@ -25,6 +27,8 @@ let initialization: Promise<void> | null = null;
 export const useImStore = create<ImState>((set, get) => ({
   workspace: null, status: null, loading: false, busy: false, error: "", activeTask: null,
   setActiveTask: activeTask => set({ activeTask }),
+  runTaskDraft: { profileId: "", text: "" },
+  setRunTaskDraft: runTaskDraft => set({ runTaskDraft }),
   initialize: () => {
     if (initialization) return initialization;
     initialization = (async () => {

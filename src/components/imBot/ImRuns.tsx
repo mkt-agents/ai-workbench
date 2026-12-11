@@ -1,88 +1,74 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Activity, Play, RefreshCw, Square } from "lucide-react";
-import { imApi } from "../../lib/im/api";
+import { Activity, ChevronDown, CircleHelp, FilterX, Gauge, ListFilter, MessagesSquare, Radio, RefreshCw, Search, Terminal, Workflow } from "lucide-react";
 import { useImStore } from "../../lib/im/store";
-import type { ImRuntimeStatus, ImWorkspace } from "../../lib/im/types";
+import type { ImAccount, ImRuntimeStatus, ImWorkspace } from "../../lib/im/types";
 import { fetchWecomStatus, type WecomStatus } from "../../lib/wecomChannel";
 import Select from "../Select";
 import WecomDiagnosticsPage from "../WecomDiagnosticsPage";
 import WecomChannelSnapshot from "../WecomChannelSnapshot";
-import ImField from "./ImField";
+import ImRunStatus from "./ImRunStatus";
+import ImRunTaskPanel, { taskIsActive } from "./ImRunTaskPanel";
+
+type RunPane = "status" | "tasks" | "diagnostics";
+const PANES = [{ id: "status", label: "runs.runtime", icon: Radio }, { id: "tasks", label: "runs.tasks", icon: Workflow }, { id: "diagnostics", label: "runs.diagnostics", icon: ListFilter }] as const;
 
 export default function ImRuns({ workspace, status }: { workspace: ImWorkspace; status: ImRuntimeStatus | null }) {
   const { t } = useTranslation("imBot");
   const [channel, setChannel] = useState("");
   const [accountId, setAccountId] = useState("");
   const [profileId, setProfileId] = useState("");
-  const [pane, setPane] = useState("status");
-  const [taskProfile, setTaskProfile] = useState("");
-  const [text, setText] = useState("");
+  const [pane, setPane] = useState<RunPane>("status");
+  const [diagnosticsVisited, setDiagnosticsVisited] = useState(false);
   const task = useImStore(state => state.activeTask);
-  const setTask = useImStore(state => state.setActiveTask);
-  const [busy, setBusy] = useState(false);
+  const refreshStatus = useImStore(state => state.refreshStatus);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
-  const [approvalCode, setApprovalCode] = useState("");
-  const [approvalChoice, setApprovalChoice] = useState("");
   const [diagnosticStatus, setDiagnosticStatus] = useState<WecomStatus | null>(null);
   const [diagnosticView, setDiagnosticView] = useState<"requests" | "logs">("requests");
   const [requestSelection, setRequestSelection] = useState<{ requestId: string; revision: number } | null>(null);
-  const running = task && !["completed", "done", "failed", "error", "cancelled", "canceled", "timeout", "busy", "ended"].includes(task.state);
-  useEffect(() => {
-    if (pane !== "diagnostics") return;
-    let alive = true;
-    void fetchWecomStatus().then(value => { if (alive) setDiagnosticStatus(value); }).catch(cause => { if (alive) setError(String(cause)); });
-    return () => { alive = false; };
-  }, [pane]);
-  useEffect(() => {
-    if (!task?.runId || !running) return;
-    let alive = true; let pending = false;
-    const timer = window.setInterval(() => {
-      if (pending) return;
-      pending = true;
-      void imApi.taskStatus(task.runId).then(value => { if (alive) setTask(value); }).catch(cause => { if (alive) setError(String(cause)); }).finally(() => { pending = false; });
-    }, 2000);
-    return () => { alive = false; window.clearInterval(timer); };
-  }, [task?.runId, running]);
-  const start = async () => {
-    setBusy(true); setError("");
-    try { setTask(await imApi.taskStart({ profileId: taskProfile, text: text.trim() })); }
-    catch (cause) { setError(String(cause)); } finally { setBusy(false); }
+  const diagnosticsRef = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
+  const fetchGeneration = useRef(0);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; fetchGeneration.current++; }; }, []);
+  const loadDiagnostics = useCallback(async () => {
+    const generation = ++fetchGeneration.current;
+    try { const value = await fetchWecomStatus(); if (mounted.current && generation === fetchGeneration.current) { setDiagnosticStatus(value); setError(""); } }
+    catch (cause) { if (mounted.current && generation === fetchGeneration.current) setError(String(cause)); }
+  }, []);
+  useEffect(() => { if (pane === "diagnostics") { setDiagnosticsVisited(true); void loadDiagnostics(); } }, [pane, loadDiagnostics]);
+  const refresh = async () => {
+    setRefreshing(true); setError("");
+    try { await Promise.all([refreshStatus(), pane === "diagnostics" ? loadDiagnostics() : Promise.resolve()]); }
+    catch (cause) { if (mounted.current) setError(String(cause)); }
+    finally { if (mounted.current) setRefreshing(false); }
   };
-  const cancel = async () => {
-    if (!task) return;
-    setBusy(true); setError("");
-    try { await imApi.taskCancel(task.runId); setTask(await imApi.taskStatus(task.runId)); }
-    catch (cause) { setError(String(cause)); } finally { setBusy(false); }
-  };
-  const respond = async () => {
-    if (!task) return;
-    setBusy(true); setError("");
-    try {
-      await imApi.taskRespond(task.runId, `${approvalCode.trim()} ${approvalChoice}`);
-      setTask(await imApi.taskStatus(task.runId)); setApprovalCode(""); setApprovalChoice("");
-    } catch (cause) { setError(String(cause)); } finally { setBusy(false); }
-  };
+  const resetFilters = () => { setChannel(""); setAccountId(""); setProfileId(""); };
   const accounts = workspace.accounts.filter(account => (!channel || account.channel === channel) && (!accountId || account.id === accountId) && (!profileId || account.profileId === profileId));
+  const filteredAccounts = workspace.accounts.filter(account => (!channel || account.channel === channel) && (!profileId || account.profileId === profileId));
   const openRequest = (requestId: string) => {
-    // A global snapshot can belong to another account than the current filters.
-    // Opening its exact request explicitly resets the filters to keep it visible.
-    setChannel(""); setAccountId(""); setProfileId("");
-    setDiagnosticView("requests");
+    resetFilters(); setPane("diagnostics"); setDiagnosticView("requests"); setDiagnosticsVisited(true);
     setRequestSelection(current => ({ requestId, revision: (current?.revision ?? 0) + 1 }));
+    requestAnimationFrame(() => diagnosticsRef.current?.scrollIntoView({ block: "nearest", behavior: "auto" }));
   };
-  return <>
-    <div className="im-section-head"><div><h2>{t("tabs.runs")}</h2><p>{t("runs.description")}</p></div></div>
-    <div className="im-segmented"><button className={pane === "status" ? "is-active" : ""} onClick={() => setPane("status")}>{t("runs.runtime")}</button><button className={pane === "tasks" ? "is-active" : ""} onClick={() => setPane("tasks")}>{t("runs.tasks")}</button><button className={pane === "diagnostics" ? "is-active" : ""} onClick={() => setPane("diagnostics")}>{t("runs.diagnostics")}</button></div>
-    {pane === "status" ? <><div className="im-toolbar"><Select aria-label={t("accounts.channel")} value={channel} onValueChange={value => { setChannel(value); setAccountId(""); }}><option value="">{t("allChannels")}</option><option value="wecom">{t("channels.wecom")}</option><option value="weixin">{t("channels.weixin")}</option></Select><Select aria-label={t("tabs.accounts")} value={accountId} onValueChange={setAccountId}><option value="">{t("runs.allAccounts")}</option>{workspace.accounts.filter(account => !channel || account.channel === channel).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}</Select><Select aria-label={t("tabs.profiles")} value={profileId} onValueChange={setProfileId}><option value="">{t("runs.allProfiles")}</option>{workspace.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</Select></div>
-      {!accounts.length ? <div className="im-empty"><Activity size={30} /><h3>{t("runs.empty")}</h3><p>{t("runs.emptyHint")}</p></div> : <div className="im-runtime-list">{accounts.map(account => {
-        const runtime = status?.bots.find(bot => bot.accountId === account.id);
-        const state = account.enabled ? runtime?.state || "stopped" : "disabled";
-        return <article className="im-runtime-row" key={account.id}><div className="im-runtime-name"><strong>{account.name}</strong><span>{t(`channels.${account.channel}`)} · {workspace.profiles.find(profile => profile.id === account.profileId)?.name}</span></div><span className={`im-state ${state === "connected" ? "is-online" : state === "error" || state === "degraded" ? "is-error" : "is-idle"}`}><i />{t(`states.${state}`, { defaultValue: state })}</span><div className="im-runtime-stats"><span>{t("accounts.jobs")} <b>{runtime?.activeJobs ?? 0}/{runtime?.maxJobs ?? "–"}</b></span><span>{t("accounts.waiting")} <b>{runtime?.waitingJobs ?? 0}</b></span><span>{t("runs.sharedTasks")} <b>{runtime?.sharedTasks ?? 0}</b></span></div>{runtime?.detail || runtime?.lastError ? <p className={runtime.lastError ? "im-danger" : "im-hint"}>{runtime.lastError || runtime.detail}</p> : null}</article>;
-      })}</div>}</> : null}
-    {pane === "tasks" ? <section className="im-task-panel"><p className="im-hint">{t("runs.taskHint")}</p><ImField label={t("accounts.profile")}><Select value={taskProfile} onValueChange={setTaskProfile} disabled={Boolean(running)}><option value="">{t("accounts.chooseProfile")}</option>{workspace.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</Select></ImField><ImField label={t("runs.taskText")}><textarea className="input-field" rows={5} value={text} disabled={Boolean(running)} placeholder={t("runs.taskPlaceholder")} onChange={event => setText(event.target.value)} /></ImField><div className="im-actions"><button className="btn btn-primary" disabled={busy || !!running || !taskProfile || !text.trim()} onClick={() => void start()}><Play size={13} />{t("runs.start")}</button>{running ? <button className="btn btn-secondary" disabled={busy} onClick={() => void cancel()}><Square size={12} />{t("runs.cancel")}</button> : null}</div>{task ? <div className="im-task-result"><div><strong>{t(`taskStates.${task.state}`, { defaultValue: task.state })}</strong><code>{task.runId}</code>{running ? <RefreshCw size={13} className="spin" /> : null}</div><pre>{task.text || task.error || t("runs.waitingResult")}</pre></div> : null}
-      {task?.state === "waiting_approval" ? <div className="im-task-approval"><h3>{t("runs.approvalTitle")}</h3><pre>{task.approval || t("runs.approvalMissing")}</pre><p className="im-hint">{t("runs.approvalHint")}</p><div className="im-form-grid"><ImField label={t("runs.approvalCode")}><input className="input-field im-mono" value={approvalCode} maxLength={4} autoComplete="off" onChange={event => setApprovalCode(event.target.value)} /></ImField><ImField label={t("runs.approvalChoice")}><Select value={approvalChoice} onValueChange={setApprovalChoice}><option value="">{t("runs.chooseResponse")}</option><option value="1">{t("runs.choiceOne")}</option><option value="2">{t("runs.choiceTwo")}</option><option value="3">{t("runs.choiceThree")}</option></Select></ImField></div><button className="btn btn-primary" disabled={busy || approvalCode.trim().length !== 4 || !approvalChoice} onClick={() => void respond()}>{t("runs.sendApproval")}</button></div> : null}
-      {error ? <div className="im-alert" role="alert">{error}</div> : null}</section> : null}
-    {pane === "diagnostics" ? <section className="im-diagnostics"><div className="im-toolbar"><Select aria-label={t("accounts.channel")} value={channel} onValueChange={value => { setChannel(value); setAccountId(""); }}><option value="">{t("allChannels")}</option><option value="wecom">{t("channels.wecom")}</option><option value="weixin">{t("channels.weixin")}</option></Select><Select aria-label={t("tabs.accounts")} value={accountId} onValueChange={setAccountId}><option value="">{t("runs.allAccounts")}</option>{workspace.accounts.filter(account => !channel || account.channel === channel).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}</Select><Select aria-label={t("tabs.profiles")} value={profileId} onValueChange={setProfileId}><option value="">{t("runs.allProfiles")}</option>{workspace.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</Select></div><div className="im-callout"><Activity size={16} /><div><strong>{t("runs.sharedScope")}</strong><p>{t("runs.sharedScopeHint")}</p></div></div><p className="im-hint">{t("runs.snapshotScope")}</p><WecomChannelSnapshot status={diagnosticStatus} onOpenRequest={openRequest} /><div className="im-segmented" role="tablist" aria-label={t("runs.diagnostics")}><button id="im-runs-requests-tab" role="tab" aria-controls="im-runs-requests-panel" aria-selected={diagnosticView === "requests"} className={diagnosticView === "requests" ? "is-active" : ""} onClick={() => setDiagnosticView("requests")}>{t("runs.requestEvents")}</button><button id="im-runs-logs-tab" role="tab" aria-controls="im-runs-logs-panel" aria-selected={diagnosticView === "logs"} className={diagnosticView === "logs" ? "is-active" : ""} onClick={() => setDiagnosticView("logs")}>{t("runs.sessionLogs")}</button></div><WecomDiagnosticsPage scope={{ channel: channel || undefined, accountId: accountId || undefined, profileId: profileId || undefined }} status={diagnosticStatus} view={diagnosticView} tabsId="im-runs" requestSelection={requestSelection} onOpenRequest={openRequest} />{error ? <div className="im-alert" role="alert">{error}</div> : null}</section> : null}
-  </>;
+  const inspectAccount = (account: ImAccount) => {
+    setChannel(account.channel); setProfileId(account.profileId); setAccountId(account.id);
+    setRequestSelection(null); setDiagnosticView("requests"); setPane("diagnostics");
+  };
+  const filters = !!(channel || accountId || profileId);
+  const hasSnapshot = !!(diagnosticStatus?.lastPerformance || diagnosticStatus?.lastInvestigation || diagnosticStatus?.lastCrossQuery);
+  return <div className="im-run-center">
+    <header className="im-run-header"><div><h2>{t("tabs.runs")}</h2><p>{t("runView.description")}</p></div><div className="im-run-header-tools"><span><i />{t("runView.liveStatus")}</span><button type="button" className="btn btn-secondary btn-small" disabled={refreshing} onClick={() => void refresh()}><RefreshCw size={13} className={refreshing ? "spin" : ""} />{t("refresh")}</button></div></header>
+    <nav className="im-run-nav" aria-label={t("runView.navigation")}>{PANES.map(({ id, label, icon: Icon }) => <button key={id} type="button" className={pane === id ? "is-active" : ""} aria-current={pane === id ? "page" : undefined} onClick={() => setPane(id)}><Icon size={16} /><span>{t(label)}</span>{id === "tasks" && task && taskIsActive(task.state) ? <i className={`im-run-task-dot${task.state === "waiting_approval" ? " is-waiting" : ""}`} title={t(`taskStates.${task.state}`)} /> : null}</button>)}</nav>
+    {pane !== "tasks" ? <div className="im-run-filters"><span className="im-run-filter-label"><ListFilter size={14} />{t("runView.scope")}</span><Select aria-label={t("accounts.channel")} value={channel} onValueChange={value => { setChannel(value); setAccountId(""); setRequestSelection(null); }}><option value="">{t("allChannels")}</option><option value="wecom">{t("channels.wecom")}</option><option value="weixin">{t("channels.weixin")}</option></Select><Select aria-label={t("tabs.accounts")} value={accountId} onValueChange={value => { setAccountId(value); setRequestSelection(null); }}><option value="">{t("runs.allAccounts")}</option>{filteredAccounts.map(account => <option key={account.id} value={account.id}>{account.name}</option>)}</Select><Select aria-label={t("tabs.profiles")} value={profileId} onValueChange={value => { setProfileId(value); setAccountId(""); setRequestSelection(null); }}><option value="">{t("runs.allProfiles")}</option>{workspace.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</Select>{filters ? <button type="button" className="btn btn-ghost btn-small" onClick={() => { resetFilters(); setRequestSelection(null); }}><FilterX size={12} />{t("polish.resetFilters")}</button> : null}</div> : null}
+    {error ? <div className="im-alert" role="alert">{error}</div> : null}
+    <section hidden={pane !== "status"} aria-label={t("runs.runtime")}><ImRunStatus workspace={workspace} accounts={accounts} status={status} onOpenDiagnostics={inspectAccount} /></section>
+    <section hidden={pane !== "tasks"} aria-label={t("runs.tasks")}><ImRunTaskPanel workspace={workspace} onOpenRequest={openRequest} /></section>
+    {diagnosticsVisited ? <section className="im-diagnostics wecom-diagnostics-surface" hidden={pane !== "diagnostics"} aria-label={t("runs.diagnostics")}>
+      <div className="im-run-diagnostic-intro"><CircleHelp size={14} /><span>{t("runView.diagnosticHint")}</span><details className="im-run-scope-help"><summary>{t("runView.scopeInfo")}<ChevronDown size={12} /></summary><p>{t("runs.sharedScopeHint")}</p></details></div>
+      <div className="im-run-diagnostic-heading"><div className="im-run-record-tabs" role="tablist" aria-label={t("runs.diagnostics")}><button type="button" id="im-runs-requests-tab" role="tab" aria-controls="im-runs-requests-panel" aria-selected={diagnosticView === "requests"} className={diagnosticView === "requests" ? "is-active" : ""} onClick={() => setDiagnosticView("requests")}><Search size={13} />{t("runs.requestEvents")}</button><button type="button" id="im-runs-logs-tab" role="tab" aria-controls="im-runs-logs-panel" aria-selected={diagnosticView === "logs"} className={diagnosticView === "logs" ? "is-active" : ""} onClick={() => setDiagnosticView("logs")}><MessagesSquare size={13} />{t("runs.sessionLogs")}</button></div><span className="im-run-record-scope"><Terminal size={12} />{t(diagnosticView === "requests" ? "runView.scopedEvents" : "runView.globalLogs")}</span></div>
+      <div ref={diagnosticsRef}><WecomDiagnosticsPage scope={{ channel: channel || undefined, accountId: accountId || undefined, profileId: profileId || undefined }} status={diagnosticStatus} view={pane === "diagnostics" ? diagnosticView : null} tabsId="im-runs" requestSelection={requestSelection} onOpenRequest={openRequest} /></div>
+      <details className="im-run-snapshot-fold" onToggle={event => { if (event.currentTarget.open && !diagnosticStatus) void loadDiagnostics(); }}><summary><Gauge size={15} /><span><strong>{t("runView.snapshots")}</strong><small>{t("runView.snapshotHint")}</small></span><ChevronDown size={14} /></summary><div><p className="im-hint">{t("runs.snapshotScope")}</p>{hasSnapshot ? <WecomChannelSnapshot status={diagnosticStatus} onOpenRequest={openRequest} /> : <div className="im-run-snapshot-empty"><Activity size={17} />{t("runView.noSnapshots")}</div>}</div></details>
+    </section> : null}
+  </div>;
 }
