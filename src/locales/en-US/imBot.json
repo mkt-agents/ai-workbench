@@ -91,6 +91,49 @@
     "medium": "Medium",
     "high": "High"
   },
+  "engine": {
+    "dshSource": "Models and sign-ins come from local DSH through independent ACP sessions; no duplicate Model Marketplace setup is required.",
+    "tianjiSource": "Uses this app's model configuration, tools and approvals. Models come from Model Marketplace.",
+    "dshAutomatic": "Automatically choose an available DSH model",
+    "refreshModels": "Refresh catalog",
+    "loading": "Reading model catalog…",
+    "modelCount": "{{count}} models",
+    "catalog": { "pending": "Catalog not loaded", "loading": "Loading catalog", "failed": "Catalog load failed", "missing": "Selected model is missing", "listed": "Catalog loaded" },
+    "workspaceRequired": "Choose an existing absolute directory under Workspace to load DSH models automatically.",
+    "missingModel": "The saved model is absent from the current catalog. Its configuration is retained; execution fails explicitly instead of silently choosing another model.",
+    "effortLoading": "Reading the selected model's reasoning options…",
+    "effortSupported": "Only options returned by ACP for the current model are offered.",
+    "effortUnsupported": "This model exposes no adjustable reasoning options. The provider default applies.",
+    "effortUnverified": "The model's reasoning capabilities are unconfirmed; no guessed options are offered.",
+    "effortSavedUnverified": "Saved value “{{value}}” is unverified. Your configuration is retained.",
+    "effortSavedUnsupported": "Saved value “{{value}}” is not declared by this model. Restore the default or choose a declared option.",
+    "useDefault": "Use model default",
+    "tianjiThinkingSupported": "This route supports reasoning parameters, subject to model capabilities and output budget.",
+    "tianjiThinkingUnsupported": "This route has no adjustable reasoning integration. Execution uses the model default; saved settings are retained.",
+    "tianjiSelected": "Currently resolves to: {{name}}",
+    "tianjiMissing": "Bound model was removed",
+    "tianjiMissingHint": "The bound model is missing. Existing scene/default fallback applies; select a model to pin the route.",
+    "noTianjiModels": "No model is available in Model Marketplace. Configure one before enabling this profile.",
+    "syncTitle": "Sync local DSH configuration?",
+    "syncConfirm": "Mirrors local DSH web configuration to ACP. This configuration is shared locally. Running sessions are not restarted; subsequent normal startups adopt the mirror. No prompt is submitted.",
+    "syncing": "Syncing…",
+    "permissionTitle": "Effective permission behavior",
+    "permission": {
+      "dsh": {
+        "read": "DSH uses a read-only sandbox. Operations requiring permission use chat approval codes.",
+        "workspace": "DSH can edit workspace files; other restricted operations request ACP approval. Its gates differ from Tianji's per-tool policy.",
+        "review": "DSH has no AI pre-review tier. This tier means workspace editing with human approval; Tianji AI review is not performed.",
+        "full": "DSH uses unrestricted access and does not request operation approval. Use only after explicitly accepting that scope."
+      },
+      "tianji": {
+        "read": "Tianji is read-only by default. File, command and external tool requests still follow its policy and approvals.",
+        "workspace": "Tianji can edit workspace files directly. Commands, deletion, moves and sensitive actions require approval.",
+        "review": "Tianji reviews operations with AI first. Only explicit clearance skips human confirmation; other operations still request approval.",
+        "full": "Tianji can access the computer and skip routine confirmations. Dangerous-command and protected-path restrictions remain."
+      }
+    },
+    "verificationBoundary": "Catalog and configuration acknowledgements do not prove model execution. Use each run's records for model, effort and failure evidence."
+  },
   "accounts": {
     "description": "Each bot has its own connection and access rules, with a shared capability profile.",
     "add": "Add bot",

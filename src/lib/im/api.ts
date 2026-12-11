@@ -1,7 +1,7 @@
 import { tauriInvoke } from "../../core/store/helpers";
 import type { ImRuntimeStatus, ImSkill, ImTaskStatus, ImWorkspace } from "./types";
 import type { WecomPairing } from "../wecomChannel";
-import type { DshModelCatalog, DshMirrorReport } from "../../core/types";
+import type { DshModelCapabilities, DshModelCatalog, DshMirrorReport } from "../../core/types";
 
 export interface ImMcpGrant {
   id: string; name: string; profileIds: string[]; connectorIds: string[]; tools: string[];
@@ -16,6 +16,7 @@ export const imApi = {
   status: () => tauriInvoke<ImRuntimeStatus>("im_runtime_status"),
   restart: (accountId: string) => tauriInvoke<ImRuntimeStatus>("im_runtime_restart", { accountId }),
   dshModels: (profileId: string, refresh = true, workspacePath?: string) => tauriInvoke<DshModelCatalog>("im_dsh_models", { profileId, refresh, workspacePath: workspacePath || null }),
+  dshCapabilities: (profileId: string, model: string, workspacePath?: string) => tauriInvoke<DshModelCapabilities>("im_dsh_model_capabilities", { profileId, model, workspacePath: workspacePath || null }),
   dshSync: () => tauriInvoke<DshMirrorReport>("im_dsh_sync"),
   pairings: (accountId: string) => tauriInvoke<WecomPairing[]>("im_pairings", { accountId }),
   approvePairing: (accountId: string, code: string) => tauriInvoke<string>("im_pairing_approve", { accountId, code }),

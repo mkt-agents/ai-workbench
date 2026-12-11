@@ -1,33 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FolderOpen, RefreshCw, ShieldCheck } from "lucide-react";
+import { FolderOpen, ShieldCheck } from "lucide-react";
 import { useGlobalStore } from "../../core/store";
-import type { DshModelCatalog } from "../../core/types";
 import type { ImAnswerConfig, ImProfile, ImWorkspace } from "../../lib/im/types";
 import { fetchWecomWorkspaceSyncStatus, setWecomWorkspaceSyncEnabled, type WecomWorkspaceSyncStatus } from "../../lib/wecomChannel";
-import { imApi } from "../../lib/im/api";
 import { useConfirm } from "../ConfirmModal";
-import GroupedSelect from "../GroupedSelect";
-import Select from "../Select";
 import ImField from "./ImField";
 import ImModal from "./ImModal";
 import CapabilityResourcePicker from "../capabilities/CapabilityResourcePicker";
+import ImEngineSettings from "./ImEngineSettings";
 
 export default function ImProfileEditor({ profile, workspace, onClose, save }: { profile: ImProfile; workspace: ImWorkspace; onClose: () => void; save: (workspace: ImWorkspace) => Promise<void> }) {
   const { t } = useTranslation("imBot");
   const confirm = useConfirm();
-  const aiModels = useGlobalStore(state => state.aiModels);
   const pickDirectory = useGlobalStore(state => state.invokePickDirectory);
   const [draft, setDraft] = useState(() => structuredClone(profile));
   const openedRevision = useRef(workspace.revision);
   const openedProfile = useRef(JSON.stringify(profile));
   const [busy, setBusy] = useState(false);
+  const [engineBusy, setEngineBusy] = useState(false);
   const [error, setError] = useState("");
-  const [catalog, setCatalog] = useState<DshModelCatalog | null>(null);
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [pane, setPane] = useState("engine");
   const [workspaceSync, setWorkspaceSync] = useState<WecomWorkspaceSyncStatus | null>(null);
-  const [notice, setNotice] = useState("");
   const affected = workspace.accounts.filter(account => account.profileId === profile.id);
   const patch = (config: Partial<ImAnswerConfig>) => setDraft(current => ({ ...current, config: { ...current.config, ...config } }));
   useEffect(() => {
@@ -55,13 +50,6 @@ export default function ImProfileEditor({ profile, workspace, onClose, save }: {
   const chooseDirectory = async (key: "repoPath" | "docDir") => {
     try { const path = await pickDirectory(); if (path) patch({ [key]: path }); } catch (cause) { setError(String(cause)); }
   };
-  const loadModels = async (sync = false) => {
-    setCatalogBusy(true); setError("");
-    try {
-      if (sync) { const result = await imApi.dshSync(); setNotice(result.warning || t("profiles.synced")); }
-      setCatalog(await imApi.dshModels(profile.id, true, draft.config.repoPath));
-    } catch (cause) { setError(String(cause)); } finally { setCatalogBusy(false); }
-  };
   const submit = async () => {
     setError("");
     if (workspace.revision !== openedRevision.current) { setError(t("profiles.staleDraft")); return; }
@@ -74,20 +62,14 @@ export default function ImProfileEditor({ profile, workspace, onClose, save }: {
     } catch (cause) { setError(String(cause)); } finally { setBusy(false); }
   };
   const allowManage = async () => {
-    if (busy || catalogBusy) return false;
+    if (busy || catalogBusy || engineBusy) return false;
     return JSON.stringify(draft) === openedProfile.current || await confirm({ title: t("profiles.manageDraftTitle"), message: t("profiles.manageDraftMessage"), confirmText: t("profiles.manageDiscard"), icon: "warning" });
   };
-  return <ImModal title={t(profile.revision ? "profiles.editTitle" : "profiles.add")} onClose={onClose} busy={busy || catalogBusy} onSave={() => void submit()} canSave={!!draft.name.trim()}>
+  return <ImModal title={t(profile.revision ? "profiles.editTitle" : "profiles.add")} onClose={onClose} busy={busy || catalogBusy || engineBusy} onSave={() => void submit()} canSave={!!draft.name.trim()}>
     <ImField label={t("profiles.name")}><input className="input-field" value={draft.name} placeholder={t("profiles.namePlaceholder")} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} /></ImField>
     {affected.length ? <div className="im-callout im-compact"><ShieldCheck size={15} /><div><strong>{t("profiles.sharedCount", { count: affected.length })}</strong><p>{affected.map(account => account.name).join(" · ")}</p></div></div> : null}
     <div className="im-segmented im-editor-tabs">{["engine", "context", "resources", "prompts"].map(id => <button key={id} type="button" onClick={() => setPane(id)} className={pane === id ? "is-active" : ""}>{t(`profiles.panes.${id}`)}</button>)}</div>
-    <div hidden={pane !== "engine"} className="im-form-grid">
-      <ImField label={t("profiles.engine")}><Select value={draft.config.engine || "tianji"} onValueChange={value => patch({ engine: value })}><option value="tianji">{t("tianji")}</option><option value="dsh">DeepSeek Harness (DSH)</option></Select></ImField>
-      <ImField label={t("profiles.permission")} hint={t("profiles.permissionHint")}><Select value={draft.config.permission || "read"} onValueChange={value => patch({ permission: value })}>{["read", "workspace", "review", "full"].map(value => <option key={value} value={value}>{t(`permissions.${value}`)}</option>)}</Select></ImField>
-      {draft.config.engine === "dsh" ? <><ImField wide label={t("profiles.model")}><GroupedSelect value={draft.config.dshModel || ""} groups={(catalog?.groups || []).map(group => ({ key: group.group, label: group.name, options: group.options.map(option => ({ value: option.value, label: option.name, hint: option.description })) }))} fallbackLabel={t("profiles.modelDefault")} staleLabel={draft.config.dshModel || undefined} searchPlaceholder={t("search")} emptyLabel={t("profiles.loadModelsHint")} onChange={value => patch({ dshModel: value })} /><div className="im-actions"><button className="btn btn-secondary btn-small" disabled={catalogBusy} onClick={() => void loadModels()}><RefreshCw size={12} className={catalogBusy ? "spin" : ""} />{t("profiles.loadModels")}</button><button className="btn btn-ghost btn-small" disabled={catalogBusy} onClick={() => void loadModels(true)}>{t("profiles.syncDsh")}</button></div></ImField><ImField label={t("profiles.thinking")}><Select value={draft.config.dshEffort || ""} onValueChange={value => patch({ dshEffort: value })}><option value="">{t("profiles.modelDefault")}</option>{(catalog?.effort?.options || ["low", "medium", "high", "max"].map(value => ({ value, name: value }))).map(option => <option key={option.value} value={option.value}>{option.name}</option>)}</Select></ImField></> : <><ImField label={t("profiles.model")}><Select value={draft.config.tianjiModel || ""} onValueChange={value => patch({ tianjiModel: value })}><option value="">{t("profiles.sceneDefault")}</option>{aiModels.map(model => <option key={model.id} value={model.id}>{model.name} · {model.model}</option>)}</Select></ImField><ImField label={t("profiles.thinking")}><Select value={draft.config.tianjiThinking || ""} onValueChange={value => patch({ tianjiThinking: value })}><option value="">{t("profiles.modelDefault")}</option>{["low", "medium", "high"].map(value => <option key={value} value={value}>{t(`thinking.${value}`)}</option>)}</Select></ImField></>}
-      <ImField label={t("profiles.maxJobs")} hint={t("profiles.maxJobsHint")}><input type="number" min={1} max={32} className="input-field" value={draft.config.maxJobs ?? 2} onChange={event => patch({ maxJobs: Math.min(32, Math.max(1, Number(event.target.value) || 1)) })} /></ImField>
-      <ImField label={t("profiles.answerMode")}><Select value={draft.config.answerMode || "auto"} onValueChange={value => patch({ answerMode: value })}>{["auto", "doc", "doc_code", "code", "linked"].map(value => <option key={value} value={value}>{t(`answerModes.${value}`)}</option>)}</Select></ImField>
-    </div>
+    <div hidden={pane !== "engine"}><ImEngineSettings profileId={profile.id} config={draft.config} disabled={busy || catalogBusy} onChange={patch} onBusyChange={setEngineBusy} /></div>
     <div hidden={pane !== "context"} className="im-form-grid">
       {(["repoPath", "docDir"] as const).map(key => <ImField key={key} wide label={t(`profiles.${key}`)} hint={t(`profiles.${key}Hint`)}><div className="im-input-action"><input className="input-field im-mono" value={draft.config[key] || ""} onChange={event => patch({ [key]: event.target.value })} /><button className="btn btn-secondary" aria-label={t("browse")} title={t("browse")} onClick={() => void chooseDirectory(key)}><FolderOpen size={14} /></button></div></ImField>)}
       <ImField wide label={t("profiles.selfIntro")}><textarea className="input-field" rows={3} value={draft.config.selfIntro || ""} onChange={event => patch({ selfIntro: event.target.value })} /></ImField>
@@ -106,7 +88,6 @@ export default function ImProfileEditor({ profile, workspace, onClose, save }: {
     <div hidden={pane !== "prompts"}>
       {(["enhanceDm", "enhanceGroup"] as const).map(key => <section className="im-form-section" key={key}><label className="im-check"><input type="checkbox" checked={Boolean(draft.config[key === "enhanceDm" ? "enhanceDmEnabled" : "enhanceGroupEnabled"])} onChange={event => patch({ [key === "enhanceDm" ? "enhanceDmEnabled" : "enhanceGroupEnabled"]: event.target.checked })} /><strong>{t(`profiles.${key}`)}</strong></label><textarea className="input-field im-prompt" rows={7} value={draft.config[key] || ""} onChange={event => patch({ [key]: Array.from(event.target.value).slice(0, 2000).join("") })} placeholder={t("profiles.promptPlaceholder")} /><p className="im-hint">{t("profiles.promptCount", { count: Array.from(draft.config[key] || "").length, max: 2000 })}</p></section>)}
     </div>
-    {notice ? <p className="im-hint" role="status">{notice}</p> : null}
     {error ? <div className="im-alert" role="alert">{error}</div> : null}
   </ImModal>;
 }

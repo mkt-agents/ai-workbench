@@ -272,3 +272,26 @@ p.im-hint { margin: var(--space-2) 0; }
 @media (prefers-reduced-motion: reduce) {
   .im-page *, .im-page *::before, .im-page *::after { transition: none; }
 }
+/* Model capabilities are read on an isolated configuration probe, never a live turn. */
+.im-engine-settings { display: flex; flex-direction: column; gap: var(--space-4); }
+.im-engine-intro { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--overlay-1); }
+.im-engine-intro > svg { color: var(--accent); flex-shrink: 0; margin-top: 1px; }
+.im-engine-intro strong { color: var(--text-1); font-size: 11px; font-weight: 550; }
+.im-engine-intro p { margin-top: 4px; color: var(--text-3); font-size: 10.5px; line-height: 1.6; }
+.im-engine-note, .im-engine-footnote { color: var(--text-3); font-size: 10px; line-height: 1.65; margin: 0; }
+.im-engine-model-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2); margin-top: 2px; }
+.im-engine-model-actions > div { display: flex; align-items: center; gap: var(--space-2); }
+.im-engine-status { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: var(--text-3); }
+.im-engine-status.is-listed { color: var(--green); }
+.im-engine-status:is(.is-missing, .is-failed) { color: var(--yellow); }
+.im-engine-status > span { color: var(--text-3); }
+.im-engine-warning { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 5px; color: var(--yellow); font-size: 10px; line-height: 1.6; margin: 0; }
+.im-engine-warning > svg { flex-shrink: 0; margin-top: 2px; }
+.im-engine-warning .im-text-button { color: var(--accent); padding: 0; font-size: 10px; }
+.im-engine-error { color: var(--red); font-size: 10px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.im-engine-permission { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--accent-border); border-radius: var(--radius-md); background: var(--accent-dim); color: var(--accent); }
+.im-engine-permission > svg { flex-shrink: 0; margin-top: 2px; }
+.im-engine-permission strong { font-size: 11px; font-weight: 550; }
+.im-engine-permission p { color: var(--text-2); font-size: 10.5px; line-height: 1.7; margin-top: 4px; }
+.im-engine-permission.is-warning { color: var(--yellow); border-color: var(--yellow-border); background: var(--yellow-dim); }
+.im-engine-footnote { border-top: 1px solid var(--border-subtle); padding-top: var(--space-3); }

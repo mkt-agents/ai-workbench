@@ -91,6 +91,49 @@
     "medium": "中",
     "high": "高"
   },
+  "engine": {
+    "dshSource": "模型与登录来自本机 DSH，使用独立 ACP 会话；无需在模型广场重复配置。",
+    "tianjiSource": "使用本应用的模型配置、工具和审批；模型来自模型广场。",
+    "dshAutomatic": "自动选择可用 DSH 模型",
+    "refreshModels": "刷新目录",
+    "loading": "正在读取模型目录…",
+    "modelCount": "{{count}} 个模型",
+    "catalog": { "pending": "目录尚未读取", "loading": "正在读取目录", "failed": "目录读取失败", "missing": "所选模型不在目录中", "listed": "模型目录已读取" },
+    "workspaceRequired": "先在「工作区」选择已存在的绝对目录，再自动读取 DSH 模型。",
+    "missingModel": "已保存的模型当前不在可用目录中。配置会保留；实际运行将明确报错，不会静默换用其它模型。",
+    "effortLoading": "正在读取当前模型支持的思考档位…",
+    "effortSupported": "仅提供当前模型通过 ACP 返回的档位。",
+    "effortUnsupported": "当前模型未提供可调思考档位，使用模型默认。",
+    "effortUnverified": "尚未确认当前模型的思考能力，不提供推测档位。",
+    "effortSavedUnverified": "已保存「{{value}}」，能力尚未确认；原配置保持不变。",
+    "effortSavedUnsupported": "已保存「{{value}}」，当前模型未声明支持；可改回默认，或选用已声明的档位。",
+    "useDefault": "改回模型默认",
+    "tianjiThinkingSupported": "此线路支持思考参数，实际输出仍受模型与输出预算限制。",
+    "tianjiThinkingUnsupported": "此线路未适配可调思考参数，运行使用模型默认；已有设置保留。",
+    "tianjiSelected": "当前解析到：{{name}}",
+    "tianjiMissing": "已绑定模型已移除",
+    "tianjiMissingHint": "当前绑定未找到；按现有规则回落到场景或默认模型，请重新选择以固定线路。",
+    "noTianjiModels": "模型广场尚无可用模型，启用此方案前请先配置。",
+    "syncTitle": "同步本机 DSH 配置？",
+    "syncConfirm": "将本机 DSH 的 web 配置镜像到 ACP。它是本机共享配置；正在运行的会话不会被此操作重启，后续正常启动时采用新镜像。同步不提交问答。",
+    "syncing": "同步中…",
+    "permissionTitle": "当前权限实际行为",
+    "permission": {
+      "dsh": {
+        "read": "DSH 使用只读沙箱；需要授权的操作通过聊天审批码确认。",
+        "workspace": "DSH 可编辑工作区文件，其它受限操作由 ACP 请求审批；不等同天玑的逐工具闸门。",
+        "review": "DSH 暂无 AI 预审档，本档实际为「工作区编辑＋人工审批」，不会自动执行天玑的 AI 审查。",
+        "full": "DSH 使用完全访问沙箱，不再请求操作确认。仅在你明确接受此范围后使用。"
+      },
+      "tianji": {
+        "read": "天玑默认只读，文件、命令和外部工具仍按天玑策略判断与审批。",
+        "workspace": "天玑可直接编辑工作区文件；命令、删除、移动和敏感操作先审批。",
+        "review": "天玑先进行 AI 审查，只有明确放行的操作才免去人工确认；否则继续审批。",
+        "full": "天玑可以访问整台电脑并跳过常规确认，危险命令与受保护路径限制仍生效。"
+      }
+    },
+    "verificationBoundary": "目录读取与配置确认不代表已调用该模型。实际模型、思考档位与失败原因以本轮运行记录为准。"
+  },
   "accounts": {
     "description": "每台机器人独立连接、独立准入，共享你选择的能力方案。",
     "add": "添加机器人",

@@ -1157,3 +1157,12 @@ export type DshModelCatalog = {
   groups: DshModelGroup[];
   effort: { current: string; options: DshModelOption[] } | null;
 };
+
+/** An isolated ACP configuration probe; acknowledgement is not a model-use observation. */
+export type DshModelCapabilities = {
+  model: string;
+  name: string;
+  status: "supported" | "unsupported" | "unknown";
+  effort: { current: string; options: DshModelOption[] } | null;
+  checkedAt: string;
+};

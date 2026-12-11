@@ -995,10 +995,29 @@ pub async fn im_dsh_models(
             String::new(),
         )
         .await;
+    if !refresh.unwrap_or(false) {
+        if let Some(catalog)=engine.cached_models().await {return Ok(catalog);}
+    }
     let result = match engine.ensure_ready().await {
-        Ok(()) => engine.models(refresh.unwrap_or(false)).await,
+        // Exact-workspace disk cache was handled above. On a cache miss never
+        // let models(false) hydrate a probe belonging to an older workspace.
+        Ok(()) => engine.models(true).await,
         Err(error) => Err(error),
     };
+    engine.stop().await;
+    result
+}
+
+#[tauri::command]
+pub async fn im_dsh_model_capabilities(app:AppHandle,profile_id:String,model:String,workspace_path:Option<String>)->Result<crate::wecom_dsh::DshModelCapabilities,String>{
+    static PROBE_LOCK:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
+    if model.trim().is_empty() || model.len()>4096 {return Err("需要明确的 DSH 模型，且标识不得超过4096字节".into());}
+    let workspace={let state=app.state::<crate::DbState>();let conn=state.conn.lock().map_err(|_|"IM 数据库锁不可用")?;crate::im_workspace::load(&conn)?.unwrap_or(json!({"profiles":[]}))};
+    let root=catalog_workspace(&workspace,&profile_id,workspace_path.as_deref())?;
+    let _lock=PROBE_LOCK.lock().await;
+    let engine=crate::wecom_dsh::DshEngine::with_tag(scoped_identity("model-capability",&profile_id));
+    engine.configure(crate::wecom_dsh::Tier::Read,root,String::new(),String::new()).await;
+    let result=match engine.ensure_ready().await {Ok(())=>engine.model_capabilities(&model).await,Err(error)=>Err(error)};
     engine.stop().await;
     result
 }

@@ -145,6 +145,16 @@ pub struct DshModelCatalog {
     pub effort: Option<DshEffort>,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DshModelCapabilities {
+    pub model: String,
+    pub name: String,
+    pub status: String,
+    pub effort: Option<DshEffort>,
+    pub checked_at: String,
+}
+
 impl DshModelCatalog {
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
@@ -711,6 +721,24 @@ impl DshEngine {
             },
         );
         Ok(catalog)
+    }
+
+    /// Only return a catalog cached for this exact probe workspace. No process
+    /// or ACP session is created when opening an already-known configuration.
+    pub async fn cached_models(&self) -> Option<DshModelCatalog> {
+        let workspace=self.workspace().await;
+        load_catalog_cache(&self.tag).filter(|cache|cache.workspace==workspace && !cache.catalog.is_empty()).map(|cache|cache.catalog)
+    }
+
+    /// Uses the catalog's dedicated probe session. It never prompts a model,
+    /// passes MCP services, or touches any running account's session mapping.
+    pub async fn model_capabilities(&self, requested: &str) -> Result<DshModelCapabilities,String> {
+        let catalog=self.models(true).await?;
+        let model=if requested.trim().is_empty(){catalog.current.clone()}else{requested.trim().to_string()};
+        let option=catalog.groups.iter().flat_map(|group|&group.options).find(|option|option.value==model).ok_or("所选模型不在 DSH 可用目录中，请刷新或重新选择")?;
+        let session=self.inner.lock().await.probe.clone().ok_or("DSH 模型探针会话不可用")?;
+        let(shared,writer)=self.parts().await?;
+        model_capabilities_rpc(&shared,&writer,&session,&model,&option.name).await
     }
 
     /// Apply the requested configuration; an RPC acknowledgement is not a model-use observation.
@@ -2500,6 +2528,26 @@ async fn apply_selection_rpc(
     Ok(())
 }
 
+async fn model_capabilities_rpc(
+    shared: &Arc<RuntimeShared>,
+    writer: &mpsc::UnboundedSender<Value>,
+    session_id: &str,
+    model: &str,
+    name: &str,
+) -> Result<DshModelCapabilities, String> {
+    let response=rpc_call(shared,writer,"session/set_config_option",json!({"sessionId":session_id,"configId":"model","value":model}),SESSION_TIMEOUT)
+        .await.map_err(|error|format!("读取所选模型能力失败：{error}"))?;
+    let config=response.get("configOptions").filter(|options|options.is_array());
+    let parsed=parse_config_options(config.unwrap_or(&Value::Null));
+    if !parsed.current.is_empty() && parsed.current!=model {return Err("DSH 返回的模型与请求不一致，未采用思考档位".into());}
+    let status=match config {
+        None=>"unknown",
+        Some(_) if parsed.effort.as_ref().is_some_and(|effort|!effort.options.is_empty())=>"supported",
+        Some(_)=>"unsupported",
+    };
+    Ok(DshModelCapabilities{model:model.into(),name:name.into(),status:status.into(),effort:parsed.effort,checked_at:chrono::Utc::now().to_rfc3339()})
+}
+
 async fn rpc_call(
     shared: &Arc<RuntimeShared>,
     writer: &mpsc::UnboundedSender<Value>,
@@ -3151,6 +3199,34 @@ mod tests {
         assert!(observed.iter().all(|c| c["method"] == "session/set_config_option"));
         drop(observed);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn capability_probe_selects_only_the_requested_model_and_reads_its_options() {
+        let response=json!({"result":{"configOptions":[{"id":"model","currentValue":"chosen","options":[]},{"id":"reasoning_effort","currentValue":"medium","options":[{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}});
+        let(shared,writer,calls,task)=mock_rpc(vec![response]);
+        let capability=model_capabilities_rpc(&shared,&writer,"probe","chosen","Chosen model").await.unwrap();
+        assert_eq!(capability.model,"chosen");assert_eq!(capability.status,"supported");
+        assert_eq!(capability.effort.unwrap().options.len(),2);
+        let frames=calls.lock().unwrap();assert_eq!(frames.len(),1);assert_eq!(frames[0]["method"],"session/set_config_option");assert_eq!(frames[0]["params"]["configId"],"model");assert_eq!(frames[0]["params"]["value"],"chosen");drop(frames);task.abort();
+    }
+    #[tokio::test]
+    async fn capability_probe_does_not_guess_when_provider_omits_configuration() {
+        let(shared,writer,_,task)=mock_rpc(vec![json!({"result":{}})]);
+        let capability=model_capabilities_rpc(&shared,&writer,"probe","chosen","Chosen").await.unwrap();
+        assert_eq!(capability.status,"unknown");assert!(capability.effort.is_none());task.abort();
+        let(shared,writer,_,task)=mock_rpc(vec![json!({"result":{"configOptions":[{"id":"model","currentValue":"chosen","options":[]}]}})]);
+        assert_eq!(model_capabilities_rpc(&shared,&writer,"probe","chosen","Chosen").await.unwrap().status,"unsupported");task.abort();
+    }
+    #[tokio::test]
+    async fn capability_probe_model_rejection_does_not_fall_back_or_prompt() {
+        let(shared,writer,calls,task)=mock_rpc(vec![json!({"error":{"code":-32602,"message":"model unavailable"}})]);
+        assert!(model_capabilities_rpc(&shared,&writer,"probe","missing","Missing").await.is_err());assert_eq!(calls.lock().unwrap().len(),1);task.abort();
+    }
+    #[tokio::test]
+    async fn capability_probe_rejects_an_acknowledged_different_model() {
+        let(shared,writer,_,task)=mock_rpc(vec![json!({"result":{"configOptions":[{"id":"model","currentValue":"different","options":[]}]}})]);
+        assert!(model_capabilities_rpc(&shared,&writer,"probe","chosen","Chosen").await.unwrap_err().contains("模型与请求不一致"));task.abort();
     }
 
     /// Give the fixture engine a live-enough runtime whose shared/writer are the mock's,

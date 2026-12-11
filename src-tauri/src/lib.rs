@@ -800,6 +800,7 @@ pub fn run() {
             im_runtime::im_runtime_status,
             im_runtime::im_runtime_restart,
             im_runtime::im_dsh_models,
+            im_runtime::im_dsh_model_capabilities,
             im_runtime::im_dsh_sync,
             im_runtime::im_pairings,
             im_runtime::im_pairing_approve,
