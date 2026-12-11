@@ -45,7 +45,7 @@
 .im-account-filter-tools > .input-field { flex: 0 0 120px; min-width: 100px; width: 120px; font-size: 11px; }
 .im-filter-feedback { display: flex; justify-content: space-between; align-items: center; margin: calc(-1 * var(--space-2)) 0 var(--space-3); color: var(--text-3); font-size: 10px; }
 .im-filter-feedback button { color: var(--accent); font: inherit; background: transparent; border: 0; cursor: pointer; }
-.im-account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: var(--space-4); align-items: stretch; }
+.im-account-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: var(--space-4); align-items: stretch; }
 .im-account-card { background: var(--bg-1); border: 1px solid var(--border); box-shadow: var(--surface-highlight), var(--shadow-xs); border-radius: var(--radius-lg); display: flex; flex-direction: column; overflow: hidden; transition: var(--transition-colors-fast); }
 .im-account-card:hover { border-color: var(--accent-border); box-shadow: var(--surface-highlight), var(--shadow-sm); }
 .im-account-card.is-connected { border-top-color: var(--green-border); }
@@ -246,7 +246,7 @@ p.im-hint { margin: var(--space-2) 0; }
   .im-account-toolbar { flex-direction: column; align-items: stretch; gap: var(--space-3); }
   .im-account-filter-tools { flex: 0 1 auto; }
   .im-channel-tabs { align-self: flex-start; }
-  .im-account-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+  .im-account-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
 }
 @container (max-width: 620px) {
   .im-page-status .im-local { display: none; }
