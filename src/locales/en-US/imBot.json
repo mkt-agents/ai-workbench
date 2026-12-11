@@ -137,8 +137,7 @@
         "review": "Tianji reviews operations with AI first. Only explicit clearance skips human confirmation; other operations still request approval.",
         "full": "Tianji can access the computer and skip routine confirmations. Dangerous-command and protected-path restrictions remain."
       }
-    },
-    "verificationBoundary": "Catalog and configuration acknowledgements do not prove model execution. Use each run's records for model, effort and failure evidence."
+    }
   },
   "accounts": {
     "description": "Each bot has its own connection and access rules, with a shared capability profile.",
@@ -483,27 +482,23 @@
     "panes": {
       "common": "General",
       "resources": "Skills & tools",
-      "answers": "Response rules",
-      "advanced": "Advanced"
+      "answers": "Response rules"
     },
     "paneHints": {
-      "common": "Workspace, model & access",
+      "common": "Folders, model & runtime",
       "resources": "Select shared resources",
-      "answers": "Response mode & prompts",
-      "advanced": "Capacity & maintenance"
+      "answers": "Response mode & prompts"
     },
     "descriptions": {
-      "common": "Choose the workspace, then select the engine and model for responses.",
+      "common": "Configure folders, response models, access and runtime capacity.",
       "resources": "Only explicitly selected resources are offered to bots using this profile.",
-      "answers": "Set response focus, reference documents and channel-specific instructions.",
-      "advanced": "Adjust capacity or maintain local DeepSeek Harness settings."
+      "answers": "Set response focus and channel-specific instructions."
     },
     "engineShort": {
       "tianji": "App models & tools",
       "dsh": "Local Harness"
     },
     "workspaceFirst": "Choose a workspace above to load the model catalog automatically.",
-    "probeDetails": "About model configuration checks",
     "scopeHint": "Bots share this profile, with separate sessions, approvals and concurrency.",
     "choose": "Browse",
     "nameRequired": "Enter a profile name.",

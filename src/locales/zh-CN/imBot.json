@@ -137,8 +137,7 @@
         "review": "天玑先进行 AI 审查，只有明确放行的操作才免去人工确认；否则继续审批。",
         "full": "天玑可以访问整台电脑并跳过常规确认，危险命令与受保护路径限制仍生效。"
       }
-    },
-    "verificationBoundary": "目录读取与配置确认不代表已调用该模型。实际模型、思考档位与失败原因以本轮运行记录为准。"
+    }
   },
   "accounts": {
     "description": "每台机器人独立连接、独立准入，共享你选择的能力方案。",
@@ -483,27 +482,23 @@
     "panes": {
       "common": "常用配置",
       "resources": "技能与工具",
-      "answers": "回答规则",
-      "advanced": "高级设置"
+      "answers": "回答规则"
     },
     "paneHints": {
-      "common": "工作区、模型与权限",
+      "common": "目录、模型与运行",
       "resources": "按需绑定能力资源",
-      "answers": "回答方式与提示词",
-      "advanced": "并发与本机维护"
+      "answers": "回答方式与提示词"
     },
     "descriptions": {
-      "common": "先确定工作范围，再选择负责回答的引擎和模型。",
+      "common": "设置工作目录、回答模型、操作权限与运行容量。",
       "resources": "只将明确选中的资源交给使用此方案的机器人。",
-      "answers": "设置回答侧重点、参考文档和不同通道的表达要求。",
-      "advanced": "调整运行容量，或维护本机 DeepSeek Harness 设置。"
+      "answers": "设置回答侧重点和不同通道的表达要求。"
     },
     "engineShort": {
       "tianji": "应用内模型与工具",
       "dsh": "本机 Harness"
     },
     "workspaceFirst": "请先在上方选择工作区，模型目录会自动读取。",
-    "probeDetails": "关于模型配置检查",
     "scopeHint": "方案供机器人共用；会话、审批和并发各自独立。",
     "choose": "选择目录",
     "nameRequired": "请填写方案名称。",

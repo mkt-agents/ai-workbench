@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, Check, CircleAlert, FolderOpen, Layers3, MessageSquareText, Save, Settings2, SlidersHorizontal, Users, Wrench } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, FolderOpen, Layers3, MessageSquareText, Save, Settings2, SlidersHorizontal, Users } from "lucide-react";
 import { useGlobalStore } from "../../core/store";
 import { useImStore } from "../../lib/im/store";
 import { imApi } from "../../lib/im/api";
@@ -11,11 +11,11 @@ import ImField from "./ImField";
 import ImEngineSettings from "./ImEngineSettings";
 import ImProfileAnswers from "./ImProfileAnswers";
 import ImProfileResources from "./ImProfileResources";
-import ImProfileAdvanced from "./ImProfileAdvanced";
+import ImProfileMaintenance from "./ImProfileMaintenance";
 
-const PANES = [{ id: "common", icon: SlidersHorizontal }, { id: "resources", icon: Layers3 }, { id: "answers", icon: MessageSquareText }, { id: "advanced", icon: Wrench }] as const;
-const COMMON = ["repoPath", "engine", "permission", "dshModel", "dshEffort", "tianjiModel", "tianjiThinking"] as const;
-const ANSWERS = ["answerMode", "docDir", "selfIntro", "enhanceDmEnabled", "enhanceGroupEnabled", "enhanceDm", "enhanceGroup"] as const;
+const PANES = [{ id: "common", icon: SlidersHorizontal }, { id: "resources", icon: Layers3 }, { id: "answers", icon: MessageSquareText }] as const;
+const COMMON = ["repoPath", "docDir", "engine", "permission", "dshModel", "dshEffort", "tianjiModel", "tianjiThinking"] as const;
+const ANSWERS = ["answerMode", "selfIntro", "enhanceDmEnabled", "enhanceGroupEnabled", "enhanceDm", "enhanceGroup"] as const;
 export default function ImProfileEditor({ profile, workspace, onClose }: { profile: ImProfile; workspace: ImWorkspace; onClose: () => void }) {
   const { t } = useTranslation("imBot");
   const confirm = useConfirm();
@@ -24,7 +24,7 @@ export default function ImProfileEditor({ profile, workspace, onClose }: { profi
   const [initial] = useState(() => editorMemory.get(profile.id));
   const [draft, setDraft] = useState(() => initial?.draft || structuredClone(profile));
   const [baseline, setBaseline] = useState(() => initial?.baseline || structuredClone(profile));
-  const [pane, setPane] = useState<ProfilePane>(initial?.pane || "common");
+  const [pane, setPane] = useState<ProfilePane>(() => PANES.some(item => item.id === initial?.pane) ? initial!.pane : "common");
   const [jobs, setJobs] = useState(initial?.jobs ?? String(profile.config.maxJobs ?? 2));
   const [busy, setBusy] = useState(false);
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
@@ -80,7 +80,7 @@ export default function ImProfileEditor({ profile, workspace, onClose }: { profi
     setError(""); setFieldError(null);
     if (!retry) {
       if (!draft.name.trim()) { setError(t("workbench.nameRequired")); panel.current?.querySelector<HTMLInputElement>('[name="profileName"]')?.focus(); return; }
-      if (!validJobs(jobs)) { setError(t("workbench.jobsInvalid")); setFieldError("advanced"); goPane("advanced", "maxJobs"); return; }
+      if (!validJobs(jobs)) { setError(t("workbench.jobsInvalid")); setFieldError("common"); goPane("common", "maxJobs"); return; }
       if (draft.config.engine === "dsh" && !/^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i.test((draft.config.repoPath || "").trim())) { setError(t("workbench.workspaceInvalid")); setFieldError("common"); goPane("common", "repoPath"); return; }
     }
     operation.current = true; setBusy(true);
@@ -122,7 +122,7 @@ export default function ImProfileEditor({ profile, workspace, onClose }: { profi
     else { departing.current = true; editorMemory.clear(profile.id); onClose(); }
   };
   const manage = async () => { if (blocked) return false; remember(); preserveProfileNavigation(); return true; };
-  const changedPane = (id: ProfilePane) => id === "common" ? draft.name !== baseline.name || COMMON.some(key => draft.config[key] !== baseline.config[key]) : id === "answers" ? ANSWERS.some(key => draft.config[key] !== baseline.config[key]) : id === "advanced" ? jobs !== String(baseline.config.maxJobs ?? 2) : ["skillNames", "connectorIds", "mcpServerIds"].some(key => JSON.stringify(draft[key as "skillNames"]) !== JSON.stringify(baseline[key as "skillNames"]));
+  const changedPane = (id: ProfilePane) => id === "common" ? draft.name !== baseline.name || COMMON.some(key => draft.config[key] !== baseline.config[key]) || jobs !== String(baseline.config.maxJobs ?? 2) : id === "answers" ? ANSWERS.some(key => draft.config[key] !== baseline.config[key]) : ["skillNames", "connectorIds", "mcpServerIds"].some(key => JSON.stringify(draft[key as "skillNames"]) !== JSON.stringify(baseline[key as "skillNames"]));
   const stateLabel = maintenanceBusy ? "engine.syncing" : busy ? "saving" : dirty ? "workbench.unsaved" : application?.failed.length ? "workbench.savedPartial" : application?.applied.length ? "workbench.savedApplied" : "workbench.saved";
   return <div className="ip-editor" ref={panel}>
     <header className="ip-editor-header"><button type="button" className="btn btn-ghost ip-back" disabled={blocked} onClick={() => void leave()}><ArrowLeft size={15} />{t("workbench.back")}</button><span className="ip-header-divider" /><div className="ip-editor-name"><span>{t(baseline.revision ? "profiles.editTitle" : "profiles.add")}</span><input name="profileName" aria-label={t("profiles.name")} placeholder={t("profiles.namePlaceholder")} value={draft.name} disabled={blocked} onChange={event => setDraft(value => ({ ...value, name: event.target.value }))} /></div><button type="button" className="ip-users-button" aria-expanded={usersOpen} onClick={() => setUsersOpen(value => !value)}><Users size={14} />{t("workbench.usedBy", { count: affected.length })}</button></header>
@@ -132,10 +132,15 @@ export default function ImProfileEditor({ profile, workspace, onClose }: { profi
         <div className="ip-section-title"><h2>{t(`workbench.panes.${pane}`)}</h2><p>{t(`workbench.descriptions.${pane}`)}</p></div>
         {conflict ? <div className="ip-conflict" role="alert"><CircleAlert size={16} /><span>{t("workbench.conflict")}</span><button type="button" className="btn btn-secondary btn-small" disabled={blocked} onClick={() => void reload()}>{t("workbench.reload")}</button></div> : null}
         {error ? <div className="im-alert" role="alert">{error}</div> : null}
-        <div hidden={pane !== "common"}><ImField label={t("profiles.repoPath")} hint={t("profiles.repoPathHint")}><div className="im-input-action"><input name="repoPath" aria-label={t("profiles.repoPath")} className="input-field im-mono" value={draft.config.repoPath || ""} placeholder="D:\\workspace\\project" disabled={blocked} onChange={event => patch({ repoPath: event.target.value })} /><button type="button" className="btn btn-secondary" aria-label={t("browse")} disabled={blocked} onClick={() => void chooseDirectory("repoPath")}><FolderOpen size={14} />{t("workbench.choose")}</button></div></ImField><ImEngineSettings profileId={draft.id} config={draft.config} disabled={blocked} onChange={patch} refreshVersion={refreshVersion} /></div>
+        <div hidden={pane !== "common"}>
+          <div className="im-form-grid">
+            {(["repoPath", "docDir"] as const).map(key => <ImField key={key} label={t(`profiles.${key}`)} hint={t(`profiles.${key}Hint`)}><div className="im-input-action"><input name={key} aria-label={t(`profiles.${key}`)} className="input-field im-mono" value={draft.config[key] || ""} placeholder={key === "repoPath" ? "D:\\workspace\\project" : "doc"} disabled={blocked} onChange={event => patch({ [key]: event.target.value })} /><button type="button" className="btn btn-secondary" aria-label={`${t("browse")} · ${t(`profiles.${key}`)}`} disabled={blocked} onClick={() => void chooseDirectory(key)}><FolderOpen size={14} />{t("workbench.choose")}</button></div></ImField>)}
+          </div>
+          <ImEngineSettings profileId={draft.id} config={draft.config} jobs={jobs} onJobsChange={setJobs} disabled={blocked} onChange={patch} refreshVersion={refreshVersion} />
+          {draft.config.engine === "dsh" ? <ImProfileMaintenance disabled={busy} onBusyChange={setMaintenanceBusy} onSynced={() => setRefreshVersion(value => value + 1)} /> : null}
+        </div>
         <div hidden={pane !== "resources"}>{resourceVisited ? <ImProfileResources draft={draft} disabled={blocked} onChange={value => setDraft(before => ({ ...before, ...value }))} onManage={manage} /> : null}</div>
-        <div hidden={pane !== "answers"}><ImProfileAnswers config={draft.config} disabled={blocked} patch={patch} chooseDirectory={() => void chooseDirectory("docDir")} /></div>
-        <div hidden={pane !== "advanced"}><ImProfileAdvanced dsh={draft.config.engine === "dsh"} jobs={jobs} onJobsChange={setJobs} disabled={busy} onBusyChange={setMaintenanceBusy} onSynced={() => setRefreshVersion(value => value + 1)} /></div>
+        <div hidden={pane !== "answers"}><ImProfileAnswers config={draft.config} disabled={blocked} patch={patch} /></div>
       </div></div>
     </div>
     {application?.failed.length ? <div className="ip-application" role="status"><CircleAlert size={15} /><div><strong>{t("workbench.savedPartial")}</strong>{application.failed.map((item, index) => <p key={`${item.id}:${index}`}>{workspace.accounts.find(account => account.id === item.id)?.name}{item.id ? " · " : ""}{item.message}</p>)}</div><button type="button" className="btn btn-secondary btn-small" disabled={blocked || conflict} onClick={() => void save(true)}>{t("workbench.retry")}</button></div> : null}

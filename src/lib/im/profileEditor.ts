@@ -1,6 +1,6 @@
 import type { ImAccount, ImConnector, ImProfile, ImProfileApplication } from "./types";
 
-export type ProfilePane = "common" | "resources" | "answers" | "advanced";
+export type ProfilePane = "common" | "resources" | "answers";
 export interface ProfileSession {
   draft: ImProfile; baseline: ImProfile; pane: ProfilePane; jobs: string;
   scroll: Partial<Record<ProfilePane, number>>;
