@@ -1,6 +1,6 @@
 [package]
 name = "ai_workbench"
-version = "0.2.53"
+version = "0.2.54"
 description = "AI Workbench - AI-powered developer toolbox"
 authors = ["you"]
 edition = "2021"
