@@ -326,6 +326,52 @@ pub async fn im_mcp_revoke_grant(
     Ok(())
 }
 
+/// Revocation blocks new requests; deletion only cleans up an already revoked record.
+fn delete_revoked_grant(
+    conn: &mut rusqlite::Connection,
+    credential_dir: &std::path::Path,
+    id: &str,
+) -> Result<(), String> {
+    let suffix = id.strip_prefix("grant-").ok_or("授权 id 无效")?;
+    if suffix.len() != 24 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("授权 id 无效".into());
+    }
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let row: Option<(String, Option<i64>)> = tx.query_row(
+        "SELECT document,revoked_at FROM im_mcp_grants WHERE id=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(|e| e.to_string())?;
+    let (document, revoked_at) = row.ok_or("授权记录不存在，请刷新列表")?;
+    let grant: ImMcpGrant = serde_json::from_str(&document).map_err(|_| "授权记录损坏")?;
+    if revoked_at.is_none() || grant.revoked_at.is_none() {
+        return Err("请先撤销授权，再删除记录".into());
+    }
+    if grant.id != id { return Err("授权记录 id 不一致".into()); }
+    // Revoke normally removes this file. Retry deletion after a partial cleanup
+    // without requiring it to exist; all other filesystem failures keep the row.
+    match std::fs::remove_file(credential_dir.join(format!("{id}.json"))) {
+        Ok(()) => {},
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+        Err(error) => return Err(format!("无法清理本机授权文件，记录已保留：{error}")),
+    }
+    tx.execute("DELETE FROM im_mcp_grants WHERE id=?1 AND revoked_at IS NOT NULL", [id])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn im_mcp_delete_grant(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::DbState>,
+    id: String,
+) -> Result<(), String> {
+    let directory = app.path().app_data_dir().map_err(|e| e.to_string())?.join("im-mcp/grants");
+    let mut conn = state.conn.lock().map_err(|e| e.to_string())?;
+    delete_revoked_grant(&mut conn, &directory, &id)
+}
+
 #[tauri::command]
 pub fn im_mcp_status(state: tauri::State<'_, crate::DbState>) -> Result<Value, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
@@ -1402,6 +1448,70 @@ pub fn run_stdio_bridge() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn deletion_fixture(revoked: bool) -> (rusqlite::Connection, std::path::PathBuf, String) {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::im_workspace::init(&conn).unwrap();
+        let id = format!("grant-{}", &random_hex()[..24]);
+        let mut record = grant();
+        record.id = id.clone();
+        record.revoked_at = revoked.then_some(42);
+        conn.execute("INSERT INTO im_mcp_grants (id,document,token_hash,revoked_at) VALUES (?1,?2,'hash',?3)", params![id, serde_json::to_string(&record).unwrap(), record.revoked_at]).unwrap();
+        let dir = std::env::temp_dir().join(format!("aw-grant-delete-{}", random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{id}.json")), "encrypted fixture").unwrap();
+        (conn, dir, id)
+    }
+    #[test]
+    fn delete_revoked_grant_removes_only_its_record_and_credential() {
+        let (mut conn, dir, id) = deletion_fixture(true);
+        conn.execute("INSERT INTO im_mcp_grants (id,document,token_hash) VALUES ('other','{}','other-hash')", []).unwrap();
+        delete_revoked_grant(&mut conn, &dir, &id).unwrap();
+        assert!(!dir.join(format!("{id}.json")).exists());
+        assert_eq!(conn.query_row("SELECT count(*) FROM im_mcp_grants WHERE id=?1", [&id], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT count(*) FROM im_mcp_grants WHERE id='other'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert!(delete_revoked_grant(&mut conn, &dir, &id).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn delete_revoked_grant_rejects_active_and_invalid_ids_without_mutation() {
+        let (mut conn, dir, id) = deletion_fixture(false);
+        assert!(delete_revoked_grant(&mut conn, &dir, &id).unwrap_err().contains("先撤销"));
+        for invalid in ["../escape", "grant-../escape", "grant-", "grant-测试测试测试测试测试测试测试测试"] {
+            assert!(delete_revoked_grant(&mut conn, &dir, invalid).is_err());
+        }
+        assert!(dir.join(format!("{id}.json")).is_file());
+        assert_eq!(conn.query_row("SELECT count(*) FROM im_mcp_grants WHERE id=?1 AND revoked_at IS NULL", [&id], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn delete_revoked_grant_accepts_missing_file_and_preserves_record_on_cleanup_failure() {
+        let (mut conn, dir, id) = deletion_fixture(true);
+        let path = dir.join(format!("{id}.json"));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(delete_revoked_grant(&mut conn, &dir, &id).is_err());
+        assert_eq!(conn.query_row("SELECT count(*) FROM im_mcp_grants WHERE id=?1", [&id], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        std::fs::remove_dir(&path).unwrap();
+        delete_revoked_grant(&mut conn, &dir, &id).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn delete_revoked_grant_checks_document_revocation_and_rolls_back_database_failure() {
+        let (mut conn, dir, id) = deletion_fixture(false);
+        conn.execute("UPDATE im_mcp_grants SET revoked_at=42 WHERE id=?1", [&id]).unwrap();
+        assert!(delete_revoked_grant(&mut conn, &dir, &id).is_err());
+        assert!(dir.join(format!("{id}.json")).is_file());
+        let mut record = grant();
+        record.id = id.clone();
+        record.revoked_at = Some(42);
+        conn.execute("UPDATE im_mcp_grants SET document=?2 WHERE id=?1", params![id, serde_json::to_string(&record).unwrap()]).unwrap();
+        conn.execute_batch("CREATE TRIGGER deny_grant_delete BEFORE DELETE ON im_mcp_grants BEGIN SELECT RAISE(ABORT,'delete blocked'); END").unwrap();
+        assert!(delete_revoked_grant(&mut conn, &dir, &id).is_err());
+        assert_eq!(conn.query_row("SELECT count(*) FROM im_mcp_grants WHERE id=?1", [&id], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        conn.execute_batch("DROP TRIGGER deny_grant_delete").unwrap();
+        delete_revoked_grant(&mut conn, &dir, &id).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     fn grant() -> ImMcpGrant {
         ImMcpGrant {
             id: "g".into(),

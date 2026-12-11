@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Copy, KeyRound, Plug, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { Ban, Check, Copy, KeyRound, Plug, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useGlobalStore } from "../../core/store";
 import { imApi, type ImMcpStatus } from "../../lib/im/api";
 import type { ImWorkspace } from "../../lib/im/types";
@@ -33,6 +33,17 @@ export default function ImMcpAccess({ workspace }: { workspace: ImWorkspace }) {
     setBusy(true); setError("");
     try { await imApi.revokeGrant(grant.id); await refresh(); } catch (cause) { setError(String(cause)); setBusy(false); }
   };
+  const deleteRecord = async (grant: Grant) => {
+    if (busy || grant.revokedAt == null) return;
+    if (!await confirm({ title: t("mcp.deleteTitle"), message: t("mcp.deleteConfirm", { name: grant.name }), warning: t("mcp.deleteHint"), icon: "danger", confirmText: t("mcp.deleteRecord") })) return;
+    setBusy(true); setError("");
+    try {
+      await imApi.deleteGrant(grant.id);
+      setGrants(current => current.filter(item => item.id !== grant.id));
+      await refresh();
+    } catch (cause) { setError(String(cause)); }
+    finally { setBusy(false); }
+  };
   const create = async (request: Omit<Grant, "id" | "createdAt" | "revokedAt">) => {
     setBusy(true); setError("");
     try { const result = await imApi.createGrant(request); setConfig(JSON.stringify(result.clientConfig, null, 2)); setEditing(false); setCopied(false); await refresh(); }
@@ -49,7 +60,25 @@ export default function ImMcpAccess({ workspace }: { workspace: ImWorkspace }) {
     <div className="im-mcp-status"><Plug size={20} /><div><strong>{t(status?.running ? "mcp.running" : "mcp.stopped")}</strong><p>{status?.detail || t("mcp.statusHint")}</p></div><span className="im-hint">{t("mcp.clients", { count: status?.clients ?? 0 })}</span><button className="btn btn-secondary btn-small" disabled={busy} onClick={() => void refresh()}><RefreshCw size={13} className={busy ? "spin" : ""} />{t("refresh")}</button></div>
     <div className="im-callout"><ShieldCheck size={17} /><div><strong>{t("mcp.localTitle")}</strong><p>{t("mcp.localHint")}</p></div></div>
     {error && !editing ? <div className="im-alert" role="alert">{error}</div> : null}
-    {!grants.length && loaded ? <div className="im-empty"><KeyRound size={32} /><h3>{t("mcp.empty")}</h3><p>{t("mcp.emptyHint")}</p></div> : <div className="im-resource-list">{grants.map(grant => <article className={`im-resource-card${grant.revokedAt ? " is-revoked" : ""}`} key={grant.id}><div className="im-resource-icon"><KeyRound size={18} /></div><div className="im-resource-main"><h3>{grant.name}<span className="im-subtle-badge">{t(grant.revokedAt ? "mcp.revoked" : grant.allowWrite ? "mcp.canWrite" : "mcp.readonly")}</span></h3><p>{grant.profileIds.map(id => workspace.profiles.find(profile => profile.id === id)?.name || id).join(" · ") || t("mcp.noProfiles")}</p><div className="im-chips">{grant.tools.map(tool => <span className="im-chip" key={tool}>{t(`mcp.tools.${tool}`)}</span>)}</div><p className="im-hint">{t("mcp.createdAt", { date: new Date(grant.createdAt).toLocaleString() })}</p></div><div className="im-actions"><button className="btn btn-secondary btn-small" disabled={busy || !!grant.revokedAt} onClick={() => void showConfig(grant.id)}><Copy size={12} />{t("mcp.copyConfig")}</button><button className="btn btn-ghost btn-small im-danger" disabled={busy || !!grant.revokedAt} onClick={() => void revoke(grant)}><Trash2 size={12} />{t("revoke")}</button></div></article>)}</div>}
+    {!grants.length && loaded ? <div className="im-empty"><KeyRound size={32} /><h3>{t("mcp.empty")}</h3><p>{t("mcp.emptyHint")}</p></div> : <div className="im-resource-list">{grants.map(grant => {
+      const revoked = grant.revokedAt != null;
+      return <article className={`im-resource-card${revoked ? " is-revoked" : ""}`} key={grant.id}>
+        <div className="im-resource-icon"><KeyRound size={18} /></div>
+        <div className="im-resource-main">
+          <h3>{grant.name}<span className="im-subtle-badge">{t(revoked ? "mcp.revoked" : grant.allowWrite ? "mcp.canWrite" : "mcp.readonly")}</span></h3>
+          <p>{grant.profileIds.map(id => workspace.profiles.find(profile => profile.id === id)?.name || id).join(" · ") || t("mcp.noProfiles")}</p>
+          <div className="im-chips">{grant.tools.map(tool => <span className="im-chip" key={tool}>{t(`mcp.tools.${tool}`)}</span>)}</div>
+          <p className="im-hint">{t("mcp.createdAt", { date: new Date(grant.createdAt).toLocaleString() })}</p>
+          {revoked && <p className="im-hint">{t("mcp.revokedAt", { date: new Date(grant.revokedAt!).toLocaleString() })}</p>}
+        </div>
+        <div className="im-actions">{revoked ?
+          <button className="btn btn-ghost btn-small im-danger" disabled={busy} onClick={() => void deleteRecord(grant)}><Trash2 size={12} />{t("mcp.deleteRecord")}</button> : <>
+            <button className="btn btn-secondary btn-small" disabled={busy} onClick={() => void showConfig(grant.id)}><Copy size={12} />{t("mcp.copyConfig")}</button>
+            <button className="btn btn-ghost btn-small im-danger" disabled={busy} onClick={() => void revoke(grant)}><Ban size={12} />{t("revoke")}</button>
+          </>}
+        </div>
+      </article>;
+    })}</div>}
     {editing ? <GrantEditor workspace={workspace} busy={busy} error={error} onClose={() => setEditing(false)} onCreate={create} /> : null}
     {config ? <ImModal title={t("mcp.configTitle")} onClose={() => setConfig("")}><p className="im-hint">{t("mcp.configHint")}</p><pre className="im-config">{config}</pre><button className="btn btn-primary" onClick={() => void copy()}>{copied ? <Check size={13} /> : <Copy size={13} />}{t(copied ? "copied" : "mcp.copyConfig")}</button></ImModal> : null}
   </>;

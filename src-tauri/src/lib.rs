@@ -793,6 +793,7 @@ pub fn run() {
             im_mcp::im_mcp_grants,
             im_mcp::im_mcp_create_grant,
             im_mcp::im_mcp_revoke_grant,
+            im_mcp::im_mcp_delete_grant,
             im_mcp::im_mcp_client_config,
             im_mcp::im_mcp_status,
             im_runtime::im_runtime_apply,

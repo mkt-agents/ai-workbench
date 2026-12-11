@@ -197,7 +197,7 @@ p.im-hint { margin: var(--space-2) 0; }
 .im-mcp-status strong { font-size: 12px; color: var(--text-0); }
 .im-mcp-status p { font-size: 11px; line-height: 1.6; color: var(--text-2); margin: 5px 0 0; }
 .im-tool-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.im-resource-card.is-revoked { opacity: .6; }
+.im-resource-card.is-revoked > :is(.im-resource-icon, .im-resource-main) { opacity: .65; }
 .im-page button:focus-visible, .im-modal button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 720px) {
   .im-page { padding-inline: var(--space-4); }

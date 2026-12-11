@@ -27,6 +27,7 @@ export const imApi = {
   createGrant: (req: { name: string; profileIds: string[]; connectorIds: string[]; tools: string[]; allowWrite: boolean }) =>
     tauriInvoke<{ grant: ImMcpGrant; clientConfig: unknown }>("im_mcp_create_grant", { req }),
   revokeGrant: (id: string) => tauriInvoke<void>("im_mcp_revoke_grant", { id }),
+  deleteGrant: (id: string) => tauriInvoke<void>("im_mcp_delete_grant", { id }),
   clientConfig: (id: string) => tauriInvoke<unknown>("im_mcp_client_config", { id }),
   mcpStatus: () => tauriInvoke<ImMcpStatus>("im_mcp_status"),
   taskStart: (req: { profileId: string; text: string; sessionId?: string }) => tauriInvoke<ImTaskStatus>("im_task_start", { req }),
