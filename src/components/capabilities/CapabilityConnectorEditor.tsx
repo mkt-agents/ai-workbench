@@ -22,7 +22,6 @@ export default function CapabilityConnectorEditor({ draft, existing, disabled, o
       <CapabilityField wide label={t("detail.connector.service")}>{id => <Select id={id} aria-label={t("detail.connector.service")} value={draft.config.service || "wecom"} disabled={disabled} onValueChange={value => patch({ service: value as "wecom" | "feishu" | "dingtalk" })}>{["wecom", "feishu", "dingtalk"].map(service => <option key={service} value={service}>{t(`detail.connector.services.${service}`)}</option>)}</Select>}</CapabilityField>
       <CapabilitySecretField label={t("detail.connector.webhook")} value={draft.config.url} disabled={disabled} onChange={url => patch({ url })} onPendingChange={onPendingChange} />
     </>}
-    <p className="cap-detail-hint cap-detail-field-wide">{t("detail.connector.checkHint")}</p>
-    {draft.kind === "skywalking" && draft.config.env === "prod" ? <p className="cap-detail-alert cap-detail-field-wide">{t("detail.connector.productionHint")}</p> : null}
+    {draft.kind === "skywalking" && draft.config.env === "prod" ? <p className="cap-production-note cap-detail-field-wide">{t("detail.connector.productionHint")}</p> : null}
   </div>;
 }

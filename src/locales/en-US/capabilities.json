@@ -1,5 +1,20 @@
 {
   "title": "Capability center",
+  "polish": {
+    "subtitle": "Skills, connections and tools, ready for each of your assistants.",
+    "catalog": "Resource library",
+    "filters": "Show or hide filters",
+    "matches": "{{count}} matching resources",
+    "keyboardBrowse": "↑↓ Browse · Enter Open",
+    "outsideFilter": "This resource is outside the current filter. Your unsaved changes are preserved.",
+    "welcomeKicker": "Configure once. Use everywhere.",
+    "welcomeTitle": "Give your assistants more to work with",
+    "welcomeHint": "Choose a resource to view its settings and usage, or add your next capability here.",
+    "welcomeLocal": "Settings and credentials stay on this computer",
+    "attentionCount": "{{count}} need attention",
+    "resetDraft": "Revert changes",
+    "newDraft": "Complete the settings and save to add this resource."
+  },
   "eyebrow": "AI WORKSPACE · SHARED CAPABILITIES",
   "subtitle": "Manage skills, business connections, and MCP tools for AI Hub and your bots.",
   "navigation": "Capability center navigation",

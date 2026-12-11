@@ -638,7 +638,7 @@ function App() {
 
         <main className="main-content">
           <div
-            className={`main-header ${["ai-chat", "ai-models", "desktop-apps", "drafts", "snippets", "git"].includes(activeTab) ? "hidden" : ""}`}
+            className={`main-header ${["ai-chat", "ai-models", "capability-center", "desktop-apps", "drafts", "snippets", "git"].includes(activeTab) ? "hidden" : ""}`}
           >
             <h1>{NAV_MAP[activeTab]}</h1>
           </div>
