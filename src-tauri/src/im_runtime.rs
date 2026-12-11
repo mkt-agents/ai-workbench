@@ -213,6 +213,7 @@ struct TextReply {
     text: String,
     final_reply: bool,
     markdown: bool,
+    feedback: Option<crate::weixin_feedback::FeedbackKind>,
 }
 
 /// A text-only protocol never advertises upload or stream replacement support.
@@ -228,6 +229,7 @@ fn text_reply(raw: &str) -> Result<Option<TextReply>, String> {
         .pointer("/body/msgtype")
         .and_then(Value::as_str)
         .unwrap_or("");
+    let feedback=v.pointer("/body/_imFeedback").and_then(Value::as_str).and_then(crate::weixin_feedback::FeedbackKind::parse);
     let (text, final_reply, markdown) = match kind {
         "stream" => {
             let text = v
@@ -239,7 +241,7 @@ fn text_reply(raw: &str) -> Result<Option<TextReply>, String> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let approval = text.trim_start().starts_with('🔐');
-            if !finish && !approval {
+            if !finish && !approval && feedback.is_none() {
                 return Ok(None);
             }
             let approval_stream = v
@@ -272,18 +274,30 @@ fn text_reply(raw: &str) -> Result<Option<TextReply>, String> {
         text: text.replace("在企微里确认", "在当前聊天里确认"),
         final_reply,
         markdown,
+        feedback,
     }))
 }
 
 type ReplyTargets = Arc<Mutex<HashMap<String, (String, String, Instant)>>>;
-fn weixin_sender(client: IlinkClient, targets: ReplyTargets) -> VirtualSender {
+type WeixinTextSender=Arc<dyn Fn(String,String,String)->std::pin::Pin<Box<dyn std::future::Future<Output=Result<(),String>>+Send>>+Send+Sync>;
+
+fn weixin_sender(client: IlinkClient, targets: ReplyTargets, app:AppHandle) -> VirtualSender {
+    weixin_sender_with(Arc::new(move |user,text,token|{let client=client.clone();Box::pin(async move{client.send_text_chunked(&user,&text,&token).await.map(|_|())})}),targets,Some(app))
+}
+
+fn weixin_sender_with(send:WeixinTextSender, targets:ReplyTargets, app:Option<AppHandle>)->VirtualSender {
+    use crate::weixin_feedback::{FeedbackKind,FeedbackState};
     let rich_sent = Arc::new(Mutex::new(HashSet::<String>::new()));
     let pending_rich = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+    let feedback_states=Arc::new(Mutex::new(HashMap::<String,(FeedbackState,Instant)>::new()));
+    let epoch=Instant::now();
     Arc::new(move |raw| {
-        let client = client.clone();
+        let send=Arc::clone(&send);
         let targets = Arc::clone(&targets);
         let rich_sent = Arc::clone(&rich_sent);
         let pending_rich = Arc::clone(&pending_rich);
+        let feedback_states=Arc::clone(&feedback_states);
+        let app=app.clone();
         Box::pin(async move {
             let Some(reply) = text_reply(&raw)? else {
                 return Ok(());
@@ -294,6 +308,41 @@ fn weixin_sender(client: IlinkClient, targets: ReplyTargets) -> VirtualSender {
                 .get(&reply.request)
                 .cloned()
                 .ok_or("微信回复目标已过期")?;
+            {
+                let mut states=feedback_states.lock().await;
+                states.retain(|_,(_,seen)|seen.elapsed()<Duration::from_secs(3600));
+                if states.len()>=2048 && !states.contains_key(&reply.request){
+                    if let Some(oldest)=states.iter().min_by_key(|(_,(_,at))|*at).map(|(k,_)|k.clone()){states.remove(&oldest);}
+                }
+                states.entry(reply.request.clone()).or_insert_with(||(FeedbackState::default(),Instant::now())).1=Instant::now();
+            }
+            if let Some(kind)=reply.feedback {
+                let request=format!("wecom-{}",reply.request);
+                // A final may already have been prepared while this status sat
+                // in the outbox. Never append "still working" after completion.
+                if kind!=FeedbackKind::Received && crate::wecom_reply::is_finished(&format!("stream-{}",reply.request)){return Ok(());}
+                let waiting=if let Some(state)=app.as_ref().and_then(|app|app.try_state::<WecomState>()) {
+                    state.pending_approvals.lock().await.values().any(|pending|pending.request_id==request || pending.request_id==format!("wecom-preflight-{}",reply.request))
+                }else{false};
+                let text=feedback_states.lock().await.get(&reply.request).and_then(|(state,_)|state.message(kind,epoch.elapsed(),waiting));
+                let Some(text)=text else{return Ok(());};
+                // A slow best-effort acknowledgement must not hold a final or
+                // an approval behind the protocol's normal 20 second timeout.
+                match tokio::time::timeout(Duration::from_secs(3),send(target.0,text,target.1)).await {
+                    Ok(Ok(()))=>{if let Some((state,_))=feedback_states.lock().await.get_mut(&reply.request){state.delivered(kind,epoch.elapsed());}},
+                    result=>crate::wecom_diagnostics::record(&request,"feedback","failed",Some(if result.is_err(){"timeout"}else{"send_failed"}),None,json!({})),
+                }
+                return Ok(());
+            }
+            if reply.text.trim_start().starts_with('🔐') {
+                if feedback_states.lock().await.get(&reply.request).is_some_and(|(state,_)|state.terminal()){return Ok(());}
+                send(target.0,reply.text,target.1).await?;
+                if let Some((state,_))=feedback_states.lock().await.get_mut(&reply.request){state.approval_delivered(epoch.elapsed());}
+                return Ok(());
+            }
+            if reply.final_reply || reply.markdown {
+                if let Some((state,_))=feedback_states.lock().await.get_mut(&reply.request){state.finish();}
+            }
             if reply.final_reply && rich_sent.lock().await.remove(&reply.request) {
                 return Ok(());
             }
@@ -312,9 +361,7 @@ fn weixin_sender(client: IlinkClient, targets: ReplyTargets) -> VirtualSender {
             } else {
                 reply.text.clone()
             };
-            client
-                .send_text_chunked(&target.0, &text, &target.1)
-                .await?;
+            send(target.0,text,target.1).await?;
             if reply.markdown {
                 pending_rich.lock().await.remove(&reply.request);
                 rich_sent.lock().await.insert(reply.request);
@@ -440,7 +487,7 @@ async fn start_account(app: &AppHandle, request: BotRequest) -> Result<Arc<Accou
     let targets: ReplyTargets = Arc::new(Mutex::new(HashMap::new()));
     let sender = prepared_weixin
         .as_ref()
-        .map(|client| weixin_sender(client.clone(), Arc::clone(&targets)));
+        .map(|client| weixin_sender(client.clone(), Arc::clone(&targets),app.clone()));
     let state = app.state::<WecomState>();
     let runtime_id = config.bot_id.clone();
     let bot = crate::wecom_channel::apply_bot_runtime(app, &state, config, sender).await?;
@@ -1601,6 +1648,55 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!dsh_approval.final_reply);
+    }
+    #[test]
+    fn weixin_adapter_accepts_explicit_receipt_and_progress_but_not_answer_fragments() {
+        for (kind,text) in [("received",crate::wecom_progress::ACK_PLACEHOLDER),("queued","上一条还在处理，本条已排队"),("working","正在思考 · 已用时 30秒…"),("engine_start","正在启动 AI 引擎…")] {
+            let mut frame:Value=serde_json::from_str(&crate::wecom_proto::respond_stream("feedback-request","stream-feedback",text,false)).unwrap();
+            frame["body"]["_imFeedback"]=json!(kind);
+            let reply=text_reply(&frame.to_string()).unwrap();
+            assert!(reply.is_some(),"微信必须显示宿主状态：{kind}");
+            assert!(!reply.unwrap().final_reply);
+        }
+        assert!(text_reply(&crate::wecom_proto::respond_stream("feedback-request","stream-feedback","模型尚未完成的正文片段",false)).unwrap().is_none());
+    }
+    #[tokio::test]
+    async fn weixin_sender_delivers_receipt_before_result_and_drops_late_status(){
+        let sent=Arc::new(Mutex::new(Vec::<String>::new()));let captured=Arc::clone(&sent);
+        let send:WeixinTextSender=Arc::new(move |user,text,token|{let captured=Arc::clone(&captured);Box::pin(async move{
+            assert_eq!(user,"bound-user");assert_eq!(token,"request-context");captured.lock().await.push(text);Ok(())
+        })});
+        let targets=Arc::new(Mutex::new(HashMap::from([("wx-feedback-integration".into(),("bound-user".into(),"request-context".into(),Instant::now()))])));
+        let sender=weixin_sender_with(send,targets,None);
+        let status=|kind:&str,text:&str|{let mut frame:Value=serde_json::from_str(&crate::wecom_proto::respond_stream("wx-feedback-integration","stream-wx-feedback-integration",text,false)).unwrap();frame["body"]["_imFeedback"]=json!(kind);frame.to_string()};
+        sender(status("received","收到")).await.unwrap();
+        sender(status("received","收到")).await.unwrap();
+        sender(status("working","不应过早发送")).await.unwrap();
+        assert_eq!(sent.lock().await.len(),1);
+        assert!(sent.lock().await[0].contains("已收到"));
+        sender(status("queued","排队")).await.unwrap();
+        sender(status("queued","排队")).await.unwrap();
+        sender(crate::wecom_proto::respond_stream("wx-feedback-integration","appr-wx-feedback-integration","🔐 回复「AB12 1」同意",true)).await.unwrap();
+        sender(crate::wecom_proto::respond_markdown("wx-feedback-integration","## 最终结果\n已完成")).await.unwrap();
+        sender(crate::wecom_proto::respond_stream("wx-feedback-integration","stream-wx-feedback-integration","结果已发送",true)).await.unwrap();
+        sender(status("engine_start","不应在结果后出现")).await.unwrap();
+        let messages=sent.lock().await;
+        assert_eq!(messages.len(),4);assert!(messages[1].contains("排队"));assert!(messages[2].starts_with('🔐'));assert_eq!(messages[3],"## 最终结果\n已完成");
+    }
+    #[tokio::test]
+    async fn weixin_feedback_delivery_error_never_prevents_final_result(){
+        use std::sync::atomic::{AtomicBool,Ordering};
+        let first=Arc::new(AtomicBool::new(true));let captured=Arc::new(Mutex::new(vec![]));
+        let first_send=Arc::clone(&first);let sent=Arc::clone(&captured);
+        let send:WeixinTextSender=Arc::new(move |_,text,_|{let first=Arc::clone(&first_send);let sent=Arc::clone(&sent);Box::pin(async move{
+            if first.swap(false,Ordering::SeqCst){return Err("fixture send failed".into());}sent.lock().await.push(text);Ok(())
+        })});
+        let targets=Arc::new(Mutex::new(HashMap::from([("wx-feedback-failed".into(),("u".into(),"ctx".into(),Instant::now()))])));
+        let sender=weixin_sender_with(send,targets,None);
+        let mut frame:Value=serde_json::from_str(&crate::wecom_proto::respond_stream("wx-feedback-failed","stream-wx-feedback-failed","收到",false)).unwrap();frame["body"]["_imFeedback"]=json!("received");
+        sender(frame.to_string()).await.unwrap();
+        sender(crate::wecom_proto::respond_stream("wx-feedback-failed","stream-wx-feedback-failed","最终结果",true)).await.unwrap();
+        assert_eq!(*captured.lock().await,vec!["最终结果"]);
     }
     #[test]
     fn message_conversion_scopes_ids_and_rejects_unsupported_ingress() {

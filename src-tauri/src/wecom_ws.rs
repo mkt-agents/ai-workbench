@@ -270,6 +270,18 @@ impl WecomSocket {
         !self.virtual_transport.load(Ordering::SeqCst)
     }
 
+    /// Explicit host status, distinct from an unfinished model answer. Native
+    /// WeCom frames remain byte-for-byte in the platform's documented shape.
+    pub(crate) async fn send_feedback(&self,req:&str,stream:&str,text:&str,kind:crate::weixin_feedback::FeedbackKind)->Result<(),String>{
+        let mut raw=wecom_proto::respond_stream(req,stream,text,false);
+        if self.virtual_transport.load(Ordering::SeqCst){
+            let mut value:serde_json::Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
+            value["body"]["_imFeedback"]=serde_json::Value::String(kind.as_str().into());
+            raw=value.to_string();
+        }
+        self.send_raw(raw).await
+    }
+
     /// 连接详情：最近一次错误、已连接时长（毫秒，未连上为 None）。
     pub async fn detail(&self) -> (String, Option<u64>) {
         let last_error = self.shared.last_error.read().await.clone();
@@ -1010,3 +1022,11 @@ mod tests {
         }
     }
 }
+    #[tokio::test]
+    async fn feedback_metadata_is_local_to_virtual_transport(){
+        let sock=WecomSocket::new();let (mut frames,writer)=sock.capture_test_frames().await;
+        sock.send_feedback("native-feedback","s","收到",crate::weixin_feedback::FeedbackKind::Received).await.unwrap();
+        sock.flush().await.unwrap();
+        assert_eq!(frames.recv().await.unwrap(),wecom_proto::respond_stream("native-feedback","s","收到",false));
+        sock.stop().await;writer.await.unwrap();
+    }

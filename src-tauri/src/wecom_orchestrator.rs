@@ -419,12 +419,12 @@ impl Orchestrator {
                     if let Some(note) = crate::wecom_progress::bubble_pulse(&diagnostic_request) {
                         let _ = tokio::time::timeout(
                             Duration::from_millis(200),
-                            self.sock.send_raw(wecom_proto::respond_stream(
+                            self.sock.send_feedback(
                                 &msg.req_id,
                                 &stream_id,
                                 &note,
-                                false,
-                            )),
+                                crate::weixin_feedback::FeedbackKind::Working,
+                            ),
                         )
                         .await;
                     }
@@ -558,7 +558,12 @@ impl Orchestrator {
 
         // 准入通过后立刻占位（「收到，正在处理…」），不等任务路由 / 会话锁。
         // 静默拒绝路径上面已 return，不会到这里。
-        if self.ack(&msg, &stream_id).await {
+        let quick_reply = is_stop_command(&user_text)
+            || crate::wecom_progress::is_status_command(&user_text)
+            || is_approval_text(&user_text)
+            || is_self_intro_command(&user_text)
+            || new_session.is_some() && user_text.trim().is_empty();
+        if (self.sock.supports_media() || !quick_reply) && self.ack(&msg, &stream_id).await {
             acked.store(true, Ordering::SeqCst);
         }
 
@@ -855,12 +860,12 @@ impl Orchestrator {
             Err(_) => {
                 let _ = self
                     .sock
-                    .send_raw(wecom_proto::respond_stream(
+                    .send_feedback(
                         &msg.req_id,
                         &stream_id,
                         "上一条还在处理，本条已排队；处理完会接着回。",
-                        false,
-                    ))
+                        crate::weixin_feedback::FeedbackKind::Queued,
+                    )
                     .await;
                 lock.lock().await
             }
@@ -1270,12 +1275,12 @@ impl Orchestrator {
             _ = tokio::time::sleep(Duration::from_secs(3)) => {
                 if let Err(e) = self
                     .sock
-                    .send_raw(wecom_proto::respond_stream(
+                    .send_feedback(
                         &req_id,
                         stream_id,
                         "正在启动 DeepSeek Harness（首次使用需要初始化，可能要几十秒）…",
-                        false,
-                    ))
+                        crate::weixin_feedback::FeedbackKind::EngineStart,
+                    )
                     .await
                 {
                     crate::wecom_log::write("stream", &format!("msgid={} send failed: {e}", msg.msgid));
@@ -1491,9 +1496,7 @@ impl Orchestrator {
                                         {
                                             let _ = self
                                                 .sock
-                                                .send_raw(wecom_proto::respond_stream(
-                                                    &req_id, stream_id, &note, false,
-                                                ))
+                                                .send_feedback(&req_id,stream_id,&note,crate::weixin_feedback::FeedbackKind::Working)
                                                 .await;
                                         }
                                     }
@@ -1521,9 +1524,7 @@ impl Orchestrator {
                                 {
                                     let _ = self
                                         .sock
-                                        .send_raw(wecom_proto::respond_stream(
-                                            &req_id, stream_id, &note, false,
-                                        ))
+                                        .send_feedback(&req_id,stream_id,&note,crate::weixin_feedback::FeedbackKind::Working)
                                         .await;
                                 }
                             }
@@ -1919,12 +1920,12 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
     async fn ack(&self, msg: &MsgCallback, stream_id: &str) -> bool {
         match self
             .sock
-            .send_raw(wecom_proto::respond_stream(
+            .send_feedback(
                 &msg.req_id,
                 stream_id,
                 crate::wecom_progress::ACK_PLACEHOLDER,
-                false,
-            ))
+                crate::weixin_feedback::FeedbackKind::Received,
+            )
             .await
         {
             Ok(()) => {

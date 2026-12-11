@@ -44,6 +44,7 @@ mod wecom_doc_search;
 mod wecom_cross_query;
 mod wecom_qr;
 mod weixin_ilink;
+mod weixin_feedback;
 mod weixin_qr;
 mod weixin_channel;
 mod im_workspace;
