@@ -1205,9 +1205,6 @@ impl Orchestrator {
             &enhance,
         );
         mode_rules.push_str(&self.skill_block.lock().await);
-        if !self.sock.supports_media() {
-            mode_rules = text_channel_rules(&mode_rules);
-        }
         let bot = self.bot_id.lock().await.clone();
         let context_key = crate::wecom_investigation::context_key(
             &bot,
@@ -1365,6 +1362,7 @@ impl Orchestrator {
             user_text,
             &msg.media,
             engine.image_prompt_enabled().await,
+            self.sock.supports_media(),
             &mode_rules,
             &log_evidence,
         )
@@ -2019,17 +2017,13 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
             &enhance,
         );
         mode_rules.push_str(&self.skill_block.lock().await);
-        if !self.sock.supports_media() { mode_rules = text_channel_rules(&mode_rules); }
         // 角色句只保留身份与渠道；格式/路径/媒体约束统一由 reply_output_rules 表达，
         // 不在两处重复（旧版这里还有一句与规则块重复的「回复简洁、适合即时通讯」）。
-        let system = format!(
-            "你是 AI Workbench 的天玑助手，正在通过{where_from}回答。\n\n\
-{reply_rules}\n\n{mode_rules}{extra}",
-            extra = match agent_cfg.system_extra.trim() {
-                "" => String::new(),
-                extra => format!("\n\n{extra}"),
-            },
-            reply_rules = if self.sock.supports_media() { reply_output_rules().to_string() } else { text_channel_rules(reply_output_rules()) }
+        let system = tianji_system_prompt(
+            where_from,
+            &mode_rules,
+            &agent_cfg.system_extra,
+            self.sock.supports_media(),
         );
 
         // 与组消息门禁同一判定：`vision` 只影响 agent 工具的 Reach（企微默认只读，不放开能力）。
@@ -2543,18 +2537,18 @@ fn capability_card(_engine: &str, mode: &str, doc_dir: &str, oap_ready: bool) ->
         "日志：未配置 SkyWalking OAP，日志查询不可用；不要声称已查过日志。".to_string()
     } else {
         // 天玑走内置 skywalking_query 工具；DSH 档由渠道把同一个能力以 MCP server
-        // （wecom_skywalking_mcp.mjs）随 ACP mcpServers 下发，两边提示词统一。
+        // （本程序 --skywalking-mcp）随 ACP mcpServers 下发，两边提示词统一。
         "日志：用 SkyWalking MCP 工具 `skywalking_query` 查日志/调用链/metrics（可按服务、关键词、时间窗、traceId）；以实际查询为准。".to_string()
     };
     // 两个小节：能力清单 + 回答方式。外层标题（【回答指引】）由 `guidance_block` 统一加，
     // 避免与调用方标题并列连排。
     format!(
-        "【可用能力】\n\
+        "【可用能力】\n\n\
 - 文档：工作区 `{doc_dir}/`（grep / read_file）\n\
 - 代码：工作区源码（read_file / grep / symbols）\n\
 - {logs}\n\
 \n\
-【回答方式】\n\
+【回答方式】\n\n\
 - {preference}\n\
 - 把用户原话当作唯一需求；自行决定查什么、查几次；缺关键信息先向用户追问，不要空壳结论。"
     )
@@ -2563,7 +2557,7 @@ fn capability_card(_engine: &str, mode: &str, doc_dir: &str, oap_ready: bool) ->
 /// 能力卡 + 用户增强提示 → 一个「回答指引」块。
 /// 标题只出现一次；增强提示自带 `【增强提示】` 小节与来源元数据，空行分隔。
 fn guidance_block(card: &str, enhance: &str) -> String {
-    let mut out = format!("【回答指引】\n{}", card.trim());
+    let mut out = format!("【回答指引】\n\n{}", card.trim());
     let enhance = enhance.trim_start();
     if !enhance.is_empty() {
         out.push_str("\n\n");
@@ -2577,7 +2571,7 @@ fn guidance_block(card: &str, enhance: &str) -> String {
 /// 不会出现「。【回答指引】」「。【可用能力】」这种标题粘连。
 fn dsh_prompt_sections(head: &str, guidance: &str, sky_context: &str) -> Vec<String> {
     let mut sections = vec![head.to_string()];
-    sections.push(format!("\n\n{}", reply_output_rules()));
+    sections.push(format!("\n\n{}", reply_rules_for_transport(true)));
     if !guidance.trim().is_empty() {
         sections.push(format!("\n\n{}", guidance.trim()));
     }
@@ -2587,12 +2581,49 @@ fn dsh_prompt_sections(head: &str, guidance: &str, sky_context: &str) -> Vec<Str
     sections
 }
 
-/// Capability-specific prompt for transports that only implement private text.
+/// Normalize only host-owned templates. Never call this on a user message,
+/// source evidence, custom skill body or arbitrary attachment content.
+fn prompt_paragraphs(text: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    for line in text.trim().lines() {
+        let heading = line.starts_with('【') && line.ends_with('】');
+        if heading && !lines.is_empty() && lines.last() != Some(&"") { lines.push(""); }
+        if line.is_empty() && lines.last() == Some(&"") { continue; }
+        lines.push(line);
+        if heading { lines.push(""); }
+    }
+    while lines.last() == Some(&"") { lines.pop(); }
+    lines.join("\n")
+}
+
+/// Capability-specific host rules. The final reply-rule block owns the single
+/// channel notice; guidance and user text are never transport-decorated.
 fn text_channel_rules(text: &str) -> String {
     let mut out = text.lines().filter(|line| !line.contains("WECOM_ATTACH:")
-        && !line.contains("入站图由宿主解密")).collect::<Vec<_>>().join("\n");
-    out.push_str("\n\n【当前通道】\n仅支持私聊文本收发；不支持群聊、图片、文件上传或交互卡片。生成的文件可说明工作区相对路径，不得声称已发送附件。\n");
+        && !line.contains("入站图由宿主解密") && line.trim() != "【媒体与附件】").collect::<Vec<_>>().join("\n");
+    out.push_str("\n\n【当前通道】\n\n仅支持私聊文本收发；不支持群聊、图片、文件上传或交互卡片。生成的文件可说明工作区相对路径，不得声称已发送附件。");
     out
+}
+
+fn reply_rules_for_transport(supports_media: bool) -> String {
+    prompt_paragraphs(&if supports_media { reply_output_rules().to_string() } else { text_channel_rules(reply_output_rules()) })
+}
+
+fn dsh_prompt_text_blocks(supports_media: bool, head: &str, guidance: &str, sky_context: &str) -> Vec<serde_json::Value> {
+    let mut sections = dsh_prompt_sections(head, guidance, sky_context);
+    sections[1] = format!("\n\n{}", reply_rules_for_transport(supports_media));
+    sections.into_iter().map(|section| crate::wecom_dsh::acp_text_block(&section)).collect()
+}
+
+fn tianji_system_prompt(where_from: &str, guidance: &str, extra: &str, supports_media: bool) -> String {
+    let mut sections = vec![
+        format!("你是 AI Workbench 的天玑助手，正在通过{where_from}回答。"),
+        reply_rules_for_transport(supports_media),
+    ];
+    for text in [guidance, extra] {
+        if !text.trim().is_empty() { sections.push(text.trim().to_string()); }
+    }
+    sections.join("\n\n")
 }
 
 /// 诊断用：本轮增强注入结果（不写正文，只写状态 token）。
@@ -2806,22 +2837,19 @@ async fn build_dsh_prompt(
     user_text: &str,
     media: &[wecom_proto::MediaRef],
     image_enabled: bool,
+    supports_media: bool,
     mode_rules: &str,
     sky_context: &str,
 ) -> Vec<serde_json::Value> {
     // 标题可读：DSH 会话标题取首条 prompt 的文本前缀（session_projcache 的
     // `rows.titleInput.first`），所以用户原话必须排第一块；规则/指引放它后面。
     // 非首块以空行开头，避免多块拼接时标题与上一段粘连。
-    let mut blocks: Vec<serde_json::Value> = dsh_prompt_sections(
+    let mut blocks: Vec<serde_json::Value> = dsh_prompt_text_blocks(
+        supports_media,
         &dsh_prompt_head(user_text, media),
         mode_rules,
         sky_context,
-    )
-    .into_iter()
-    .map(|section| crate::wecom_dsh::acp_text_block(&if bot_id.starts_with("im-weixin-") || bot_id.starts_with("im-task-") {
-        text_channel_rules(&section)
-    } else { section }))
-    .collect();
+    );
     let outcome = if media.is_empty() {
         crate::wecom_media::MaterializeOutcome::default()
     } else {
@@ -3775,6 +3803,51 @@ mod tests {
         // 拼接后不会出现「。【回答指引】」这种粘连。
         let glued = sections.join("");
         assert!(!glued.contains("。【回答指引】"), "{glued}");
+    }
+
+    #[test]
+    fn text_only_prompt_keeps_user_message_and_has_one_channel_notice() {
+        let guidance=guidance_block(&capability_card("dsh","auto","doc",true),"");
+        let blocks=dsh_prompt_text_blocks(false,"讲解下商机流程",&guidance,"");
+        assert_eq!(blocks[0]["text"],"讲解下商机流程","user text must not receive host rules");
+        let joined=blocks.iter().filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("");
+        assert_eq!(joined.matches("【当前通道】").count(),1,"{joined}");
+        assert!(!joined.contains("【媒体与附件】"),"text-only channel must not leave an empty media heading: {joined}");
+        assert!(!joined.contains("WECOM_ATTACH:"),"{joined}");
+        assert!(joined.contains("\n\n【路径与隐私】\n\n"),"host sections need clear paragraph spacing: {joined}");
+    }
+
+    #[test]
+    fn prompt_channel_rules_are_single_for_both_engines_and_preserve_evidence() {
+        let guidance=guidance_block(&capability_card("dsh","linked","doc",true),"\n\n【增强提示】\n用户自定义内容保持原样");
+        let evidence="【证据】\n日志原文\n\n第二段";
+        let blocks=dsh_prompt_text_blocks(false,"用户问题\n第二行",&guidance,evidence);
+        assert_eq!(blocks[0]["text"],"用户问题\n第二行");
+        assert_eq!(blocks.last().unwrap()["text"],format!("\n\n{evidence}"));
+        let joined=blocks.iter().filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("");
+        assert_eq!(joined.matches("【当前通道】").count(),1);
+        assert!(joined.contains("【回答指引】\n\n【可用能力】\n\n"));
+        assert!(joined.contains("\n\n【回答方式】\n\n"));
+        let system=tianji_system_prompt("私聊文本通道",&guidance,"额外指令",false);
+        assert_eq!(system.matches("【当前通道】").count(),1);
+        assert!(system.ends_with("\n\n额外指令"));
+        for text in [&joined,&system] {
+            assert!(!text.contains("\n\n\n"),"unexpected large paragraph gap: {text}");
+            for token in ["不读取、不输出任何凭证或密钥","mermaid","工作区相对路径","不支持群聊"] { assert!(text.contains(token),"missing constraint {token}"); }
+        }
+    }
+
+    #[test]
+    fn media_prompt_keeps_attachment_contract_and_heading_spacing() {
+        let blocks=dsh_prompt_text_blocks(true,"用户原话","","");
+        assert_eq!(blocks[0]["text"],"用户原话");
+        assert_eq!(blocks.len(),2);
+        let rules=blocks[1]["text"].as_str().unwrap();
+        assert!(!rules.contains("【当前通道】"));
+        for heading in ["【回复格式】","【路径与隐私】","【媒体与附件】","【企微渲染限制】","【安全与凭证】"] {
+            assert!(rules.contains(&format!("\n\n{heading}\n\n")),"heading spacing missing for {heading}: {rules}");
+        }
+        assert!(rules.contains("WECOM_ATTACH:"));assert!(rules.contains("COS"));assert!(rules.contains("web_fetch"));
     }
 
     #[test]

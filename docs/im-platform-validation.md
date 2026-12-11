@@ -61,3 +61,7 @@ Browser 插件未提供，使用已安装 Playwright 和 Edge，以 Vite 本地�
 ## 运行记录增量（2026-12-11）
 
 修复旧settings CSS容器依赖（复现标题display:block，修复flex），运行记录三工作区与任务草稿内存。浏览器 .build-tmp/im-runs-regression.mjs / im-runs-failure-layout.mjs 验证范围钻取、查询保留、任务启动/原码审批/结果复制/请求跳转/取消与异常结果保留、800px/英文主题，无页面异常。诊断样式 .build-tmp/im-diagnostics-regression.mjs 曾覆盖事件表/高级筛选/会话和通道日志。前端构建/CSS及既有回归通过，未调用真实BOT，未重复Rust全量。
+
+## 提示词去重与间隔（2026-12-11）
+
+红绿回归复现DSH首用户块追加通道提示。修复后wecom_orchestrator定向40通过，全量cargo test1420通过/0失败/18忽略，含两引擎唯一通道说明、用户与证据保持原样、各节空行、企微媒体规则和原安全约束保留。日志 .build-tmp/prompt-dedup-red.log、prompt-dedup-focused.log、prompt-dedup-full.log。未通过模型真实调用验收，不修改历史消息。
