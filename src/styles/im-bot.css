@@ -124,6 +124,19 @@
 .im-field.is-wide { grid-column: 1 / -1; }
 .im-field-label { color: var(--text-1); font-size: 11px; font-weight: 550; }
 .im-field > .input-field { width: 100%; box-sizing: border-box; }
+.im-modal .im-field :is(input.input-field, button.mp-trigger) {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  min-height: 32px;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 18px;
+  border-radius: var(--radius-md);
+}
+.im-modal .im-field > .mp { width: 100%; }
+.im-modal .im-input-action > .btn { height: 32px; min-height: 32px; padding-block: 6px; }
+.im-modal .im-form-grid { align-items: start; }
 .im-field textarea { resize: none; line-height: 1.7; }
 .im-hint { font-size: 11px; line-height: 1.65; color: var(--text-3); font-weight: 400; }
 p.im-hint { margin: var(--space-2) 0; }
