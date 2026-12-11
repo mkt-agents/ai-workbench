@@ -90,10 +90,6 @@
 .settings-page .tianji-settings .net-panel .setting-row { max-width: 760px; }
 .settings-page .tianji-settings .net-panel .setting-hint { overflow-wrap: anywhere; }
 .settings-page .tianji-settings .wecom-lead { padding: 0 0 var(--space-4); color: var(--text-2); }
-@media (max-width: 900px) {
-  .settings-page.is-tianji { grid-template-rows: max-content auto; }
-  .settings-page.is-tianji .settings-nav { position: static; }
-}
 @container (min-width: 1040px) {
   .tianji-settings-grid { grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr); }
   .tianji-section-slot:is(.is-approval, .is-context, .is-compat) { grid-column: 1 / -1; }

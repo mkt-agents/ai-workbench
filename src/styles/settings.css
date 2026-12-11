@@ -1043,11 +1043,15 @@
 @media (max-width: 900px) {
   .settings-page {
     grid-template-columns: minmax(0, 1fr);
+    /* 横向导航带 overflow-x:auto，auto 行可能只保留其 8px 内边距。
+       明确按完整内容定首行高度，各设置分类都要预留导航空间。 */
+    grid-template-rows: max-content auto;
     row-gap: 10px;
   }
 
   .settings-nav {
     grid-column: 1;
+    position: static;
     flex-direction: row;
     gap: 4px;
     padding: 0 0 8px;
