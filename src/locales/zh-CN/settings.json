@@ -909,5 +909,87 @@
     "stateDegraded": "已连接但有错误",
     "stateStopped": "已停止",
     "stateOff": "未启用"
+  },
+  "tianjiLayout": {
+    "subtitle": "管理桌面助手的回答习惯、执行能力与服务接入",
+    "autoSave": "常规修改自动保存",
+    "groups": {
+      "interaction": "回答与交互",
+      "permissions": "权限与审批",
+      "capability": "执行能力",
+      "budget": "上下文与兼容",
+      "net": "联网与服务"
+    },
+    "search": "搜索天玑设置",
+    "searchPlaceholder": "搜索设置…",
+    "clearSearch": "清空搜索",
+    "details": "详细说明",
+    "scopeDetails": "审批记录的生效范围",
+    "searchResults": "找到 {{count}} 个相关设置分区",
+    "noResults": "没有找到相关设置",
+    "noResultsHint": "试试搜索「快捷键」「审批」「MCP」等关键词。",
+    "apply": "应用",
+    "applying": "应用中…",
+    "shortcutCurrent": "当前快捷键：{{shortcut}}",
+    "clearConfirm": "将清除全部 {{count}} 条长期允许规则。之后遇到相关操作时，天玑会按当前权限重新请求审批。",
+    "cleared": "已清除长期允许规则",
+    "rememberedHint": "查看和撤销已长期允许的操作。",
+    "loading": "正在读取项目配置…",
+    "configError": "无法读取项目配置，请重试。",
+    "retry": "重试",
+    "projectSource": "项目目录",
+    "globalSource": "全局目录",
+    "manageSkills": "前往能力中心管理技能",
+    "sections": {
+      "answer": {
+        "title": "回答偏好",
+        "description": "选择任务场景与角色，调整每一轮的回答方式。"
+      },
+      "window": {
+        "title": "快捷唤起",
+        "description": "随时打开或收起天玑窗口。"
+      },
+      "approval": {
+        "title": "写入与审批",
+        "description": "执行权限在天玑输入区选择；这里管理文件确认和长期允许规则。"
+      },
+      "read": {
+        "title": "读取与搜索",
+        "description": "平衡搜索速度、结果范围与步骤的可读性。"
+      },
+      "run": {
+        "title": "执行与协作",
+        "description": "配置失败重试与子代理协作。"
+      },
+      "project": {
+        "title": "项目配置来源",
+        "description": "查看当前工作区发现的技能与 hooks。"
+      },
+      "context": {
+        "title": "上下文预算",
+        "description": "控制模型接收的上下文与单条工具结果大小。"
+      },
+      "compat": {
+        "title": "响应与兼容",
+        "description": "调整流式响应与工作区缓存。"
+      }
+    },
+    "hints": {
+      "taskMode": "默认自动判断；选择场景后会限定可用工具。",
+      "profile": "调整回答风格与技术偏好，执行权限单独控制。",
+      "planFirst": "复杂任务先调研并列计划，经你批准后再执行。",
+      "suggest": "回答后生成下一步建议，会增加一次模型调用。",
+      "shortcut": "输入按键组合，点击应用后生效；冲突时请换一组。",
+      "diffConfirm": "编辑权限下，先确认文件差异，再写入工作区。",
+      "parallelReads": "最多同时执行 4 个只读操作，减少等待。",
+      "grepIgnore": "跳过被 .gitignore 忽略的文件与构建产物。",
+      "retries": "遇到连接失败或临时限流时自动重试。",
+      "subagents": "把范围较大的查找交给子代理，汇总后返回。",
+      "subagentWrite": "先启用只读子代理；写入仍受当前权限和审批控制。",
+      "contextTokens": "默认跟随模型窗口；也可设置额外的预算上限。",
+      "resultCap": "超出上限的工具结果保留头尾，并提示续读。",
+      "anthropicStream": "逐字显示回答；中转网关断流时可关闭。",
+      "freshContext": "两分钟内复用未变化的工作区上下文。"
+    }
   }
 }

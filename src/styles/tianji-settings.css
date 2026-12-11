@@ -1,0 +1,122 @@
+/* Assistant preferences: compact cards, with each explanation kept by its control. */
+.tianji-settings { min-width: 0; container-type: inline-size; }
+.tianji-settings [hidden] { display: none !important; }
+.tianji-settings-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-1) 0 var(--space-4); }
+.tianji-settings-header h2 { margin: 0; color: var(--text-0); font-size: 19px; font-weight: 650; letter-spacing: -0.02em; }
+.tianji-settings-header p { margin: var(--space-2) 0 0; color: var(--text-2); font-size: 12px; line-height: 1.6; }
+.tianji-save-note { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-3); font-size: 11px; white-space: nowrap; }
+.tianji-save-note svg { color: var(--green); }
+.tianji-settings-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-4); padding-block: var(--space-2); border-block: 1px solid var(--border-subtle); }
+.tianji-settings-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); min-width: 0; }
+.tianji-settings-tabs > button { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); min-height: 34px; padding: var(--space-2) var(--space-3); border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: var(--text-2); font-size: 12px; cursor: pointer; transition: var(--transition-colors-fast); }
+.tianji-settings-tabs > button:hover { color: var(--text-0); background: var(--overlay-1); }
+.tianji-settings-tabs > button.is-active { border-color: var(--accent-border); background: var(--accent-dim); color: var(--accent-strong); font-weight: 600; }
+.tianji-settings-tabs > button:focus-visible,
+.tianji-text-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tianji-settings-search { display: flex; align-items: center; gap: var(--space-2); flex: 1 1 180px; max-width: 260px; min-width: 150px; height: 32px; padding-inline: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); color: var(--text-3); background: var(--input-bg); }
+.tianji-settings-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-dim); }
+.tianji-settings-search input { width: 100%; min-width: 0; border: none; outline: none; background: transparent; color: var(--text-0); font: inherit; font-size: 12px; }
+.tianji-settings-search input::-webkit-search-cancel-button { display: none; }
+.tianji-settings-search input::placeholder { color: var(--text-3); }
+.tianji-settings-search button { display: grid; place-items: center; border: none; padding: 0; background: transparent; color: var(--text-2); cursor: pointer; }
+.tianji-settings-content { min-width: 0; }
+.tianji-settings-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); align-items: start; }
+.tianji-section-slot { min-width: 0; }
+.tianji-settings .tianji-settings-section { overflow: hidden; box-shadow: var(--surface-highlight), var(--shadow-xs); }
+.tianji-section-heading { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-4); border-bottom: 1px solid var(--border-subtle); background: var(--overlay-1); }
+.tianji-section-icon { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-1); color: var(--accent); }
+.tianji-section-heading h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-0); line-height: 1.5; }
+.tianji-section-heading p { margin: var(--space-1) 0 0; color: var(--text-3); font-size: 11.5px; line-height: 1.5; }
+.tianji-section-body { padding-inline: var(--space-4); }
+.settings-page .tianji-settings .tianji-setting-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding-block: var(--space-4); }
+.tianji-setting-copy { flex: 1 1 220px; min-width: 0; }
+.settings-page .tianji-settings .setting-label { min-width: 0; color: var(--text-1); font-size: 12.5px; font-weight: 550; }
+.settings-page .tianji-settings .tianji-setting-row .setting-hint { margin: var(--space-1) 0 0; padding: 0; font-size: 11.5px; color: var(--text-2); line-height: 1.6; }
+.tianji-setting-control { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); max-width: 46%; }
+.tianji-setting-control > button.mp-trigger { width: 200px; max-width: 100%; }
+.tianji-settings :is(input.input-field, button.mp-trigger) { box-sizing: border-box; height: 32px; min-height: 32px; padding: 6px 10px; font-size: 12px; line-height: 18px; }
+.tianji-settings .btn { min-height: 32px; }
+.tianji-setting-control .toggle { flex: none; }
+.tianji-settings .toggle input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.tianji-settings .toggle input:disabled { cursor: not-allowed; }
+.tianji-settings .toggle input:focus-visible + .toggle-slider { outline: 2px solid var(--accent); outline-offset: 3px; }
+.tianji-settings .toggle-slider { pointer-events: none; }
+.tianji-setting-help { margin-top: var(--space-2); color: var(--text-3); font-size: 11px; line-height: 1.65; }
+.tianji-setting-help summary { width: fit-content; cursor: pointer; color: var(--text-3); }
+.tianji-setting-help summary:hover { color: var(--text-1); }
+.tianji-setting-help p { margin: var(--space-2) 0 0; padding-left: var(--space-3); border-left: 2px solid var(--border-subtle); overflow-wrap: anywhere; }
+.tianji-text-button { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); padding: var(--space-1) 0; border: none; background: transparent; color: var(--accent-strong); font: inherit; font-size: 11.5px; line-height: 1.5; cursor: pointer; }
+.tianji-text-button:hover { text-decoration: underline; }
+.tianji-text-button.is-danger { color: var(--red); }
+.settings-page .tianji-settings .tianji-setting-row.is-wide { align-items: stretch; flex-direction: column; gap: var(--space-3); }
+.tianji-setting-row.is-wide .tianji-setting-copy { flex: none; }
+.tianji-setting-row.is-wide .tianji-setting-control { width: 100%; max-width: none; justify-content: flex-start; }
+.tianji-shortcut-field { width: 100%; }
+.tianji-shortcut-controls { display: flex; gap: var(--space-2); }
+.tianji-shortcut-controls input { flex: 1; width: 0; min-width: 0; font-family: var(--font-mono); }
+.tianji-shortcut-controls .btn { flex: none; }
+.tianji-field-feedback { min-height: 17px; margin: var(--space-2) 0 0; font-size: 11px; color: var(--text-3); line-height: 1.6; overflow-wrap: anywhere; }
+.tianji-field-feedback.is-error { color: var(--red); }
+.tianji-field-feedback.is-success { color: var(--green); }
+.settings-page .tianji-settings .tianji-remembered { padding-block: var(--space-4); }
+.tianji-remembered-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: var(--space-3); }
+.tianji-remembered-heading h4 { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--text-1); font-size: 12.5px; font-weight: 550; }
+.tianji-remembered-heading p { margin: var(--space-1) 0 0; color: var(--text-2); font-size: 11.5px; }
+.tianji-count { padding: 0 var(--space-2); border-radius: var(--radius-sm); background: var(--overlay-2); color: var(--text-2); font-size: 10.5px; line-height: 1.7; font-variant-numeric: tabular-nums; }
+.tianji-empty-approvals { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4); margin: var(--space-3) 0; border: 1px dashed var(--border-subtle); border-radius: var(--radius-md); color: var(--text-3); font-size: 11.5px; line-height: 1.7; }
+.tianji-empty-approvals svg { flex: none; }
+.tianji-approval-list { margin-block: var(--space-3); font-size: 12px; color: var(--text-2); }
+.tianji-approval-list > summary { padding-block: var(--space-2); cursor: pointer; }
+.tianji-approval-entry { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding-block: var(--space-3); border-bottom: 1px solid var(--border-subtle); }
+.tianji-approval-entry > div { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-width: 0; }
+.tianji-approval-entry span { min-width: 0; overflow-wrap: anywhere; }
+.tianji-approval-entry code { color: var(--text-1); font-size: 11px; overflow-wrap: anywhere; }
+.tianji-approval-entry button { flex: none; }
+.tianji-project-config { padding-block: var(--space-4); font-size: 12px; color: var(--text-2); }
+.tianji-project-config > p { margin: 0 0 var(--space-3); line-height: 1.6; }
+.tianji-project-config dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2) var(--space-3); font-size: 11px; line-height: 1.6; margin-bottom: var(--space-3); }
+.tianji-project-config dt { color: var(--text-3); }
+.tianji-project-config dd { margin: 0; font-family: var(--font-mono); overflow-wrap: anywhere; }
+.tianji-search-result { margin: 0 0 var(--space-3); color: var(--text-3); font-size: 11.5px; }
+.tianji-search-empty { display: flex; align-items: center; flex-direction: column; padding: var(--space-8) var(--space-4); color: var(--text-3); text-align: center; }
+.tianji-search-empty h3 { color: var(--text-1); margin: var(--space-4) 0 var(--space-2); font-size: 14px; }
+.tianji-search-empty p { margin: 0 0 var(--space-4); font-size: 12px; }
+.tianji-net-tabs { margin-bottom: var(--space-4); }
+.settings-page .tianji-settings .net-panel { margin: 0 0 var(--space-4); padding: var(--space-4); border-radius: var(--radius-lg); background: var(--bg-1); }
+.settings-page .tianji-settings .net-panel > .hub-group-title { font-size: 12.5px; color: var(--text-1); padding-bottom: var(--space-3); }
+.settings-page .tianji-settings .net-grid { gap: var(--space-3) var(--space-4); }
+.settings-page .tianji-settings .net-field { padding-block: var(--space-3); }
+.settings-page .tianji-settings .net-field .setting-hint { padding-top: var(--space-1); line-height: 1.6; font-size: 11.5px; }
+.settings-page .tianji-settings .net-panel .setting-row { max-width: 760px; }
+.settings-page .tianji-settings .net-panel .setting-hint { overflow-wrap: anywhere; }
+.settings-page .tianji-settings .wecom-lead { padding: 0 0 var(--space-4); color: var(--text-2); }
+@media (max-width: 900px) {
+  .settings-page.is-tianji { grid-template-rows: max-content auto; }
+  .settings-page.is-tianji .settings-nav { position: static; }
+}
+@container (min-width: 1040px) {
+  .tianji-settings-grid { grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr); }
+  .tianji-section-slot:is(.is-approval, .is-context, .is-compat) { grid-column: 1 / -1; }
+  .tianji-settings-grid:not(.is-searching) .tianji-section-slot.is-read { grid-column: 1; }
+  .tianji-settings-grid:not(.is-searching) .tianji-section-slot.is-run { grid-column: 2; grid-row: span 2; }
+}
+@container (max-width: 620px) {
+  .tianji-save-note { width: 100%; }
+  .tianji-settings-search { max-width: none; }
+  .tianji-settings-tabs { width: 100%; }
+  .tianji-settings-tabs > button { flex: 1 0 auto; }
+  .settings-page .tianji-settings .tianji-setting-row { gap: var(--space-3); }
+  .tianji-setting-copy { flex-basis: 160px; }
+  .tianji-setting-control { max-width: 48%; }
+  .tianji-setting-control > button.mp-trigger { width: 165px; }
+  .tianji-section-heading { padding: var(--space-3); }
+  .tianji-section-body { padding-inline: var(--space-3); }
+  .settings-page .tianji-settings .net-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-page .tianji-settings .net-span-2 { grid-column: 1; }
+}
+@container (max-width: 400px) {
+  .settings-page .tianji-settings .tianji-setting-row:has(button.mp-trigger) { align-items: stretch; flex-direction: column; }
+  .tianji-setting-row:has(button.mp-trigger) .tianji-setting-copy { flex-basis: auto; }
+  .tianji-setting-row:has(button.mp-trigger) .tianji-setting-control { max-width: none; justify-content: flex-start; }
+  .tianji-setting-control > button.mp-trigger { width: 100%; }
+}

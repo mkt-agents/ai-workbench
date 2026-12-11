@@ -1,15 +1,20 @@
 import Select from "./Select";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, XCircle } from "lucide-react";
+import { ArrowUpRight, Blocks, Check, CheckCircle2, FolderOpen, Globe, Keyboard, Loader2, MessageSquare, Search, ShieldCheck, SlidersHorizontal, Trash2, Workflow, X, XCircle, type LucideIcon } from "lucide-react";
 import { useGlobalStore } from "../core/store";
 import type { AppSettings } from "../core/types";
 import type { HarnessConfigView } from "../core/store/invocations";
 import { HARNESS_MODES, type HarnessMode } from "./aiHub/harness";
 import ProfileModal from "./aiHub/ProfileModal";
 import { mergeProfiles } from "../lib/aiHubProfiles";
-import { registerAiHubShortcut, DEFAULT_SHORTCUT } from "../lib/aiHubShortcut";
-import NetExtensionPanel from "./NetExtensionPanel";
+import { registerAiHubShortcut, DEFAULT_SHORTCUT, normalizeShortcut } from "../lib/aiHubShortcut";
+import { openCapabilityCenter } from "../lib/capabilities/navigation";
+import { useConfirm } from "./ConfirmModal";
+import NetExtensionPanel, { matchingNetGroups } from "./NetExtensionPanel";
+import TianjiSettingRow from "./tianjiSettings/TianjiSettingRow";
+import TianjiSettingsSection from "./tianjiSettings/TianjiSettingsSection";
+import TianjiSettingsToggle from "./tianjiSettings/TianjiSettingsToggle";
 
 /** 一条「以后都允许」：记在哪一层 + 规则本身。 */
 type RememberedAllow = {
@@ -40,11 +45,6 @@ function rememberedAllowEntries(s: AppSettings): RememberedAllow[] {
   return out;
 }
 
-/** 「以后都允许」全局 + 各仓库 + 各分支的总条数，清空按钮和文案共用。 */
-function rememberedAllowCount(s: AppSettings): number {
-  return rememberedAllowEntries(s).length;
-}
-
 /** 列表里只露最后一段目录名，完整路径放 title。 */
 function shortRepoName(repo: string): string {
   const parts = repo.split(/[\\/]/).filter(Boolean);
@@ -73,452 +73,200 @@ function withoutRemembered(s: AppSettings, entry: RememberedAllow): Partial<AppS
   return { agentAlwaysAllowByBranch: byBranch };
 }
 
-/** 设置 → 天玑设置，交互、能力、预算和联网配置共用一个面板。 */
+type SettingsGroup = "interaction" | "permissions" | "capability" | "budget" | "net";
+const GROUPS: { id: SettingsGroup; icon: LucideIcon }[] = [
+  { id: "interaction", icon: MessageSquare }, { id: "permissions", icon: ShieldCheck },
+  { id: "capability", icon: Workflow }, { id: "budget", icon: SlidersHorizontal }, { id: "net", icon: Globe },
+];
+
+/** Desktop assistant preferences. Resource editing stays in Capability Center. */
 export default function TianjiAssistantPage({ active }: { active: boolean }) {
   const { t } = useTranslation("settings");
-  /** 角色档位的名字与说明在天玑的命名空间里（内置档位共用同一套文案）。 */
   const { t: tHub } = useTranslation("aihub");
+  const confirm = useConfirm();
   const settings = useGlobalStore((s) => s.settings);
   const setSettings = useGlobalStore((s) => s.setSettings);
   const invokeHarnessConfig = useGlobalStore((s) => s.invokeHarnessConfig);
-
-  const [hubGroup, setHubGroup] = useState<"interaction" | "capability" | "budget" | "net">("interaction");
+  const [hubGroup, setHubGroup] = useState<SettingsGroup>("interaction");
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const messageTimer = useRef<ReturnType<typeof setTimeout>>();
   const [profileOpen, setProfileOpen] = useState(false);
   const profiles = useMemo(() => mergeProfiles(settings.aiHubProfiles), [settings.aiHubProfiles]);
-  /** 钉住的任务模式：undefined / "code" 都算自动，与天玑侧同一套判定。 */
-  const pinnedTaskMode =
-    settings.aiHubTaskMode &&
-    settings.aiHubTaskMode !== "code" &&
-    HARNESS_MODES.includes(settings.aiHubTaskMode as HarnessMode)
-      ? settings.aiHubTaskMode
-      : "";
+  const pinnedTaskMode = settings.aiHubTaskMode && settings.aiHubTaskMode !== "code" &&
+    HARNESS_MODES.includes(settings.aiHubTaskMode as HarnessMode) ? settings.aiHubTaskMode : "";
+  const remembered = rememberedAllowEntries(settings);
+  const [shortcutDraft, setShortcutDraft] = useState(settings.aiHubShortcut || DEFAULT_SHORTCUT);
+  const shortcutDirty = useRef(false);
+  const [shortcutBusy, setShortcutBusy] = useState(false);
+  const [shortcutMessage, setShortcutMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [harnessConfig, setHarnessConfig] = useState<HarnessConfigView | null>(null);
+  const [harnessState, setHarnessState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [harnessRetry, setHarnessRetry] = useState(0);
+  const harnessRoot = settings.currentGitRepo?.trim() || "";
 
   const showMsg = useCallback((type: "success" | "error", text: string) => {
+    clearTimeout(messageTimer.current);
     setMessage({ type, text });
-    setTimeout(() => setMessage(null), 5000);
+    messageTimer.current = setTimeout(() => setMessage(null), 5000);
   }, []);
-
-  // 项目 harness 配置（`.ai-workbench/` 与全局目录）：只读展示来源、技能与 hooks 数量
-  const [harnessConfig, setHarnessConfig] = useState<HarnessConfigView | null>(null);
-  const harnessRoot = settings.currentGitRepo?.trim() || "";
+  useEffect(() => () => clearTimeout(messageTimer.current), []);
   useEffect(() => {
-    if (!harnessRoot) {
-      setHarnessConfig(null);
-      return;
-    }
-    let alive = true;
-    void invokeHarnessConfig(harnessRoot)
-      .then((config) => {
-        if (alive) setHarnessConfig(config);
-      })
-      .catch(() => {
-        if (alive) setHarnessConfig(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [harnessRoot, invokeHarnessConfig]);
-
-  // 快捷键草稿：设置晚于挂载才水合时也要跟上已保存的值
-  const [shortcutDraft, setShortcutDraft] = useState(settings.aiHubShortcut || DEFAULT_SHORTCUT);
-  useEffect(() => {
-    setShortcutDraft(settings.aiHubShortcut || DEFAULT_SHORTCUT);
+    if (!shortcutDirty.current) setShortcutDraft(settings.aiHubShortcut || DEFAULT_SHORTCUT);
   }, [settings.aiHubShortcut]);
+  useEffect(() => {
+    if (!active) return;
+    if (!harnessRoot) { setHarnessConfig(null); setHarnessState("idle"); return; }
+    let alive = true;
+    setHarnessConfig(null);
+    setHarnessState("loading");
+    void invokeHarnessConfig(harnessRoot).then((config) => {
+      if (alive) { setHarnessConfig(config); setHarnessState("ready"); }
+    }).catch(() => { if (alive) setHarnessState("error"); });
+    return () => { alive = false; };
+  }, [active, harnessRoot, invokeHarnessConfig, harnessRetry]);
 
   const handleApplyShortcut = async () => {
-    const result = await registerAiHubShortcut(shortcutDraft);
-    if (result.ok) {
-      setSettings({ aiHubShortcut: shortcutDraft.trim() || DEFAULT_SHORTCUT });
-      showMsg("success", t("aiHub.shortcutOk", { shortcut: shortcutDraft }));
-    } else {
-      showMsg("error", t("aiHub.shortcutFail", { error: result.error || "unknown" }));
-    }
+    if (shortcutBusy) return;
+    const next = normalizeShortcut(shortcutDraft);
+    setShortcutBusy(true);
+    setShortcutMessage(null);
+    try {
+      const result = await registerAiHubShortcut(next);
+      if (!result.ok) throw new Error(result.error || "unknown");
+      setSettings({ aiHubShortcut: next });
+      shortcutDirty.current = false;
+      setShortcutDraft(next);
+      setShortcutMessage({ type: "success", text: t("aiHub.shortcutOk", { shortcut: next }) });
+    } catch (error) {
+      setShortcutMessage({ type: "error", text: t("aiHub.shortcutFail", { error: String(error) }) });
+    } finally { setShortcutBusy(false); }
   };
-
-  return (
-    <>
-      <div className="card">
-        <div className="card-title is-tabs">
-          <div className="hub-tabs is-channel tianji-settings-tabs" role="tablist" aria-label={t("tabs.hub")}>
-            {(
-              [
-                ["interaction", "tabs.groupInteraction"],
-                ["capability", "tabs.groupCapability"],
-                ["budget", "tabs.groupBudget"],
-                ["net", "tabs.groupNetExt"],
-              ] as const
-            ).map(([id, labelKey]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={hubGroup === id}
-                className={`hub-tab${hubGroup === id ? " is-active" : ""}`}
-                onClick={() => setHubGroup(id)}
-              >
-                {t(labelKey)}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="card-body">
-          <section className="hub-group" hidden={hubGroup !== "interaction"}>
-            {/* 按「影响面」分三段：窗口 → 每轮怎么答 → 写入与审批（安全类压轴） */}
-            <div className="hub-group-title">{t("aiHub.groupWindow")}</div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.shortcut")}</span>
-                <div className="setting-row-controls">
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-small"
-                    onClick={() => void handleApplyShortcut()}
-                  >
-                    {t("aiHub.shortcutApply")}
-                  </button>
-                  <input
-                    className="input-field setting-shortcut-input"
-                    value={shortcutDraft}
-                    onChange={(e) => setShortcutDraft(e.target.value)}
-                  />
-                </div>
-              </div>
-              <p className="setting-hint">{t("aiHub.shortcutHint")}</p>
-            </div>
-            <div className="hub-group-title">{t("aiHub.groupAnswer")}</div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.taskMode")}</span>
-                <Select
-                  className="input-field"
-                  style={{ width: 160 }}
-                  value={pinnedTaskMode ?? ""}
-                  onValueChange={value => setSettings({ aiHubTaskMode: value || undefined })}
-                >
-                  <option value="">{t("aiHub.taskModeAuto")}</option>
-                  {HARNESS_MODES.filter((option) => option !== "code").map((option) => (
-                    <option key={option} value={option}>
-                      {t(`aiHub.modeNames.${option}`)}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <p className="setting-hint">{t("aiHub.taskModeHint")}</p>
-            </div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.profile")}</span>
-                <div className="setting-row-controls">
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-small"
-                    onClick={() => setProfileOpen(true)}
-                  >
-                    {t("aiHub.profileManage")}
-                  </button>
-                  <Select
-                    className="input-field"
-                    style={{ width: 160 }}
-                    value={settings.aiHubProfileId ?? ""}
-                    onValueChange={value => setSettings({ aiHubProfileId: value || undefined })}
-                  >
-                    <option value="">{t("aiHub.profileNone")}</option>
-                    {profiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {tHub(p.nameKey || "", { defaultValue: p.name })}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-              </div>
-              <p className="setting-hint">{t("aiHub.profileHint")}</p>
-            </div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.planFirst")}</span>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={settings.agentPlanFirst === true}
-                    onChange={(e) => setSettings({ agentPlanFirst: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-              </div>
-              <p className="setting-hint">{t("aiHub.planFirstHint")}</p>
-            </div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.suggest")}</span>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={settings.aiHubSuggest !== false}
-                    onChange={(e) => setSettings({ aiHubSuggest: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-              </div>
-              <p className="setting-hint">{t("aiHub.suggestHint")}</p>
-            </div>
-            <div className="hub-group-title">{t("aiHub.groupWrite")}</div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.diffConfirm")}</span>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={settings.agentDiffConfirm === true}
-                    onChange={(e) => setSettings({ agentDiffConfirm: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-              </div>
-              <p className="setting-hint">{t("aiHub.diffConfirmHint")}</p>
-            </div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.remembered")}</span>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-small"
-                  disabled={rememberedAllowCount(settings) === 0}
-                  onClick={() =>
-                    setSettings({
-                      agentAlwaysAllow: [],
-                      agentAlwaysAllowByRepo: {},
-                      agentAlwaysAllowByBranch: {},
-                    })
-                  }
-                >
-                  {t("aiHub.rememberedClear")}
-                </button>
-              </div>
-              <p className="setting-hint">
-                {rememberedAllowCount(settings) > 0
-                  ? t("aiHub.rememberedCount", { n: rememberedAllowCount(settings) })
-                  : t("aiHub.rememberedEmpty")}
-              </p>
-              <p className="setting-hint">{t("aiHub.rememberedScope")}</p>
-              {rememberedAllowCount(settings) > 0 && (
-                <details className="remembered-list">
-                  <summary>{t("aiHub.rememberedListTitle", { n: rememberedAllowCount(settings) })}</summary>
-                  {rememberedAllowEntries(settings).map((entry) => (
-                    <div
-                      className="remembered-row"
-                      key={`${entry.scope}|${entry.repo}|${entry.branch}|${entry.kind}`}
-                    >
-                      <span className="remembered-scope" title={entry.repo || undefined}>
-                        {entry.scope === "global"
-                          ? t("aiHub.rememberedScopeGlobal")
-                          : entry.scope === "repo"
-                            ? t("aiHub.rememberedScopeRepo", { repo: shortRepoName(entry.repo) })
-                            : t("aiHub.rememberedScopeBranch", {
-                                repo: shortRepoName(entry.repo),
-                                branch: entry.branch,
-                              })}
-                      </span>
-                      <code className="remembered-kind">{entry.kind}</code>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-small"
-                        onClick={() => setSettings(withoutRemembered(settings, entry))}
-                      >
-                        {t("aiHub.rememberedRemove")}
-                      </button>
-                    </div>
-                  ))}
-                </details>
-              )}
-            </div>
-          </section>
-
-          <section className="hub-group" hidden={hubGroup !== "capability"}>
-            <div className="hub-group-title">{t("aiHub.groupRead")}</div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.parallelReads")}</span>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={settings.agentParallelReads !== false}
-                    onChange={(e) => setSettings({ agentParallelReads: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-              </div>
-              <p className="setting-hint">{t("aiHub.parallelReadsHint")}</p>
-            </div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.grepIgnore")}</span>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={settings.agentGrepIgnore !== false}
-                    onChange={(e) => setSettings({ agentGrepIgnore: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-              </div>
-              <p className="setting-hint">{t("aiHub.grepIgnoreHint")}</p>
-            </div>
-            <div className="hub-group-title">{t("aiHub.groupRun")}</div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.retries")}</span>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={settings.agentRetries !== false}
-                    onChange={(e) => setSettings({ agentRetries: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-              </div>
-              <p className="setting-hint">{t("aiHub.retriesHint")}</p>
-            </div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.subagents")}</span>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={settings.agentSubagents === true}
-                    onChange={(e) => setSettings({ agentSubagents: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-              </div>
-              <p className="setting-hint">{t("aiHub.subagentsHint")}</p>
-            </div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.subagentWrite")}</span>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={settings.agentSubagentWrite === true}
-                    disabled={settings.agentSubagents !== true}
-                    onChange={(e) => setSettings({ agentSubagentWrite: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-              </div>
-              <p className="setting-hint">{t("aiHub.subagentWriteHint")}</p>
-            </div>
-            <div className="hub-group-title">{t("aiHub.groupProject")}</div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.harnessConfig")}</span>
-                <span className="setting-value">
-                  {harnessConfig
-                    ? t("aiHub.harnessCounts", {
-                        skills: harnessConfig.skills.length,
-                        hooks: harnessConfig.hooks.length,
-                      })
-                    : "—"}
-                </span>
-              </div>
-              <p className="setting-hint">
-                {harnessConfig
-                  ? t("aiHub.harnessSources", {
-                      project: harnessConfig.projectDir || "—",
-                      global: harnessConfig.globalDir || "—",
-                    })
-                  : t("aiHub.harnessHint")}
-              </p>
-            </div>
-          </section>
-
-          <section className="hub-group" hidden={hubGroup !== "budget"}>
-            <div className="hub-group-title">{t("aiHub.groupContext")}</div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.contextTokens")}</span>
-                <Select
-                  className="input-field"
-                  style={{ width: 120 }}
-                  value={String(settings.agentContextTokens ?? 0)}
-                  onValueChange={value => setSettings({ agentContextTokens: Number(value) })}
-                >
-                  <option value="0">{t("aiHub.contextTokensAuto")}</option>
-                  <option value="24000">24k</option>
-                  <option value="48000">48k</option>
-                  <option value="96000">96k</option>
-                </Select>
-              </div>
-              <p className="setting-hint">{t("aiHub.contextTokensHint")}</p>
-            </div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.resultCap")}</span>
-                <Select
-                  className="input-field"
-                  style={{ width: 120 }}
-                  value={String(settings.agentResultCap ?? 12000)}
-                  onValueChange={value => setSettings({ agentResultCap: Number(value) })}
-                >
-                  <option value="6000">6k</option>
-                  <option value="12000">12k</option>
-                  <option value="24000">24k</option>
-                </Select>
-              </div>
-              <p className="setting-hint">{t("aiHub.resultCapHint")}</p>
-            </div>
-            <div className="hub-group-title">{t("aiHub.groupCompat")}</div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.anthropicStream")}</span>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={settings.agentAnthropicStream !== false}
-                    onChange={(e) => setSettings({ agentAnthropicStream: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-              </div>
-              <p className="setting-hint">{t("aiHub.anthropicStreamHint")}</p>
-            </div>
-            <div className="setting-item">
-              <div className="setting-row">
-                <span className="setting-label">{t("aiHub.freshContext")}</span>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={settings.agentFreshContext !== false}
-                    onChange={(e) => setSettings({ agentFreshContext: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-              </div>
-              <p className="setting-hint">{t("aiHub.freshContextHint")}</p>
-            </div>
-          </section>
-          <div hidden={hubGroup !== "net"}>
-            <NetExtensionPanel active={active && hubGroup === "net"} />
-          </div>
-        </div>
-      </div>
-
-      {message && (
-        <div className={`toast toast-${message.type}`} role="status">
-          <span className="toast-icon">
-            {message.type === "success" ? <Check size={16} /> : <XCircle size={16} />}
-          </span>
-          <span className="toast-text">{message.text}</span>
-        </div>
-      )}
-
-      {profileOpen && (
-        <ProfileModal
-          custom={settings.aiHubProfiles || []}
-          onChange={(next) => setSettings({ aiHubProfiles: next })}
-          onClose={() => setProfileOpen(false)}
-        />
-      )}
-    </>
+  const clearRemembered = async () => {
+    if (!await confirm({ title: t("aiHub.rememberedClear"), message: t("tianjiLayout.clearConfirm", { count: remembered.length }), confirmText: t("aiHub.rememberedClear"), icon: "warning" })) return;
+    setSettings({ agentAlwaysAllow: [], agentAlwaysAllowByRepo: {}, agentAlwaysAllowByBranch: {} });
+    showMsg("success", t("tianjiLayout.cleared"));
+  };
+  const toggleRow = (key: string, checked: boolean, patch: (checked: boolean) => Partial<AppSettings>, disabled = false) => (
+    <TianjiSettingRow key={key} label={t(`aiHub.${key}`)} hint={t(`tianjiLayout.hints.${key}`)} detail={t(`aiHub.${key}Hint`)}>
+      {(ids) => <TianjiSettingsToggle {...ids} checked={checked} disabled={disabled} onChange={(value) => setSettings(patch(value))} />}
+    </TianjiSettingRow>
   );
+  const sections: { id: string; group: SettingsGroup; icon: LucideIcon; keys: string[]; content: ReactNode }[] = [
+    { id: "answer", group: "interaction", icon: MessageSquare, keys: ["taskMode", "profile", "planFirst", "suggest"], content: <>
+      <TianjiSettingRow label={t("aiHub.taskMode")} hint={t("tianjiLayout.hints.taskMode")} detail={t("aiHub.taskModeHint")}>
+        {({ labelId, hintId }) => <Select className="input-field" aria-labelledby={labelId} aria-describedby={hintId} value={pinnedTaskMode} onValueChange={(value) => setSettings({ aiHubTaskMode: value || undefined })}>
+          <option value="">{t("aiHub.taskModeAuto")}</option>
+          {HARNESS_MODES.filter((option) => option !== "code").map((option) => <option key={option} value={option}>{t(`aiHub.modeNames.${option}`)}</option>)}
+        </Select>}
+      </TianjiSettingRow>
+      <TianjiSettingRow label={t("aiHub.profile")} hint={t("tianjiLayout.hints.profile")} detail={t("aiHub.profileHint")}>
+        {({ labelId, hintId }) => <><Select className="input-field" aria-labelledby={labelId} aria-describedby={hintId} value={settings.aiHubProfileId ?? ""} onValueChange={(value) => setSettings({ aiHubProfileId: value || undefined })}>
+          <option value="">{t("aiHub.profileNone")}</option>
+          {profiles.map((profile) => <option key={profile.id} value={profile.id}>{tHub(profile.nameKey || "", { defaultValue: profile.name })}</option>)}
+        </Select><button type="button" className="tianji-text-button" onClick={() => setProfileOpen(true)}>{t("aiHub.profileManage")}<ArrowUpRight size={12} /></button></>}
+      </TianjiSettingRow>
+      {toggleRow("planFirst", settings.agentPlanFirst === true, (value) => ({ agentPlanFirst: value }))}
+      {toggleRow("suggest", settings.aiHubSuggest !== false, (value) => ({ aiHubSuggest: value }))}
+    </> },
+    { id: "window", group: "interaction", icon: Keyboard, keys: ["shortcut"], content:
+      <TianjiSettingRow label={t("aiHub.shortcut")} hint={t("tianjiLayout.hints.shortcut")} wide>
+        {({ labelId, hintId }) => <div className="tianji-shortcut-field"><div className="tianji-shortcut-controls">
+          <input className="input-field" aria-labelledby={labelId} aria-describedby={hintId} value={shortcutDraft} disabled={shortcutBusy} spellCheck={false}
+            onChange={(event) => { shortcutDirty.current = true; setShortcutDraft(event.target.value); setShortcutMessage(null); }}
+            onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === "Enter") { event.preventDefault(); void handleApplyShortcut(); } }} />
+          <button type="button" className="btn btn-secondary" disabled={shortcutBusy || normalizeShortcut(shortcutDraft) === normalizeShortcut(settings.aiHubShortcut)} onClick={() => void handleApplyShortcut()}>
+            {shortcutBusy && <Loader2 size={13} className="spin" />}{t(shortcutBusy ? "tianjiLayout.applying" : "tianjiLayout.apply")}
+          </button></div>
+          <p className={`tianji-field-feedback${shortcutMessage ? ` is-${shortcutMessage.type}` : ""}`} role="status">{shortcutMessage?.text || t("tianjiLayout.shortcutCurrent", { shortcut: settings.aiHubShortcut || DEFAULT_SHORTCUT })}</p>
+        </div>}
+      </TianjiSettingRow>
+    },
+    { id: "approval", group: "permissions", icon: ShieldCheck, keys: ["diffConfirm", "remembered"], content: <>
+      {toggleRow("diffConfirm", settings.agentDiffConfirm === true, (value) => ({ agentDiffConfirm: value }))}
+      <div className="setting-item tianji-remembered">
+        <div className="tianji-remembered-heading"><div><h4>{t("aiHub.remembered")}<span className="tianji-count">{remembered.length}</span></h4><p>{t("tianjiLayout.rememberedHint")}</p></div>
+          {remembered.length > 0 && <button type="button" className="tianji-text-button is-danger" onClick={() => void clearRemembered()}><Trash2 size={13}/>{t("aiHub.rememberedClear")}</button>}
+        </div>
+        {remembered.length === 0 ? <p className="tianji-empty-approvals"><ShieldCheck size={20}/>{t("aiHub.rememberedEmpty")}</p> :
+          <details className="tianji-approval-list"><summary>{t("aiHub.rememberedListTitle", { n: remembered.length })}</summary>
+            {remembered.map((entry) => <div className="tianji-approval-entry" key={`${entry.scope}|${entry.repo}|${entry.branch}|${entry.kind}`}>
+              <div title={entry.repo || undefined}><span>{entry.scope === "global" ? t("aiHub.rememberedScopeGlobal") : entry.scope === "repo" ? t("aiHub.rememberedScopeRepo", { repo: shortRepoName(entry.repo) }) : t("aiHub.rememberedScopeBranch", { repo: shortRepoName(entry.repo), branch: entry.branch })}</span><code>{entry.kind}</code></div>
+              <button className="tianji-text-button" type="button" aria-label={`${t("aiHub.rememberedRemove")} ${entry.kind}`} onClick={() => setSettings(withoutRemembered(useGlobalStore.getState().settings, entry))}>{t("aiHub.rememberedRemove")}</button>
+            </div>)}
+          </details>}
+        <details className="tianji-setting-help"><summary>{t("tianjiLayout.scopeDetails")}</summary><p>{t("aiHub.rememberedScope")}</p></details>
+      </div>
+    </> },
+    { id: "read", group: "capability", icon: Search, keys: ["parallelReads", "grepIgnore"], content: <>
+      {toggleRow("parallelReads", settings.agentParallelReads !== false, (value) => ({ agentParallelReads: value }))}
+      {toggleRow("grepIgnore", settings.agentGrepIgnore !== false, (value) => ({ agentGrepIgnore: value }))}
+    </> },
+    { id: "run", group: "capability", icon: Workflow, keys: ["retries", "subagents", "subagentWrite"], content: <>
+      {toggleRow("retries", settings.agentRetries !== false, (value) => ({ agentRetries: value }))}
+      {toggleRow("subagents", settings.agentSubagents === true, (value) => ({ agentSubagents: value }))}
+      {toggleRow("subagentWrite", settings.agentSubagentWrite === true, (value) => ({ agentSubagentWrite: value }), settings.agentSubagents !== true)}
+    </> },
+    { id: "project", group: "capability", icon: FolderOpen, keys: ["harnessConfig"], content:
+      <div className="tianji-project-config">
+        <p>{harnessState === "loading" ? t("tianjiLayout.loading") : harnessState === "error" ? t("tianjiLayout.configError") : harnessConfig ? t("aiHub.harnessCounts", { skills: harnessConfig.skills.length, hooks: harnessConfig.hooks.length }) : t("aiHub.harnessHint")}</p>
+        {harnessState === "error" && <button type="button" className="btn btn-secondary btn-small" onClick={() => setHarnessRetry((value) => value + 1)}>{t("tianjiLayout.retry")}</button>}
+        {harnessConfig && <dl><dt>{t("tianjiLayout.projectSource")}</dt><dd>{harnessConfig.projectDir || "—"}</dd><dt>{t("tianjiLayout.globalSource")}</dt><dd>{harnessConfig.globalDir || "—"}</dd></dl>}
+        <button type="button" className="tianji-text-button" onClick={() => openCapabilityCenter({ kind: "skill", returnTo: "settings/tianji" })}><Blocks size={14}/>{t("tianjiLayout.manageSkills")}<ArrowUpRight size={12}/></button>
+      </div>
+    },
+    { id: "context", group: "budget", icon: SlidersHorizontal, keys: ["contextTokens", "resultCap"], content: <>
+      <TianjiSettingRow label={t("aiHub.contextTokens")} hint={t("tianjiLayout.hints.contextTokens")} detail={t("aiHub.contextTokensHint")}>
+        {({ labelId, hintId }) => <Select className="input-field" aria-labelledby={labelId} aria-describedby={hintId} value={String(settings.agentContextTokens ?? 0)} onValueChange={(value) => setSettings({ agentContextTokens: Number(value) })}>
+          <option value="0">{t("aiHub.contextTokensAuto")}</option><option value="24000">24k</option><option value="48000">48k</option><option value="96000">96k</option>
+        </Select>}
+      </TianjiSettingRow>
+      <TianjiSettingRow label={t("aiHub.resultCap")} hint={t("tianjiLayout.hints.resultCap")} detail={t("aiHub.resultCapHint")}>
+        {({ labelId, hintId }) => <Select className="input-field" aria-labelledby={labelId} aria-describedby={hintId} value={String(settings.agentResultCap ?? 12000)} onValueChange={(value) => setSettings({ agentResultCap: Number(value) })}>
+          <option value="6000">6k</option><option value="12000">12k</option><option value="24000">24k</option>
+        </Select>}
+      </TianjiSettingRow>
+    </> },
+    { id: "compat", group: "budget", icon: SlidersHorizontal, keys: ["anthropicStream", "freshContext"], content: <>
+      {toggleRow("anthropicStream", settings.agentAnthropicStream !== false, (value) => ({ agentAnthropicStream: value }))}
+      {toggleRow("freshContext", settings.agentFreshContext !== false, (value) => ({ agentFreshContext: value }))}
+    </> },
+  ];
+  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  const matches = (section: typeof sections[number]) => {
+    const text = [t(`tianjiLayout.sections.${section.id}.title`), t(`tianjiLayout.sections.${section.id}.description`), ...section.keys.flatMap((key) => [t(`aiHub.${key}`), t(`aiHub.${key}Hint`), t(`tianjiLayout.hints.${key}`, { defaultValue: "" })])].join(" ").toLocaleLowerCase();
+    return terms.every((term) => text.includes(term));
+  };
+  const visibleSections = sections.filter((section) => terms.length ? matches(section) : section.group === hubGroup);
+  const showNet = terms.length ? matchingNetGroups(query, t).length > 0 : hubGroup === "net";
+  const searchCount = visibleSections.length + (showNet ? matchingNetGroups(query, t).length : 0);
+  return <div className="tianji-settings">
+    <header className="tianji-settings-header">
+      <div><h2>{t("tabs.hub")}</h2><p>{t("tianjiLayout.subtitle")}</p></div>
+      <span className="tianji-save-note"><CheckCircle2 size={13}/>{t("tianjiLayout.autoSave")}</span>
+    </header>
+    <div className="tianji-settings-toolbar">
+      <div className="tianji-settings-tabs" role="tablist" aria-label={t("tabs.hub")}>
+        {GROUPS.map(({ id, icon: Icon }, index) => <button key={id} type="button" role="tab" id={`tianji-tab-${id}`} aria-controls="tianji-settings-content" aria-selected={hubGroup === id && !terms.length} tabIndex={hubGroup === id ? 0 : -1} className={hubGroup === id && !terms.length ? "is-active" : ""}
+          onClick={() => { setHubGroup(id); setQuery(""); }} onKeyDown={(event) => {
+            const next = event.key === "ArrowRight" ? (index + 1) % GROUPS.length : event.key === "ArrowLeft" ? (index + GROUPS.length - 1) % GROUPS.length : event.key === "Home" ? 0 : event.key === "End" ? GROUPS.length - 1 : -1;
+            if (next < 0) return; event.preventDefault(); setHubGroup(GROUPS[next].id); setQuery(""); document.getElementById(`tianji-tab-${GROUPS[next].id}`)?.focus();
+          }}><Icon size={14}/><span>{t(`tianjiLayout.groups.${id}`)}</span></button>)}
+      </div>
+      <div className="tianji-settings-search"><Search size={14}/><input ref={searchRef} type="search" aria-label={t("tianjiLayout.search")} placeholder={t("tianjiLayout.searchPlaceholder")} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setQuery(""); } }}/>{query && <button type="button" aria-label={t("tianjiLayout.clearSearch")} onClick={() => { setQuery(""); searchRef.current?.focus(); }}><X size={13}/></button>}</div>
+    </div>
+    {terms.length > 0 && <p className="tianji-search-result" role="status">{t("tianjiLayout.searchResults", { count: searchCount })}</p>}
+    <div id="tianji-settings-content" role={terms.length ? "region" : "tabpanel"} aria-label={terms.length ? t("tianjiLayout.search") : t(`tianjiLayout.groups.${hubGroup}`)} className="tianji-settings-content">
+      <div className={`tianji-settings-grid${terms.length ? " is-searching" : ""}`}>
+        {sections.map((section) => <div key={section.id} className={`tianji-section-slot is-${section.id}`} hidden={!visibleSections.includes(section)}>
+          <TianjiSettingsSection title={t(`tianjiLayout.sections.${section.id}.title`)} description={t(`tianjiLayout.sections.${section.id}.description`)} icon={section.icon}>{section.content}</TianjiSettingsSection>
+        </div>)}
+      </div>
+      <div hidden={!showNet}><NetExtensionPanel active={active && showNet} searchQuery={query} /></div>
+      {terms.length > 0 && searchCount === 0 && <div className="tianji-search-empty"><Search size={24}/><h3>{t("tianjiLayout.noResults")}</h3><p>{t("tianjiLayout.noResultsHint")}</p><button className="btn btn-secondary" onClick={() => { setQuery(""); searchRef.current?.focus(); }}>{t("tianjiLayout.clearSearch")}</button></div>}
+    </div>
+    {message && <div className={`toast toast-${message.type}`} role="status"><span className="toast-icon">{message.type === "success" ? <Check size={16}/> : <XCircle size={16}/>}</span><span className="toast-text">{message.text}</span></div>}
+    {profileOpen && <ProfileModal custom={settings.aiHubProfiles || []} onChange={(next) => setSettings({ aiHubProfiles: next })} onClose={() => setProfileOpen(false)} />}
+  </div>;
 }

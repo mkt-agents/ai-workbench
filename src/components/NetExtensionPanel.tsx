@@ -6,6 +6,20 @@ import { useGlobalStore } from "../core/store";
 import TianjiApiSettingsCard from "./TianjiApiSettingsCard";
 import { openCapabilityCenter } from "../lib/capabilities/navigation";
 
+type NetGroup = "web" | "mcp" | "tianjiApi";
+const NET_SEARCH_KEYS: Record<NetGroup, string[]> = {
+  web: ["net.groupFetch", "net.groupSearch", "aiHub.webTier", "aiHub.webTierHint", "aiHub.webAllow", "aiHub.webAllowHint", "aiHub.webSearchProvider", "aiHub.webSearchKey", "aiHub.webSearchHint"],
+  mcp: ["tabs.groupMcp", "aiHub.mcpEnabled", "aiHub.mcpEnabledHint", "aiHub.manageMcp", "aiHub.mcpCentralHint"],
+  tianjiApi: ["tabs.groupTianjiApi", "tianjiApi.hint", "tianjiApi.port", "tianjiApi.apiKey"],
+};
+export function matchingNetGroups(query: string, translate: (key: string) => string): NetGroup[] {
+  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  return (Object.keys(NET_SEARCH_KEYS) as NetGroup[]).filter((id) => {
+    const text = [id, ...NET_SEARCH_KEYS[id].map(translate), id === "web" ? "Brave Tavily" : ""].join(" ").toLocaleLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
+}
+
 /** "docs.rs, *.anthropic.com\nhttps://x.dev/a" → 去重、去协议、只留主机名。 */
 function parseDomainList(raw: string): string[] {
   const seen = new Set<string>();
@@ -20,13 +34,16 @@ function parseDomainList(raw: string): string[] {
 }
 
 /** 天玑设置的联网扩展面板，包含网页、MCP 和 API 配置。 */
-export default function NetExtensionPanel({ active }: { active: boolean }) {
+export default function NetExtensionPanel({ active, searchQuery = "" }: { active: boolean; searchQuery?: string }) {
   const { t } = useTranslation("settings");
   const settings = useGlobalStore((s) => s.settings);
   const setSettings = useGlobalStore((s) => s.setSettings);
   const mcpServers = useGlobalStore((s) => s.mcpServers);
 
   const [netGroup, setNetGroup] = useState<"web" | "mcp" | "tianjiApi">("web");
+  const searching = !!searchQuery.trim();
+  const matching = matchingNetGroups(searchQuery, t);
+  const visible = (id: NetGroup) => searching ? matching.includes(id) : netGroup === id;
 
   // 抓取白名单：输入期间不被外部改动覆盖
   const [webAllowDraft, setWebAllowDraft] = useState((settings.agentWebAllow ?? []).join(", "));
@@ -39,7 +56,7 @@ export default function NetExtensionPanel({ active }: { active: boolean }) {
 
   return (
     <>
-          <div className="hub-tabs" role="tablist" aria-label={t("net.title")}>
+          <div className="tianji-settings-tabs tianji-net-tabs" role="tablist" aria-label={t("net.title")} hidden={searching}>
             {(
               [
                 ["web", "tabs.groupWeb"],
@@ -52,15 +69,27 @@ export default function NetExtensionPanel({ active }: { active: boolean }) {
                 type="button"
                 role="tab"
                 aria-selected={netGroup === id}
-                className={`hub-tab${netGroup === id ? " is-active" : ""}`}
+                id={`tianji-net-tab-${id}`}
+                aria-controls={`tianji-net-panel-${id}`}
+                tabIndex={netGroup === id ? 0 : -1}
+                className={netGroup === id ? "is-active" : ""}
                 onClick={() => setNetGroup(id)}
+                onKeyDown={(event) => {
+                  const groups = ["web", "mcp", "tianjiApi"] as const;
+                  const index = groups.indexOf(id);
+                  const next = event.key === "ArrowRight" ? (index + 1) % groups.length : event.key === "ArrowLeft" ? (index + groups.length - 1) % groups.length : event.key === "Home" ? 0 : event.key === "End" ? groups.length - 1 : -1;
+                  if (next < 0) return;
+                  event.preventDefault();
+                  setNetGroup(groups[next]);
+                  document.getElementById(`tianji-net-tab-${groups[next]}`)?.focus();
+                }}
               >
                 {t(labelKey)}
               </button>
             ))}
           </div>
 
-          <section className="hub-group" hidden={netGroup !== "web"}>
+          <section className="hub-group" role={searching ? "region" : "tabpanel"} id="tianji-net-panel-web" aria-label={t("tabs.groupWeb")} hidden={!visible("web")}>
             <div className="net-panel">
               <div className="hub-group-title">{t("net.groupFetch")}</div>
               <div className="net-grid is-single">
@@ -68,6 +97,7 @@ export default function NetExtensionPanel({ active }: { active: boolean }) {
                   <span className="setting-label">{t("aiHub.webTier")}</span>
                   <Select
                     className="input-field"
+                    aria-label={t("aiHub.webTier")}
                     value={settings.agentWebTier || "allowlist"}
                     onValueChange={value => setSettings({ agentWebTier: value })}
                   >
@@ -81,6 +111,7 @@ export default function NetExtensionPanel({ active }: { active: boolean }) {
                   <span className="setting-label">{t("aiHub.webAllow")}</span>
                   <textarea
                     className="input-field net-textarea"
+                    aria-label={t("aiHub.webAllow")}
                     rows={2}
                     spellCheck={false}
                     value={webAllowDraft}
@@ -108,6 +139,7 @@ export default function NetExtensionPanel({ active }: { active: boolean }) {
                   <span className="setting-label">{t("aiHub.webSearchProvider")}</span>
                   <Select
                     className="input-field"
+                    aria-label={t("aiHub.webSearchProvider")}
                     value={settings.agentWebSearchProvider || ""}
                     onValueChange={value => setSettings({ agentWebSearchProvider: value })}
                   >
@@ -120,6 +152,7 @@ export default function NetExtensionPanel({ active }: { active: boolean }) {
                   <span className="setting-label">{t("aiHub.webSearchKey")}</span>
                   <input
                     className="input-field"
+                    aria-label={t("aiHub.webSearchKey")}
                     type="password"
                     autoComplete="off"
                     disabled={!settings.agentWebSearchProvider}
@@ -133,7 +166,7 @@ export default function NetExtensionPanel({ active }: { active: boolean }) {
             </div>
           </section>
 
-          <section className="hub-group" hidden={netGroup !== "mcp"}>
+          <section className="hub-group" role={searching ? "region" : "tabpanel"} id="tianji-net-panel-mcp" aria-label={t("tabs.groupMcp")} hidden={!visible("mcp")}>
             <div className="net-panel">
               <div className="hub-group-title">{t("net.groupMcpSwitch")}</div>
               <div className="setting-item">
@@ -142,6 +175,7 @@ export default function NetExtensionPanel({ active }: { active: boolean }) {
                   <label className="toggle">
                     <input
                       type="checkbox"
+                      aria-label={t("aiHub.mcpEnabled")}
                       checked={settings.agentMcpEnabled !== false}
                       onChange={(e) => setSettings({ agentMcpEnabled: e.target.checked })}
                     />
@@ -159,8 +193,8 @@ export default function NetExtensionPanel({ active }: { active: boolean }) {
             </div>
           </section>
 
-          <section className="hub-group" hidden={netGroup !== "tianjiApi"}>
-            <TianjiApiSettingsCard active={active && netGroup === "tianjiApi"} />
+          <section className="hub-group" role={searching ? "region" : "tabpanel"} id="tianji-net-panel-tianjiApi" aria-label={t("tabs.groupTianjiApi")} hidden={!visible("tianjiApi")}>
+            <TianjiApiSettingsCard active={active && visible("tianjiApi")} />
           </section>
 
     </>

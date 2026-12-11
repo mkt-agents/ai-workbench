@@ -459,7 +459,7 @@ function Settings({ tab, onTabChange, onNoticeUpdate }: Props) {
     `general.theme${theme.charAt(0).toUpperCase() + theme.slice(1)}`;
 
   return (
-    <div className="settings-page" ref={settingsPageRef}>
+    <div className={`settings-page${tab === "tianji" ? " is-tianji" : ""}`} ref={settingsPageRef}>
       <nav className="settings-nav" aria-label={t("tabs.aria")}>
         {SETTINGS_TABS.map(({ id, icon: Icon, labelKey }) => (
           <button

@@ -909,5 +909,87 @@
     "stateDegraded": "Connected with errors",
     "stateStopped": "Stopped",
     "stateOff": "Off"
+  },
+  "tianjiLayout": {
+    "subtitle": "Configure desktop answers, execution and connected services",
+    "autoSave": "General changes save automatically",
+    "groups": {
+      "interaction": "Answers & interaction",
+      "permissions": "Permissions & approvals",
+      "capability": "Execution",
+      "budget": "Context & compatibility",
+      "net": "Web & services"
+    },
+    "search": "Search AI Hub settings",
+    "searchPlaceholder": "Search settings…",
+    "clearSearch": "Clear search",
+    "details": "Details",
+    "scopeDetails": "Where approval rules apply",
+    "searchResults": "{{count}} related settings sections",
+    "noResults": "No matching settings",
+    "noResultsHint": "Try shortcut, approvals or MCP.",
+    "apply": "Apply",
+    "applying": "Applying…",
+    "shortcutCurrent": "Current shortcut: {{shortcut}}",
+    "clearConfirm": "Clear all {{count}} saved allow rules? AI Hub will request approval for those actions again according to the current permission level.",
+    "cleared": "Saved allow rules cleared",
+    "rememberedHint": "Review and revoke actions you have always allowed.",
+    "loading": "Loading project configuration…",
+    "configError": "Could not load project configuration. Try again.",
+    "retry": "Retry",
+    "projectSource": "Project directory",
+    "globalSource": "Global directory",
+    "manageSkills": "Manage skills in Capability Center",
+    "sections": {
+      "answer": {
+        "title": "Answer preferences",
+        "description": "Choose a task context, role and response behavior."
+      },
+      "window": {
+        "title": "Quick access",
+        "description": "Show or hide the AI Hub window from anywhere."
+      },
+      "approval": {
+        "title": "Writing & approvals",
+        "description": "Choose execution permissions in AI Hub. Manage file confirmations and saved allow rules here."
+      },
+      "read": {
+        "title": "Reading & search",
+        "description": "Balance search speed, scope and readable steps."
+      },
+      "run": {
+        "title": "Execution & collaboration",
+        "description": "Configure retries and subagent collaboration."
+      },
+      "project": {
+        "title": "Project configuration",
+        "description": "Skills and hooks discovered in the current workspace."
+      },
+      "context": {
+        "title": "Context budget",
+        "description": "Limit conversation context and individual tool results."
+      },
+      "compat": {
+        "title": "Response & compatibility",
+        "description": "Adjust streaming and workspace caching."
+      }
+    },
+    "hints": {
+      "taskMode": "Detect automatically, or pin a context to limit available tools.",
+      "profile": "Set the answer style. Execution permissions are controlled separately.",
+      "planFirst": "Research and plan complex tasks before asking you to approve execution.",
+      "suggest": "Suggest a next step after each answer. Uses one extra model call.",
+      "shortcut": "Enter a key combination, then apply. Choose another if it is taken.",
+      "diffConfirm": "Review file differences before writing with edit permission.",
+      "parallelReads": "Run up to four read operations together to reduce waiting.",
+      "grepIgnore": "Skip files and build output ignored by .gitignore.",
+      "retries": "Retry connection failures and temporary rate limits automatically.",
+      "subagents": "Delegate broad searches to a subagent and receive a summary.",
+      "subagentWrite": "Requires read-only subagents. Current permissions and approvals still apply.",
+      "contextTokens": "Follow the model window or impose an additional budget limit.",
+      "resultCap": "Long results keep the start and end with a prompt to read further.",
+      "anthropicStream": "Show answers as they arrive. Disable if your gateway drops streams.",
+      "freshContext": "Reuse unchanged workspace context for up to two minutes."
+    }
   }
 }

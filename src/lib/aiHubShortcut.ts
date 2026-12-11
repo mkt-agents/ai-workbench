@@ -57,9 +57,6 @@ export async function registerAiHubShortcut(
   }
 
   try {
-    if (currentShortcut && currentShortcut !== next) {
-      await tryUnregister(currentShortcut);
-    }
     await tryUnregister(next);
 
     try {
@@ -70,6 +67,10 @@ export async function registerAiHubShortcut(
       await bindShortcut(next);
     }
 
+    // Keep the working binding until its replacement is registered successfully.
+    if (currentShortcut && currentShortcut !== next) {
+      await tryUnregister(currentShortcut);
+    }
     currentShortcut = next;
     return { ok: true };
   } catch (e) {
