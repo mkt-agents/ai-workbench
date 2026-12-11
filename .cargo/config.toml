@@ -1,0 +1,15 @@
+# Windows 测试二进制需要 Common-Controls v6 manifest。
+#
+# 背景：tauri-build 通过 `cargo:rustc-link-arg-bins` 只给 bin 目标嵌入
+# manifest（含 Microsoft.Windows.Common-Controls v6 依赖），`cargo test`
+# 产出的测试二进制不经过这条路径。debug 构建没有 /OPT:REF，windows crate
+# 已启用模块的全部 wrapper 都会进导入表——只要某个 feature 组合把
+# comctl32 v6 独有的符号（如 TaskDialogIndirect）拉进导入表，测试进程
+# 初始化就会以 STATUS_ENTRYPOINT_NOT_FOUND (0xC0000139) 崩溃。
+# 这里给所有目标补同一条 manifest 依赖，与 bin 上 tauri-build 嵌入的
+# 声明重复无害（链接器按 /MANIFESTDEPENDENCY 累积去重）。
+[build]
+rustflags = [
+  "-C", "link-arg=/MANIFEST:EMBED",
+  "-C", "link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' publicKeyToken='6595b64144ccf1df' language='*' processorArchitecture='*'",
+]
