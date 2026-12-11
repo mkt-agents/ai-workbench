@@ -99,6 +99,8 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
   const [draft, setDraft] = useState(initial);
   const [webhookEdits, setWebhookEdits] = useState<WebhookEdits>({});
   const [picking, setPicking] = useState(false);
+  const [confirmingClose, setConfirmingClose] = useState(false);
+  const closePending = useRef(false);
   const [repoPicker, setRepoPicker] = useState<{ root: string; repos: GitScannedRepo[] } | null>(null);
   const [error, setError] = useState("");
   const [dshCatalog, setDshCatalog] = useState<DshModelCatalog>();
@@ -117,7 +119,6 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
   const promptId = useId();
   const notificationId = useId();
   const autoModel = resolveSceneModel("aiHub", models, bindings);
-  const close = () => { if (!busy && !picking) onClose(); };
   const dsh = draft.engine === "dsh";
   const reposSection = section === "repositories";
 
@@ -181,12 +182,31 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
     return value === promptDefaults?.[key] ? "" : value;
   }
 
+  const promptChanged = (["systemPrompt", "qualityPrompt"] as const).some(key => promptEdits[key] !== undefined && promptOverride(key) !== normalizeDocgenPrompt(initial[key]));
+  const credentialsChanged = Object.values(webhookEdits).some(value => value !== undefined);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(initial) || promptChanged || credentialsChanged;
+  const close = async () => {
+    if (busy || picking || closePending.current) return;
+    closePending.current = true;
+    setConfirmingClose(true);
+    try {
+      if (!dirty || await confirm({ title: t("settings.discardTitle"), message: t("settings.discardMessage"), confirmText: t("settings.discard"), icon: "warning" })) onClose();
+    } finally {
+      closePending.current = false;
+      setConfirmingClose(false);
+    }
+  };
   const allowManage = async () => {
-    if (busy || picking) return false;
-    const promptChanged = (["systemPrompt", "qualityPrompt"] as const).some(key => promptEdits[key] !== undefined && promptOverride(key) !== normalizeDocgenPrompt(initial[key]));
-    const credentialsChanged = Object.values(webhookEdits).some(value => value !== undefined);
-    const dirty = JSON.stringify(draft) !== JSON.stringify(initial) || promptChanged || credentialsChanged;
-    return !dirty || await confirm({ title: t("settings.manageDraftTitle"), message: t("settings.manageDraftMessage"), confirmText: t("settings.manageDiscard"), icon: "warning" });
+    if (busy || picking || closePending.current) return false;
+    if (!dirty) return true;
+    closePending.current = true;
+    setConfirmingClose(true);
+    try {
+      return await confirm({ title: t("settings.manageDraftTitle"), message: t("settings.manageDraftMessage"), confirmText: t("settings.manageDiscard"), icon: "warning" });
+    } finally {
+      closePending.current = false;
+      setConfirmingClose(false);
+    }
   };
   const capabilityReturn = `reverse-docs?project=${encodeURIComponent(initial.id)}&settings=engine`;
   const manageMcp = async () => { if (await allowManage()) openCapabilityCenter({ kind: "mcp", returnTo: capabilityReturn }); };
@@ -224,7 +244,7 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
   };
 
   const save = async () => {
-    if (busy || picking) return;
+    if (busy || picking || closePending.current) return;
     const name = draft.name.trim();
     const docDir = draft.docDir.trim();
     if (!name || !docDir || !draft.sources.length) {
@@ -272,9 +292,9 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
   };
 
   return <>{createPortal(
-    <div className="modal-overlay" onClick={close}>
+    <div className="modal-overlay rd-settings-overlay" onClick={() => void close()}>
       <div className="modal modal-lg rd-modal rd-settings-modal" role="dialog" aria-modal="true" aria-label={t("action.settings")} onClick={(event) => event.stopPropagation()}>
-        <ModalTitleRow title={t("action.settings")} badge={<span className="rd-modal-workspace" title={initial.workspacePath || initial.repoPath}>{initial.name}</span>} onClose={close} disabled={busy || picking} />
+        <ModalTitleRow title={t("action.settings")} badge={<span className="rd-modal-workspace" title={initial.workspacePath || initial.repoPath}>{initial.name}</span>} onClose={() => void close()} disabled={busy || picking || confirmingClose} />
         <div className="rd-settings-layout">
         <div className="rd-settings-nav" role="group" aria-label={t("settings.sections")}>
           {SECTIONS.map(({ id, icon: Icon }) => (
@@ -382,10 +402,9 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
 
               <section className="rd-engine-group" aria-labelledby={`${promptId}-caps`}>
                 <h3 id={`${promptId}-caps`} className="rd-engine-group-title">{t("settings.group.capabilities")}</h3>
-                <p className="rd-engine-group-hint">{t("settings.capabilitiesHint")}</p>
-                <Field label={t("field.docSkill")} hint={t("settings.docSkillHint")}>
-                  <CapabilityResourcePicker kind="skill" single value={draft.docSkill ? [draft.docSkill] : ["reverse-doc"]} onChange={ids => patch("docSkill", ids[0] || "reverse-doc")} workspacePath={draft.repoPath} returnTo={capabilityReturn} disabled={busy || picking} onManage={allowManage} />
-                </Field>
+                <div className="rd-field rd-skill-field">
+                  <CapabilityResourcePicker kind="skill" label={t("field.docSkill")} single value={draft.docSkill ? [draft.docSkill] : ["reverse-doc"]} onChange={ids => patch("docSkill", ids[0] || "reverse-doc")} workspacePath={draft.workspacePath || draft.repoPath} returnTo={capabilityReturn} disabled={busy || picking} onManage={allowManage} />
+                </div>
                 <div className="rd-engine-toggles">
                   <Toggle label={t("field.gitTools")} hint={t("settings.gitToolsHint")} checked={draft.gitTools !== false} onChange={(value) => patch("gitTools", value)} />
                   <Toggle label={t("field.mcpEnabled")} hint={t("settings.mcpHint")} checked={draft.mcpEnabled !== false} onChange={(value) => patch("mcpEnabled", value)} />
@@ -473,8 +492,9 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
         </div>
         {error && <p className="rd-error" role="alert">{error}</p>}
         <div className="modal-actions">
-          <button type="button" className="btn btn-secondary" onClick={close} disabled={busy || picking}>{t("action.close")}</button>
-          <button type="button" className="btn btn-primary" disabled={busy || picking} onClick={() => void save()}>
+          <span className="rd-settings-save-hint" role="status">{t(dirty ? "settings.unsaved" : "settings.saveHint")}</span>
+          <button type="button" className="btn btn-secondary" onClick={() => void close()} disabled={busy || picking || confirmingClose}>{t("action.close")}</button>
+          <button type="button" className="btn btn-primary" disabled={busy || picking || confirmingClose} onClick={() => void save()}>
             {busy ? <Loader2 size={14} className="spin" /> : <Save size={14} />}{t("action.save")}
           </button>
         </div>

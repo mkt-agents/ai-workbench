@@ -144,6 +144,7 @@
   },
   "picker": {
     "manage": "Manage capabilities",
+    "unavailable": "{{name}} is unavailable. Choose another capability or check it in Capability Center.",
     "empty": "No capabilities available. Add one in the capability center.",
     "missing": "This capability is missing. Select a replacement or remove the reference.",
     "unbind": "Remove reference"

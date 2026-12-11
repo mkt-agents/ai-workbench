@@ -82,6 +82,11 @@
     "resetCursors": { "title": "重置采集点？", "body": "会清除各来源仓的增量采集点，保留「已建立基线」状态。下次「立即增量更新」会重新收集变更线索，便于反复测试。已写入的文档和运行历史不受影响。" }
   },
   "settings": {
+    "discardTitle": "放弃未保存的项目设置？",
+    "discardMessage": "当前修改尚未保存，关闭后将丢失这些修改。",
+    "discard": "放弃修改",
+    "unsaved": "有未保存的修改",
+    "saveHint": "修改后点击「保存设置」生效",
     "manageDraftTitle": "先处理未保存的项目设置",
     "manageDraftMessage": "前往能力中心会关闭当前编辑器。放弃本次未保存的设置后继续，返回时打开已保存的项目设置。",
     "manageDiscard": "放弃设置并前往",

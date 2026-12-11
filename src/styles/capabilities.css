@@ -118,6 +118,18 @@
 .cap-picker-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-2); }
 .cap-picker-head > strong { color: var(--text-1); font-size: 11px; font-weight: 550; }
 .cap-picker .im-choice > .btn { flex-shrink: 0; margin-left: auto; }
+.cap-picker .im-choice > input { width: auto; }
+.cap-picker .im-choice > span { flex: 1; }
+.cap-picker .im-choice strong { overflow-wrap: anywhere; }
+.cap-picker-loading,
+.cap-picker-warning { display: flex; align-items: center; gap: var(--space-2); color: var(--text-2); font-size: 11px; }
+.cap-picker-loading > svg,
+.cap-picker-warning > svg { flex: none; }
+.cap-picker-warning { color: var(--yellow); margin-top: var(--space-2); }
+.cap-picker .mp-trigger { min-height: 32px; padding-block: 6px; }
+.cap-picker-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); font-size: 11px; }
+.cap-picker-error > span { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
+.cap-picker-head { flex-wrap: wrap; }
 
 .cap-detail { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .cap-detail-header { display: flex; align-items: center; gap: var(--space-3); padding: calc(var(--space-4) + var(--space-1)) calc(var(--space-4) + var(--space-1)) var(--space-4); flex-shrink: 0; }
