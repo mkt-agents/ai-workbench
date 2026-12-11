@@ -6,10 +6,17 @@
 # 已启用模块的全部 wrapper 都会进导入表——只要某个 feature 组合把
 # comctl32 v6 独有的符号（如 TaskDialogIndirect）拉进导入表，测试进程
 # 初始化就会以 STATUS_ENTRYPOINT_NOT_FOUND (0xC0000139) 崩溃。
-# 这里给所有目标补同一条 manifest 依赖，与 bin 上 tauri-build 嵌入的
-# 声明重复无害（链接器按 /MANIFESTDEPENDENCY 累积去重）。
+# 注意：不要在这里再加 /MANIFEST:EMBED。tauri-build 已经通过
+# `cargo:rustc-link-arg-bins` 给 bin 目标嵌入了整块 manifest；
+# 若 rustflags 再补一次 /MANIFEST:EMBED，link 命令行会出现两组，
+# CVTRES 报 CVT1100「试图重复...类型 MANIFEST」→ LNK1123 链接失败。
+# binary / release 都走 tauri-build 那条路，不需要这里补。
+#
+# 但 `cargo test` 产出的测试二进制不经过 tauri-build 的 link-arg-bins，
+# 需要单独补 Common-Controls 依赖声明。`/MANIFESTDEPENDENCY` 由链接器
+# 累积去重（且不触发整块 EMBED），所以只补它，配合 rustc 默认的
+# /MANIFEST:EMBED（rustc 自身对 test/bin 都默认嵌入 manifest）。
 [build]
 rustflags = [
-  "-C", "link-arg=/MANIFEST:EMBED",
   "-C", "link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' publicKeyToken='6595b64144ccf1df' language='*' processorArchitecture='*'",
 ]
