@@ -1,4 +1,4 @@
-// ai-workbench 企微渠道的 DSH 宿主插件：给会话标题加「企业微信 · 」前缀。
+// ai-workbench IM 渠道的 DSH 宿主插件：按配置给会话标题加通道前缀。
 //
 // 为什么只改标题：DSH 桌面端装着的 dsh-im（@xmanrui/dsh-im）按标题前缀识别 IM
 // 通道——`parseSessionChannelTitle` 命中「企业微信 · 」就把前缀文字隐去、在行首画
@@ -11,7 +11,7 @@
 // `sessionTitle.rename()`——它写 `source:{kind:'user'}`，会把标题钉死、让 DSH 不再
 // 按后续用户消息更新标题；这里保留原 source 和 messageSeqs，自动标题照旧。
 //
-// 失败模式：这个进程就是企微机器人的 DSH 引擎，插件抛错会让 ACP 起不来（等于整个
+// 失败模式：这个进程就是 IM 机器人的 DSH 引擎，插件抛错会让 ACP 起不来（等于整个
 // 机器人掉线）。所以 apply 全程兜底：任何能力缺失或异常都只降级为「没有前缀」。
 
 export const name = 'ai-workbench-channel-title-prefix';
@@ -52,6 +52,9 @@ function install(ctx, config) {
     ? config.label.trim()
     : DEFAULT_LABEL;
   const prefix = `${label} · `;
+  const legacyPrefixes = Array.isArray(config?.legacyLabels)
+    ? config.legacyLabels.filter((value) => typeof value === 'string' && value.trim() && value.trim() !== label).map((value) => `${value.trim()} · `)
+    : [];
   if (typeof ctx?.on !== 'function'
     || typeof ctx?.sessions?.get !== 'function'
     || typeof ctx?.sessions?.list !== 'function') return;
@@ -85,9 +88,19 @@ function install(ctx, config) {
     if (ctx.sessions.get(session.id) !== session) return;
     const snapshot = latestTitle(session);
     if (!validTitleData(snapshot)) return;
-    if (snapshot.title.startsWith(prefix)) return;
+    let title = snapshot.title;
+    // A restored WeChat session may still carry the old WeCom label. Replace
+    // explicitly configured legacy prefixes instead of stacking channel names.
+    for (;;) {
+      const previous = [prefix, ...legacyPrefixes].find((value) => title.startsWith(value));
+      if (!previous) break;
+      title = title.slice(previous.length);
+    }
+    if (!title.trim()) return;
+    title = `${prefix}${title}`;
+    if (snapshot.title === title) return;
     session.append('session/title', {
-      title: `${prefix}${snapshot.title}`,
+      title,
       messageSeqs: [...snapshot.messageSeqs],
       source: { ...snapshot.source },
     });

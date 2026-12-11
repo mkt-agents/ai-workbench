@@ -663,6 +663,12 @@ pub(crate) async fn refresh_profiles(
         }
     }
     for (id,old) in accounts.iter().filter(|(_,account)|profile_ids.contains(&account.request.profile_id)) {
+        // Saved account state is authoritative; a stale runtime must never
+        // restart an account disabled, deleted or rebound in another window.
+        if !workspace["accounts"].as_array().into_iter().flatten().any(|account| account["id"] == id.as_str() && account["enabled"] == true && account["profileId"] == old.request.profile_id) {
+            result.not_running.push(id.clone());
+            continue;
+        }
         let socket_state=old.bot.sock.status().await.0;
         let poll_alive=old.poll.lock().await.as_mut().is_some_and(|poll|matches!(poll.done.try_recv(),Err(oneshot::error::TryRecvError::Empty)));
         if !capability_refresh_live(&old.request.channel,&socket_state,poll_alive) {

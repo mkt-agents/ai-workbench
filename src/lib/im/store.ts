@@ -52,7 +52,7 @@ export const useImStore = create<ImState>((set, get) => ({
             if (!workspace) throw error;
           }
         }
-        set({ workspace });
+        if (workspace.revision >= (get().workspace?.revision ?? 0)) set({ workspace });
       } catch (error) { set({ error: String(error) }); throw error; }
       finally { set({ loading: false }); initialization = null; }
     })();

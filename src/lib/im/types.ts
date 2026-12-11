@@ -69,6 +69,8 @@ export interface ImBotStatus {
 }
 
 export interface ImRuntimeStatus { bots: ImBotStatus[] }
+export interface ImProfileApplication { applied: string[]; failed: { id: string; message: string }[]; notRunning: string[] }
+export interface ImProfileResult { workspace: ImWorkspace; application: ImProfileApplication }
 export interface ImTaskStatus {
   runId: string;
   state: string;

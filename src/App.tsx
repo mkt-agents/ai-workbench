@@ -30,6 +30,7 @@ import DesktopAppsPage from "./components/DesktopAppsPage";
 import ImBotPage from "./components/ImBotPage";
 import CapabilityCenter from "./components/CapabilityCenter";
 import { allowCapabilityNavigation, canonicalCapabilityRoute } from "./lib/capabilities/navigation";
+import { allowProfileNavigation } from "./lib/im/profileEditor";
 import ReverseDocPage from "./components/ReverseDocPage";
 import AppLogoMark from "./components/AppLogoMark";
 import { bootApp } from "./core/boot";
@@ -149,6 +150,7 @@ function App() {
     const route = resolveMainRoute(target);
     if (!route) return;
     if (activeRoute === "capability-center" && route !== activeRoute && !await allowCapabilityNavigation()) return;
+    if (activeRoute === "im-bots" && route !== activeRoute && !await allowProfileNavigation()) return;
     setActiveRoute(route);
     if (window.location.hash !== `#${route}`) window.location.hash = route;
   };
@@ -164,8 +166,10 @@ function App() {
       const route = target ? resolveMainRoute(target) : "ai-chat";
       if (!route) return;
       const leaving = /^#\/?capability-center(?:\?|$)/.test(activeHash) && route !== "capability-center";
+      const leavingProfile = /^#\/?im-bots(?:\?|$)/.test(activeHash) && route !== "im-bots";
       const applyRoute = async () => {
         if (leaving && !await allowCapabilityNavigation()) { if (request === routeRevision) window.history.replaceState(null, "", activeHash); return; }
+        if (leavingProfile && !await allowProfileNavigation()) { if (request === routeRevision) window.history.replaceState(null, "", activeHash); return; }
         if (request !== routeRevision) return;
         setActiveRoute(route);
         if (target && target !== route && !target.includes("?")) window.history.replaceState(null, "", `#${route}`);
@@ -174,8 +178,10 @@ function App() {
       void applyRoute();
     };
     syncRoute();
+    const rememberProfileLocation = () => { activeHash = window.location.hash; };
+    window.addEventListener("im-profile-location-changed", rememberProfileLocation);
     window.addEventListener("hashchange", syncRoute);
-    return () => window.removeEventListener("hashchange", syncRoute);
+    return () => { window.removeEventListener("hashchange", syncRoute); window.removeEventListener("im-profile-location-changed", rememberProfileLocation); };
   }, []);
   const [gitMounted, setGitMounted] = useState(false);
   const [dshMounted, setDshMounted] = useState(true);

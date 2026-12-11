@@ -34,15 +34,18 @@ const SESSION_TIMEOUT: Duration = Duration::from_secs(120);
 /// `session/new`。DSH 每次失败的创建都会在磁盘留一个空壳会话。
 const NEW_SESSION_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
 const STDERR_TAIL_LINES: usize = 24;
-/// 企微会话在 DSH 侧的标题前缀标签。与 dsh-im 的中文通道标签逐字一致
-/// （`企业微信 · `，`·` 是 U+00B7），它按这个前缀识别通道并在侧边栏画企微图标。
+/// 与 dsh-im 的中文通道标签一致（`·` 是 U+00B7）。通道来自稳定的引擎命名空间，
+/// 不能把复用企微内核的微信会话也归成企业微信。
 const CHANNEL_TITLE_LABEL: &str = "企业微信";
+const WEIXIN_TITLE_LABEL: &str = "微信";
 /// Reverse-doc ACP sessions must not look like WeCom chats in the Harness UI.
 const REVERSE_DOC_TITLE_LABEL: &str = "逆向工程";
 
 fn title_label_for_tag(tag: &str) -> &'static str {
     if tag.starts_with("reverse-doc") {
         REVERSE_DOC_TITLE_LABEL
+    } else if tag.starts_with("bot-im-weixin-") || tag.starts_with("docgen-im-weixin-") {
+        WEIXIN_TITLE_LABEL
     } else {
         CHANNEL_TITLE_LABEL
     }
@@ -125,8 +128,30 @@ pub struct DshModelOption {
 #[serde(rename_all = "camelCase")]
 pub struct DshModelGroup {
     pub group: String,
+    #[serde(deserialize_with = "deserialize_catalog_label")]
     pub name: String,
     pub options: Vec<DshModelOption>,
+}
+
+/// Older provider configurations can contain UTF-8 Chinese decoded as GBK.
+/// Recover only a lossless round trip that contracts into Chinese text. In
+/// particular a legitimate single character such as 路 must not become ·.
+fn repair_catalog_label(label: &str) -> String {
+    let (bytes, _, encode_errors) = encoding_rs::GBK.encode(label);
+    if encode_errors { return label.to_string(); }
+    let Ok(repaired) = std::str::from_utf8(&bytes) else { return label.to_string(); };
+    let chinese = |c: char| ('\u{3400}'..='\u{9fff}').contains(&c);
+    if repaired.chars().count() >= label.chars().count() || !repaired.chars().any(chinese) {
+        return label.to_string();
+    }
+    let (roundtrip, _, decode_errors) = encoding_rs::GBK.decode(repaired.as_bytes());
+    if decode_errors || roundtrip != label { return label.to_string(); }
+    repaired.to_string()
+}
+
+fn deserialize_catalog_label<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let label = <String as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(repair_catalog_label(&label))
 }
 
 /// 思考强度（`reasoning_effort`）；模型不支持时整栏缺席。
@@ -1712,8 +1737,7 @@ fn prepare_launch(tag: &str, tier: Tier, workspace: &str, docgen: Option<&(Strin
     let cli = dsh_commands::dsh_cli(&path_value)?;
     let patch = write_permission_patch(tag, tier, &workspace)?;
     // 会话标题前缀：ACP 面没有改名接口，只能由自带插件在 DSH 写完 session/title 后
-    // 再补一条同源标题。企微通道用「企业微信 · 」让 dsh-im 画图标；逆向工程用
-    // 「逆向工程 · 」，避免在 Harness 里被当成企微会话。
+    // 再补一条同源标题。企微、微信、逆向工程按实际引擎来源区分标签。
     // 这是纯展示增强，写不进去只降级为「没有前缀」，不能连累引擎启动。
     if let Err(err) = install_channel_title_prefix(&patch, tag, title_label_for_tag(tag)) {
         eprintln!("[wecom-dsh] 会话标题前缀未启用：{err}");
@@ -1781,6 +1805,7 @@ pub fn parse_config_options(options: &Value) -> DshModelCatalog {
                         .and_then(|v| v.as_str())
                         .unwrap_or(group_id.as_str())
                         .to_string();
+                    let group_name = repair_catalog_label(&group_name);
                     let entries = group
                         .get("options")
                         .and_then(|v| v.as_array())
@@ -2193,10 +2218,16 @@ fn channel_title_prefix_file_name(tag: &str) -> String {
 /// DSH 的 loader 直接 import（与 docgen guard 同一条路），不需要 `file://`。
 /// 走 serde_yaml 而不是手拼字符串：Windows 反斜杠路径不会被写坏。
 fn channel_title_prefix_patch_yaml(plugin: &std::path::Path, label: &str) -> Result<String, String> {
+    let mut config = json!({ "label": label });
+    // Only this known legacy channel mapping is migrated. Other title content
+    // and other engines' labels must not be guessed or rewritten.
+    if label == WEIXIN_TITLE_LABEL {
+        config["legacyLabels"] = json!([CHANNEL_TITLE_LABEL]);
+    }
     let rows = vec![json!({"insert": [{
         "id": "ai-workbench-channel-title-prefix",
         "name": plugin.to_string_lossy(),
-        "config": { "label": label },
+        "config": config,
     }]})];
     serde_yaml::to_string(&rows)
         .map(|s| format!("\n{}", s.trim_start_matches("---\n")))
@@ -2610,6 +2641,37 @@ async fn rpc_call_typed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weixin_session_title_uses_its_channel_without_changing_namespace() {
+        assert_eq!(title_label_for_tag("bot-im-weixin-abc123"), "微信");
+        assert_eq!(title_label_for_tag("docgen-im-weixin-abc123"), "微信");
+        assert_eq!(title_label_for_tag("bot-weixin-example"), "企业微信");
+        assert_eq!(title_label_for_tag("bot-real-wecom"), "企业微信");
+        assert_eq!(title_label_for_tag("reverse-doc-workspace"), "逆向工程");
+        assert_eq!(sessions_file_name("bot-im-weixin-abc123"), "sessions-bot-im-weixin-abc123.json");
+        let patch = channel_title_prefix_patch_yaml(std::path::Path::new(r"D:\data\prefix.mjs"), WEIXIN_TITLE_LABEL).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&patch).unwrap();
+        assert_eq!(parsed[0]["insert"][0]["config"]["label"].as_str(), Some("微信"));
+        assert_eq!(parsed[0]["insert"][0]["config"]["legacyLabels"][0].as_str(), Some("企业微信"));
+    }
+
+    #[test]
+    fn catalog_labels_recover_reversible_gbk_mojibake_without_changing_ids() {
+        let catalog = parse_config_options(&json!([{"id":"model","currentValue":"opaque-id","options":[{"group":"sub2","name":"sub2api-涓婃捣","options":[{"value":"opaque-id","name":"模型 · 上海"}]},{"group":"sub2api","name":"sub2api-姝︽眽","options":[]}]}]));
+        assert_eq!(catalog.groups[0].name, "sub2api-上海");
+        assert_eq!(catalog.groups[1].name, "sub2api-武汉");
+        assert_eq!(catalog.groups[0].group, "sub2");
+        assert_eq!(catalog.groups[0].options[0].value, "opaque-id");
+        assert_eq!(catalog.groups[0].options[0].name, "模型 · 上海");
+        let mut cached = serde_json::to_value(&catalog).unwrap();
+        cached["groups"][0]["name"] = json!("sub2api-涓婃捣");
+        let restored: DshModelCatalog = serde_json::from_value(cached).unwrap();
+        assert_eq!(restored.groups[0].name, "sub2api-上海");
+        for name in ["上海", "武汉", "道路", "OR 路 openrouter/free", "正常中文名称", "Trae Global", "GLM · WorkBuddy", "🧪 测试"] {
+            assert_eq!(repair_catalog_label(name), name);
+        }
+    }
 
     #[test]
     fn catalog_cache_roundtrips_and_uses_per_tag_files() {

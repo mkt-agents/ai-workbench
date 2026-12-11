@@ -18,7 +18,7 @@ let generation = 0;
 function adopt(snapshot: CapabilitySnapshot) {
   // Both consumers read the same authoritative data; adopting never starts a channel.
   useGlobalStore.setState({ mcpServers: snapshot.mcpServers });
-  useImStore.setState({ workspace: snapshot.workspace });
+  if (snapshot.workspace.revision >= (useImStore.getState().workspace?.revision ?? 0)) useImStore.setState({ workspace: snapshot.workspace });
   return { snapshot, resources: buildCapabilityCatalog(snapshot) };
 }
 export const useCapabilityStore = create<CapabilityState>((set, get) => ({
@@ -29,7 +29,7 @@ export const useCapabilityStore = create<CapabilityState>((set, get) => ({
     try {
       await useImStore.getState().initialize();
       const snapshot = await capabilityApi.snapshot(workspacePath);
-      if (version === generation && snapshot.workspace.revision >= (get().snapshot?.workspace.revision ?? 0)) set(adopt(snapshot));
+      if (version === generation && snapshot.workspace.revision >= Math.max(get().snapshot?.workspace.revision ?? 0, useImStore.getState().workspace?.revision ?? 0)) set(adopt(snapshot));
     } catch (error) { if (version === generation) set({ error: String(error) }); throw error; }
     finally { if (version === generation) set({ loading: false }); }
   },

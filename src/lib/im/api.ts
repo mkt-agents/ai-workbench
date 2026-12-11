@@ -1,5 +1,5 @@
 import { tauriInvoke } from "../../core/store/helpers";
-import type { ImRuntimeStatus, ImSkill, ImTaskStatus, ImWorkspace } from "./types";
+import type { ImProfile, ImProfileResult, ImRuntimeStatus, ImSkill, ImTaskStatus, ImWorkspace } from "./types";
 import type { WecomPairing } from "../wecomChannel";
 import type { DshModelCapabilities, DshModelCatalog, DshMirrorReport } from "../../core/types";
 
@@ -12,6 +12,9 @@ export interface ImMcpStatus { running: boolean; transport?: string; grantCount?
 export const imApi = {
   load: () => tauriInvoke<ImWorkspace | null>("im_workspace_load"),
   save: (workspace: ImWorkspace & { legacySnapshot?: Record<string, unknown> }) => tauriInvoke<ImWorkspace>("im_workspace_save", { workspace }),
+  saveProfile: (profile: ImProfile, expectedRevision: number) => tauriInvoke<ImProfileResult>("im_profile_save", { profile, expectedRevision }),
+  deleteProfile: (profileId: string, expectedRevision: number) => tauriInvoke<ImWorkspace>("im_profile_delete", { profileId, expectedRevision }),
+  applyProfile: (profileId: string, expectedRevision: number) => tauriInvoke<ImProfileResult>("im_profile_apply", { profileId, expectedRevision }),
   apply: (req: { bots: unknown[]; workspaceRevision: number }) => tauriInvoke<ImRuntimeStatus>("im_runtime_apply", { req }),
   status: () => tauriInvoke<ImRuntimeStatus>("im_runtime_status"),
   restart: (accountId: string) => tauriInvoke<ImRuntimeStatus>("im_runtime_restart", { accountId }),
