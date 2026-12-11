@@ -97,22 +97,25 @@ pub(crate) fn enabled_skill_block(workspace: &Value, profile: &Value, repo: &str
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let mut out = String::new();
+    let mut sections = Vec::new();
+    let mut used = 0;
     for skill in list_skills(Some(workspace), Some(repo)) {
         if !skill.enabled || !names.iter().any(|n| n.as_str() == Some(&skill.name)) {
             continue;
         }
         let body: String = skill.body.chars().take(8000).collect();
-        let piece = format!("\n### 技能 {} · {}\n{}\n", skill.name, skill.source, body);
-        if out.chars().count() + piece.chars().count() > 24_000 {
+        let piece = format!("### 技能 {} · {}\n{}", skill.name, skill.source, body);
+        let chars = piece.chars().count() + if sections.is_empty() { 0 } else { 2 };
+        if used + chars > 24_000 {
             break;
         }
-        out.push_str(&piece);
+        used += chars;
+        sections.push(piece);
     }
-    if out.is_empty() {
-        out
+    if sections.is_empty() {
+        String::new()
     } else {
-        format!("\n【本能力方案启用的技能】\n{out}")
+        format!("\n\n【本能力方案启用的技能】\n{}", sections.join("\n\n"))
     }
 }
 
@@ -439,6 +442,18 @@ mod tests {
         assert!(!block.contains("### 技能 code-analysis"));
         assert!(block.contains("### 技能 document-research"));
         assert!(builtins().len() >= 6);
+    }
+
+    #[test]
+    fn enabled_skill_layout_separates_sections_without_heading_body_gaps() {
+        let body="第一行\n\n技能正文内部空行保留";
+        let workspace=json!({"skills":[{"name":"layout-a","description":"a","body":body,"source":"custom","enabled":true},{"name":"layout-b","description":"b","body":"第二个技能正文","source":"custom","enabled":true}]});
+        let profile=json!({"skillNames":["layout-a","layout-b"]});
+        let block=enabled_skill_block(&workspace,&profile,"");
+        assert!(block.starts_with("\n\n【本能力方案启用的技能】\n### 技能 layout-a · custom\n第一行"),"{block}");
+        assert!(block.contains(body));
+        assert!(block.contains("保留\n\n### 技能 layout-b · custom\n第二个技能正文"),"{block}");
+        assert!(!block.ends_with('\n'),"host block must not add a trailing empty paragraph");
     }
     #[test]
     fn file_skill_edits_are_canonical_scoped_and_preserve_metadata_and_full_body() {

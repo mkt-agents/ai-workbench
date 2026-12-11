@@ -65,3 +65,7 @@ Browser 插件未提供，使用已安装 Playwright 和 Edge，以 Vite 本地�
 ## 提示词去重与间隔（2026-12-11）
 
 红绿回归复现DSH首用户块追加通道提示。修复后wecom_orchestrator定向40通过，全量cargo test1420通过/0失败/18忽略，含两引擎唯一通道说明、用户与证据保持原样、各节空行、企微媒体规则和原安全约束保留。日志 .build-tmp/prompt-dedup-red.log、prompt-dedup-focused.log、prompt-dedup-full.log。未通过模型真实调用验收，不修改历史消息。
+
+## 提示词紧凑间隔（2026-12-11）
+
+标题下一行正文、仅章节间一个空行；技能块连接统一，技能正文内部空行保留。先复现旧formatter多加标题后空行，再修复；全量cargo test1422通过/0失败/18忽略。新增宿主格式幂等/标题衔接和技能块边界测试，通道说明仍只一份。证据 .build-tmp/prompt-layout-red.log / prompt-layout-full.log，未修改历史任务正文。

@@ -2543,12 +2543,12 @@ fn capability_card(_engine: &str, mode: &str, doc_dir: &str, oap_ready: bool) ->
     // 两个小节：能力清单 + 回答方式。外层标题（【回答指引】）由 `guidance_block` 统一加，
     // 避免与调用方标题并列连排。
     format!(
-        "【可用能力】\n\n\
+        "【可用能力】\n\
 - 文档：工作区 `{doc_dir}/`（grep / read_file）\n\
 - 代码：工作区源码（read_file / grep / symbols）\n\
 - {logs}\n\
 \n\
-【回答方式】\n\n\
+【回答方式】\n\
 - {preference}\n\
 - 把用户原话当作唯一需求；自行决定查什么、查几次；缺关键信息先向用户追问，不要空壳结论。"
     )
@@ -2557,7 +2557,7 @@ fn capability_card(_engine: &str, mode: &str, doc_dir: &str, oap_ready: bool) ->
 /// 能力卡 + 用户增强提示 → 一个「回答指引」块。
 /// 标题只出现一次；增强提示自带 `【增强提示】` 小节与来源元数据，空行分隔。
 fn guidance_block(card: &str, enhance: &str) -> String {
-    let mut out = format!("【回答指引】\n\n{}", card.trim());
+    let mut out = format!("【回答指引】\n{}", card.trim());
     let enhance = enhance.trim_start();
     if !enhance.is_empty() {
         out.push_str("\n\n");
@@ -2588,9 +2588,8 @@ fn prompt_paragraphs(text: &str) -> String {
     for line in text.trim().lines() {
         let heading = line.starts_with('【') && line.ends_with('】');
         if heading && !lines.is_empty() && lines.last() != Some(&"") { lines.push(""); }
-        if line.is_empty() && lines.last() == Some(&"") { continue; }
+        if line.is_empty() && lines.last().is_none_or(|previous| previous.is_empty() || previous.starts_with('【') && previous.ends_with('】')) { continue; }
         lines.push(line);
-        if heading { lines.push(""); }
     }
     while lines.last() == Some(&"") { lines.pop(); }
     lines.join("\n")
@@ -2601,7 +2600,7 @@ fn prompt_paragraphs(text: &str) -> String {
 fn text_channel_rules(text: &str) -> String {
     let mut out = text.lines().filter(|line| !line.contains("WECOM_ATTACH:")
         && !line.contains("入站图由宿主解密") && line.trim() != "【媒体与附件】").collect::<Vec<_>>().join("\n");
-    out.push_str("\n\n【当前通道】\n\n仅支持私聊文本收发；不支持群聊、图片、文件上传或交互卡片。生成的文件可说明工作区相对路径，不得声称已发送附件。");
+    out.push_str("\n\n【当前通道】\n仅支持私聊文本收发；不支持群聊、图片、文件上传或交互卡片。生成的文件可说明工作区相对路径，不得声称已发送附件。");
     out
 }
 
@@ -3814,7 +3813,7 @@ mod tests {
         assert_eq!(joined.matches("【当前通道】").count(),1,"{joined}");
         assert!(!joined.contains("【媒体与附件】"),"text-only channel must not leave an empty media heading: {joined}");
         assert!(!joined.contains("WECOM_ATTACH:"),"{joined}");
-        assert!(joined.contains("\n\n【路径与隐私】\n\n"),"host sections need clear paragraph spacing: {joined}");
+        assert!(joined.contains("\n\n【路径与隐私】\n只给"),"sections need a separating blank line, not a gap after the heading: {joined}");
     }
 
     #[test]
@@ -3826,8 +3825,8 @@ mod tests {
         assert_eq!(blocks.last().unwrap()["text"],format!("\n\n{evidence}"));
         let joined=blocks.iter().filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("");
         assert_eq!(joined.matches("【当前通道】").count(),1);
-        assert!(joined.contains("【回答指引】\n\n【可用能力】\n\n"));
-        assert!(joined.contains("\n\n【回答方式】\n\n"));
+        assert!(joined.contains("【回答指引】\n【可用能力】\n- 文档"));
+        assert!(joined.contains("\n\n【回答方式】\n- 模式偏好"));
         let system=tianji_system_prompt("私聊文本通道",&guidance,"额外指令",false);
         assert_eq!(system.matches("【当前通道】").count(),1);
         assert!(system.ends_with("\n\n额外指令"));
@@ -3845,9 +3844,26 @@ mod tests {
         let rules=blocks[1]["text"].as_str().unwrap();
         assert!(!rules.contains("【当前通道】"));
         for heading in ["【回复格式】","【路径与隐私】","【媒体与附件】","【企微渲染限制】","【安全与凭证】"] {
-            assert!(rules.contains(&format!("\n\n{heading}\n\n")),"heading spacing missing for {heading}: {rules}");
+            assert!(rules.contains(&format!("\n\n{heading}\n")),"section spacing missing for {heading}: {rules}");
+            assert!(!rules.contains(&format!("{heading}\n\n")),"heading should directly precede its body: {rules}");
         }
         assert!(rules.contains("WECOM_ATTACH:"));assert!(rules.contains("COS"));assert!(rules.contains("web_fetch"));
+    }
+
+    #[test]
+    fn host_prompt_layout_keeps_headings_attached_and_sections_separated() {
+        let input="\n【回复格式】\n\n正文一\n\n\n【路径与隐私】\n\n正文二\n\n";
+        let expected="【回复格式】\n正文一\n\n【路径与隐私】\n正文二";
+        assert_eq!(prompt_paragraphs(input),expected);
+        assert_eq!(prompt_paragraphs(expected),expected,"layout normalization must be idempotent");
+        let rules=reply_rules_for_transport(false);
+        for line in rules.lines().collect::<Vec<_>>().windows(2) {
+            if line[0].starts_with('【') && line[0].ends_with('】') {
+                assert!(!line[1].is_empty(),"unexpected empty line after {}",line[0]);
+            }
+        }
+        assert_eq!(rules.matches("【当前通道】").count(),1);
+        assert!(!rules.contains("\n\n\n"));
     }
 
     #[test]
