@@ -101,6 +101,8 @@ export type AiSceneModels = Partial<Record<AiScene, string>>;
  * 这里只存覆盖量；任何字段缺失/损坏都会被 `normalizeNavCustomization` 清洗回默认。
  */
 export interface NavCustomization {
+  /** 菜单默认布局迁移版本；保留用户迁移后的再次排序与换组。 */
+  layoutVersion?: number;
   /** 显示名覆盖：导航项用页签 id，分组用 `group:<分组 id>`；删除键 = 恢复默认文案。 */
   renames: Record<string, string>;
   /** 导航项 → 分组 id（覆盖默认分组）。 */

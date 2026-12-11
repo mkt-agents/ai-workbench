@@ -52,10 +52,25 @@ function dropLegacyItemRenameKeys(renames: Record<string, string>): Record<strin
 /** 清洗持久化数据：任何字段坏掉都退回默认布局的那部分，而不是崩掉。 */
 export function normalizeNavCustomization(raw: unknown): NavCustomization {
   const v = (raw ?? {}) as Record<string, unknown>;
+  const itemGroups = asRecord(v.itemGroups);
+  let itemOrder = asStringArray(v.itemOrder);
+  // Move the previous built-in placement once. Explicit custom-group choices
+  // remain user-owned, and later menu edits carry the version forward.
+  if (Number(v.layoutVersion ?? 0) < 1 && (!itemGroups.snippets || itemGroups.snippets === "collaboration")) {
+    delete itemGroups.snippets;
+    if (itemOrder.includes("ai-models") && itemOrder.includes("snippets")) {
+      itemOrder = itemOrder.filter(id => id !== "snippets");
+      itemOrder.splice(itemOrder.indexOf("ai-models") + 1, 0, "snippets");
+    } else if (itemOrder.includes("snippets")) {
+      // A partial old order cannot locate the anchor; let the default supply it.
+      itemOrder = itemOrder.filter(id => id !== "snippets");
+    }
+  }
   return {
+    layoutVersion: 1,
     renames: dropLegacyItemRenameKeys(asRecord(v.renames)),
-    itemGroups: asRecord(v.itemGroups),
-    itemOrder: asStringArray(v.itemOrder),
+    itemGroups,
+    itemOrder,
     groupOrder: asStringArray(v.groupOrder),
     customGroups: asStringArray(v.customGroups),
   };
