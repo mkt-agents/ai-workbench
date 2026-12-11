@@ -1,15 +1,19 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Bot, CircleAlert, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowUpRight, Bot, Check, CircleAlert, Copy, Layers3, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import type { ImAccount, ImRuntimeStatus, ImWorkspace } from "../../lib/im/types";
 import { imApi } from "../../lib/im/api";
 import { useConfirm } from "../ConfirmModal";
 import Select from "../Select";
 import ImAccountEditor from "./ImAccountEditor";
+import { useGlobalStore } from "../../core/store";
+import wecomIcon from "../../assets/im/wecom.svg";
+import weixinIcon from "../../assets/im/wechat.svg";
 
-export default function ImAccounts({ workspace, status, save, disabled, refresh }: {
+export default function ImAccounts({ workspace, status, save, disabled, refresh, onOpenProfile }: {
   workspace: ImWorkspace; status: ImRuntimeStatus | null; save: (workspace: ImWorkspace) => Promise<void>;
   disabled: boolean; refresh: () => Promise<void>;
+  onOpenProfile: (id: string) => void;
 }) {
   const { t } = useTranslation("imBot");
   const confirm = useConfirm();
@@ -19,10 +23,26 @@ export default function ImAccounts({ workspace, status, save, disabled, refresh 
   const [editing, setEditing] = useState<ImAccount | "new" | null>(null);
   const [working, setWorking] = useState("");
   const [error, setError] = useState("");
+  const [copied, setCopied] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout>>();
+  const copyToClipboard = useGlobalStore(state => state.invokeCopyToClipboard);
+  useEffect(() => () => clearTimeout(copiedTimer.current), []);
+  useEffect(() => {
+    const searchShortcut = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || editing || (event.target as HTMLElement | null)?.closest("input, textarea, [contenteditable=true], [role=combobox], .mp-menu")) return;
+      event.preventDefault(); searchRef.current?.focus();
+    };
+    window.addEventListener("keydown", searchShortcut); return () => window.removeEventListener("keydown", searchShortcut);
+  }, [editing]);
+  const copyIdentity = async (account: ImAccount) => {
+    try { await copyToClipboard(account.credentials.botId); setCopied(account.id); clearTimeout(copiedTimer.current); copiedTimer.current = setTimeout(() => setCopied(""), 1800); }
+    catch (cause) { setError(String(cause)); }
+  };
   const statuses = useMemo(() => new Map(status?.bots.map(bot => [bot.accountId, bot]) ?? []), [status]);
   const profiles = useMemo(() => new Map(workspace.profiles.map(profile => [profile.id, profile])), [workspace.profiles]);
   const filtered = workspace.accounts.filter(account => {
-    const state = statuses.get(account.id)?.state || (account.enabled ? "stopped" : "disabled");
+    const state = account.enabled ? statuses.get(account.id)?.state || "stopped" : "disabled";
     return (!channel || account.channel === channel) && (!stateFilter || (stateFilter === "enabled" ? account.enabled : stateFilter === "disabled" ? !account.enabled : state === stateFilter))
       && `${account.name} ${account.credentials.botId} ${profiles.get(account.profileId)?.name ?? ""}`.toLowerCase().includes(search.toLowerCase());
   });
@@ -35,11 +55,12 @@ export default function ImAccounts({ workspace, status, save, disabled, refresh 
     await act(account.id, () => save({ ...workspace, accounts: workspace.accounts.filter(item => item.id !== account.id) }));
   };
   return <>
-    <div className="im-section-head"><div><h2>{t("tabs.accounts")}</h2><p>{t("accounts.description")}</p></div><button className="btn btn-primary" disabled={disabled} onClick={() => setEditing("new")}><Plus size={14} />{t("accounts.add")}</button></div>
-    <div className="im-toolbar"><label className="im-search"><Search size={14} /><input aria-label={t("accounts.search")} placeholder={t("accounts.search")} value={search} onChange={event => setSearch(event.target.value)} /></label>
-      <Select aria-label={t("accounts.channel")} value={channel} onValueChange={setChannel}><option value="">{t("allChannels")}</option><option value="wecom">{t("channels.wecom")}</option><option value="weixin">{t("channels.weixin")}</option></Select>
-      <Select aria-label={t("accounts.status")} value={stateFilter} onValueChange={setStateFilter}><option value="">{t("allStatuses")}</option><option value="connected">{t("states.connected")}</option><option value="enabled">{t("enabled")}</option><option value="disabled">{t("disabled")}</option><option value="degraded">{t("states.degraded")}</option></Select>
+    <div className="im-section-head im-account-section-head"><div><h2>{t("polish.connectedBots")}<span className="im-section-count">{workspace.accounts.length}</span></h2><p>{t("polish.accountHint")}</p></div><button className="btn btn-primary btn-small" disabled={disabled} onClick={() => setEditing("new")}><Plus size={14} />{t("accounts.add")}</button></div>
+    <div className="im-account-toolbar"><div className="im-channel-tabs" role="group" aria-label={t("accounts.channel")}>{(["", "wecom", "weixin"] as const).map(value => <button key={value} type="button" disabled={disabled} aria-pressed={channel === value} className={channel === value ? "is-active" : ""} onClick={() => setChannel(value)}>{value ? <img src={value === "wecom" ? wecomIcon : weixinIcon} alt="" /> : <Bot size={14} />}<span>{t(value ? `channels.${value}` : "allChannels")}</span><b>{workspace.accounts.filter(account => !value || account.channel === value).length}</b></button>)}</div>
+      <div className="im-account-filter-tools"><label className="im-search"><Search size={14} /><input ref={searchRef} aria-label={t("accounts.search")} placeholder={t("accounts.search")} value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => { if (event.key === "Escape" && !event.nativeEvent.isComposing) setSearch(""); }} />{search ? <button type="button" aria-label={t("polish.clearSearch")} onClick={() => { setSearch(""); searchRef.current?.focus(); }}><X size={12} /></button> : <kbd aria-hidden="true">/</kbd>}</label>
+      <Select aria-label={t("accounts.status")} value={stateFilter} onValueChange={setStateFilter}><option value="">{t("allStatuses")}</option><option value="connected">{t("states.connected")}</option><option value="enabled">{t("enabled")}</option><option value="disabled">{t("disabled")}</option><option value="degraded">{t("states.degraded")}</option></Select></div>
     </div>
+    {search || stateFilter || channel ? <div className="im-filter-feedback"><span>{t("polish.results", { count: filtered.length })}</span><button type="button" onClick={() => { setSearch(""); setStateFilter(""); setChannel(""); }}>{t("polish.resetFilters")}</button></div> : null}
     {error ? <div className="im-alert" role="alert">{error}</div> : null}
     {!workspace.profiles.length ? <div className="im-callout"><ShieldCheck size={17} /><div><strong>{t("accounts.profileFirst")}</strong><p>{t("accounts.profileFirstHint")}</p></div></div> : null}
     {!filtered.length ? <div className="im-empty"><Bot size={34} /><h3>{t(workspace.accounts.length ? "noMatches" : "accounts.empty")}</h3><p>{t(workspace.accounts.length ? "changeFilters" : "accounts.emptyHint")}</p>{!workspace.accounts.length ? <button className="btn btn-primary" disabled={disabled} onClick={() => setEditing("new")}><Plus size={14} />{t("accounts.add")}</button> : null}</div> : <div className="im-account-grid">
@@ -48,12 +69,13 @@ export default function ImAccounts({ workspace, status, save, disabled, refresh 
         const state = !account.enabled ? "disabled" : runtime?.state || "stopped";
         const profile = profiles.get(account.profileId);
         const accountBusy = disabled || !!working;
-        return <article className="im-account-card" key={account.id}>
-          <div className="im-account-top"><div className={`im-channel-mark is-${account.channel}`}><Bot size={21} /></div><div className="im-account-title"><h3 title={account.name}>{account.name}</h3><span>{t(`channels.${account.channel}`)}</span></div><span className={`im-state is-${state === "connected" ? "online" : state === "degraded" || state === "error" ? "error" : "idle"}`} title={runtime?.detail}><i />{t(`states.${state}`, { defaultValue: state })}</span></div>
-          <dl className="im-account-details"><div><dt>{t("accounts.profile")}</dt><dd>{profile?.name || t("accounts.missingProfile")}</dd></div><div><dt>{t("accounts.identity")}</dt><dd className="im-mono" title={account.credentials.botId}>{account.credentials.botId || t("accounts.unbound")}</dd></div><div><dt>{t("accounts.access")}</dt><dd>{t(`policies.${account.access.dmPolicy}`, { defaultValue: account.access.dmPolicy })}{account.channel === "wecom" ? ` · ${t("accounts.group")} ${t(`policies.${account.access.groupPolicy}`, { defaultValue: account.access.groupPolicy })}` : ""}</dd></div></dl>
+        return <article className={`im-account-card${state === "connected" ? " is-connected" : !account.enabled ? " is-disabled" : ""}`} key={account.id}>
+          <div className="im-account-top"><div className={`im-channel-mark is-${account.channel}`}><img src={account.channel === "wecom" ? wecomIcon : weixinIcon} alt="" /></div><div className="im-account-title"><h3 title={account.name}>{account.name}</h3><span>{t(`channels.${account.channel}`)}</span></div><span className={`im-state is-${state === "connected" ? "online" : state === "degraded" || state === "error" ? "error" : "idle"}`} title={runtime?.detail}><i />{t(`states.${state}`, { defaultValue: state })}</span></div>
+          <button type="button" className="im-profile-binding" disabled={!profile || accountBusy} onClick={() => profile && onOpenProfile(profile.id)}><Layers3 size={15} /><span><small>{t("accounts.profile")}</small><strong>{profile?.name || t("accounts.missingProfile")}</strong></span><ArrowUpRight size={13} /></button>
+          <dl className="im-account-details"><div><dt>{t("accounts.access")}</dt><dd title={t(`policies.${account.access.dmPolicy}`)}>{t(`policies.${account.access.dmPolicy}`, { defaultValue: account.access.dmPolicy })}{account.channel === "wecom" ? ` · ${t("accounts.group")} ${t(`policies.${account.access.groupPolicy}`, { defaultValue: account.access.groupPolicy })}` : ""}</dd></div><div><dt>{t("accounts.identity")}</dt><dd className="im-account-identity"><code title={account.credentials.botId}>{account.credentials.botId || t("accounts.unbound")}</code><button type="button" disabled={!account.credentials.botId} title={t(copied === account.id ? "copied" : "polish.copyIdentity")} aria-label={`${t("polish.copyIdentity")} ${account.name}`} onClick={() => void copyIdentity(account)}>{copied === account.id ? <Check size={12} /> : <Copy size={12} />}</button></dd></div></dl>
           {runtime?.lastError ? <p className="im-card-error"><CircleAlert size={13} />{runtime.lastError}</p> : null}
-          <div className="im-account-capacity"><span>{t("accounts.jobs")} <b>{runtime?.activeJobs ?? 0}</b> / {runtime?.maxJobs ?? profile?.config.maxJobs ?? 2}</span><span>{t("accounts.waiting")} <b>{runtime?.waitingJobs ?? 0}</b></span><span>{profile?.config.engine === "dsh" ? "DSH" : t("tianji")}</span></div>
-          <footer><label className="toggle" title={t(account.enabled ? "disable" : "enable")}><input aria-label={`${account.name} ${t("enabled")}`} type="checkbox" checked={account.enabled} disabled={accountBusy || !profile || !account.credentials.botId} onChange={event => { const enabled = event.target.checked; void act(account.id, () => save({ ...workspace, accounts: workspace.accounts.map(item => item.id === account.id ? { ...item, enabled } : item) })); }} /><span className="toggle-slider" /></label><div className="im-actions"><button className="btn btn-secondary btn-small" disabled={accountBusy} onClick={() => setEditing(account)}><Pencil size={12} />{t("manage")}</button><button className="btn btn-ghost btn-small" title={t("accounts.restart")} aria-label={`${t("accounts.restart")} ${account.name}`} disabled={accountBusy || !account.enabled} onClick={() => void act(account.id, async () => { await imApi.restart(account.id); await refresh(); })}><RefreshCw size={13} /></button><button className="btn btn-ghost btn-small im-danger" title={t("remove")} aria-label={`${t("remove")} ${account.name}`} disabled={accountBusy} onClick={() => void remove(account)}><Trash2 size={13} /></button></div></footer>
+          <div className="im-account-capacity"><div><span>{t("accounts.jobs")}</span><strong>{runtime?.activeJobs ?? 0}<small> / {runtime?.maxJobs ?? profile?.config.maxJobs ?? 2}</small></strong></div><div><span>{t("accounts.waiting")}</span><strong>{runtime?.waitingJobs ?? 0}</strong></div><span className="im-engine-tag">{profile?.config.engine === "dsh" ? "DSH" : t("tianji")}</span></div>
+          <footer><label className="im-account-enable"><span className="toggle" title={t(account.enabled ? "disable" : "enable")}><input aria-label={`${account.name} ${t("enabled")}`} type="checkbox" checked={account.enabled} disabled={accountBusy || !profile || !account.credentials.botId} onChange={event => { const enabled = event.target.checked; void act(account.id, () => save({ ...workspace, accounts: workspace.accounts.map(item => item.id === account.id ? { ...item, enabled } : item) })); }} /><span className="toggle-slider" /></span><span>{t(account.enabled ? "enabled" : "disabled")}</span></label><div className="im-actions"><button className="btn btn-secondary btn-small" disabled={accountBusy} onClick={() => setEditing(account)}><Pencil size={12} />{t("manage")}</button><button className="btn btn-ghost btn-small im-card-icon-btn" title={t("accounts.restart")} aria-label={`${t("accounts.restart")} ${account.name}`} disabled={accountBusy || !account.enabled} onClick={() => void act(account.id, async () => { await imApi.restart(account.id); await refresh(); })}><RefreshCw size={13} className={working === account.id ? "spin" : ""} /></button><button className="btn btn-ghost btn-small im-card-icon-btn im-card-delete" title={t("remove")} aria-label={`${t("remove")} ${account.name}`} disabled={accountBusy} onClick={() => void remove(account)}><Trash2 size={13} /></button></div></footer>
         </article>;
       })}
     </div>}

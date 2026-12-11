@@ -25,6 +25,7 @@ export default function ImBotPage() {
   const saveWorkspace = useImStore(state => state.saveWorkspace);
   const apply = useImStore(state => state.apply);
   const [tab, setTab] = useState<Tab>(() => new URLSearchParams(window.location.hash.split("?")[1]).has("profile") ? "profiles" : "accounts");
+  const [profileToOpen, setProfileToOpen] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
@@ -48,20 +49,21 @@ export default function ImBotPage() {
   const enabled = workspace?.accounts.filter(account => account.enabled).length ?? 0;
   return <div className="im-page">
     <header className="im-page-head">
-      <div><div className="im-page-title"><Bot size={21} /><h1>{t("title")}</h1><span className="im-local"><ShieldCheck size={12} />{t("local")}</span></div><p>{t("subtitle")}</p></div>
-      <div className="im-head-actions"><span className="im-online-count"><i className={online ? "is-online" : ""} />{t("onlineCount", { online, total: enabled })}</span>
+      <div className="im-page-mark" aria-hidden="true"><Bot size={23} /></div><div className="im-page-heading"><div className="im-page-title"><h1>{t("polish.title")}</h1></div><p>{t("polish.subtitle")}</p></div>
+      <div className="im-head-actions">
         <button className="btn btn-secondary btn-small" onClick={() => openCapabilityCenter({ returnTo: "im-bots" })}><Blocks size={13} />{t("capabilityCenter")}</button>
-        <button className="btn btn-secondary btn-small" onClick={() => void refresh()} disabled={refreshing || loading} title={t("refresh")}><RefreshCw size={13} className={refreshing ? "spin" : ""} /><span>{t("refresh")}</span></button>
+        <button className="btn btn-secondary btn-small im-refresh" onClick={() => void refresh()} disabled={refreshing || loading} title={t("refresh")} aria-label={t("refresh")}><RefreshCw size={13} className={refreshing ? "spin" : ""} /></button>
       </div>
     </header>
     <nav className="im-tabs" aria-label={t("navigation")}>
-      {TABS.map(({ id, icon: Icon }) => <button type="button" key={id} className={tab === id ? "is-active" : ""} aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}><Icon size={15} /><span>{t(`tabs.${id}`)}</span>{id === "accounts" && workspace?.accounts.length ? <span className="im-tab-count">{workspace.accounts.length}</span> : null}</button>)}
+      <div className="im-tab-switch">{TABS.map(({ id, icon: Icon }) => <button type="button" key={id} className={tab === id ? "is-active" : ""} aria-current={tab === id ? "page" : undefined} onClick={() => { setTab(id); if (id !== "profiles") setProfileToOpen(null); }}><Icon size={14} /><span>{t(`tabs.${id}`)}</span>{id === "accounts" && workspace?.accounts.length ? <span className="im-tab-count">{workspace.accounts.length}</span> : id === "profiles" && workspace?.profiles.length ? <span className="im-tab-count">{workspace.profiles.length}</span> : null}</button>)}</div>
+      <div className="im-page-status"><span className="im-online-count"><i className={online ? "is-online" : ""} />{t("onlineCount", { online, total: enabled })}</span><span className="im-local"><ShieldCheck size={12} />{t("local")}</span></div>
     </nav>
     {actionError || error ? <div className="im-alert" role="alert">{actionError || error}</div> : null}
     <main className="im-content">
       {loading && !workspace ? <div className="im-empty"><RefreshCw className="spin" size={24} /><h2>{t("loading")}</h2></div> : !workspace ? <div className="im-empty"><h2>{t("loadFailed")}</h2><button className="btn btn-primary" onClick={() => void initialize().catch(cause => setActionError(String(cause)))}>{t("retry")}</button></div> : <>
-        {tab === "accounts" ? <ImAccounts workspace={workspace} status={status} save={save} disabled={busy} refresh={refreshStatus} /> : null}
-        {tab === "profiles" ? <ImProfiles workspace={workspace} save={save} disabled={busy} /> : null}
+        {tab === "accounts" ? <ImAccounts workspace={workspace} status={status} save={save} disabled={busy} refresh={refreshStatus} onOpenProfile={id => { setProfileToOpen(id); setTab("profiles"); }} /> : null}
+        {tab === "profiles" ? <ImProfiles workspace={workspace} save={save} disabled={busy} selectedProfileId={profileToOpen} /> : null}
         {tab === "runs" ? <ImRuns workspace={workspace} status={status} /> : null}
       </>}
     </main>

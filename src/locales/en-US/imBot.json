@@ -1,5 +1,17 @@
 {
   "capabilityCenter": "Capability Center",
+  "polish": {
+    "title": "IM bots",
+    "subtitle": "Connect your chats. Keep your local assistants within reach.",
+    "connectedBots": "Connected bots",
+    "accountHint": "Independent connections and access, with shared profiles.",
+    "clearSearch": "Clear search",
+    "copyIdentity": "Copy Bot ID",
+    "results": "{{count}} bots found",
+    "resetFilters": "Reset filters",
+    "profileLibrary": "Shared profiles",
+    "profileHint": "Configure once, share across your bots."
+  },
   "title": "IM BOT",
   "subtitle": "Bring local AI capabilities to WeCom, Weixin and your work tools.",
   "local": "Stored locally",

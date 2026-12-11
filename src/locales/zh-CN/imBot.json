@@ -1,5 +1,17 @@
 {
   "capabilityCenter": "能力中心",
+  "polish": {
+    "title": "IM 机器人",
+    "subtitle": "连接你的聊天工具，让本机助手随时协作。",
+    "connectedBots": "已接入机器人",
+    "accountHint": "独立连接与访问策略，共享你选择的能力方案。",
+    "clearSearch": "清除搜索",
+    "copyIdentity": "复制 Bot ID",
+    "results": "找到 {{count}} 台机器人",
+    "resetFilters": "重置筛选",
+    "profileLibrary": "共享方案",
+    "profileHint": "配置一次，多个机器人共同使用。"
+  },
   "title": "IM BOT",
   "subtitle": "把本机 AI 能力带到企微、微信和你的工作工具。",
   "local": "仅在本机保存",
