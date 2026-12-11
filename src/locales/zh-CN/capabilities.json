@@ -1,0 +1,289 @@
+{
+  "title": "能力中心",
+  "eyebrow": "AI 工作台 · 共享能力",
+  "subtitle": "在一处管理技能、业务连接与 MCP，供天玑和 BOT 选用。",
+  "navigation": "能力中心导航",
+  "resources": "能力资源",
+  "grants": "对外授权",
+  "local": "配置保存在本机",
+  "return": "返回来源",
+  "refresh": "刷新资源",
+  "add": "添加能力",
+  "all": "全部",
+  "save": "保存更改",
+  "saved": "能力已保存",
+  "delete": "删除",
+  "deleted": "能力已删除",
+  "dismiss": "关闭提示",
+  "retry": "重新加载",
+  "loading": "正在读取本机能力…",
+  "loadFailed": "无法读取能力资源",
+  "staleDraft": "本机配置已发生变化，当前草稿基于旧版本。请先保留需要的内容，再点击页面顶部的刷新重新读取。",
+  "search": "搜索名称、描述或工具",
+  "clearSearch": "清除搜索",
+  "clearFilters": "清除筛选",
+  "detailLabel": "能力详情",
+  "backToList": "返回能力列表",
+  "listCount": "{{count}} 项资源",
+  "listCaption": "选择以查看或编辑",
+  "usageCount": "{{count}} 处使用",
+  "kinds": {
+    "skill": "技能",
+    "connector": "连接器",
+    "mcp": "MCP"
+  },
+  "types": {
+    "skill": "技能",
+    "connector": "连接器",
+    "mcp": "MCP 服务"
+  },
+  "kindDescription": {
+    "skill": "可复用的任务指引",
+    "connector": "业务服务连接",
+    "mcp": "通过本机进程提供工具"
+  },
+  "addActions": {
+    "skill": "新建技能",
+    "import-skill": "导入技能文件",
+    "connector": "添加连接器",
+    "mcp": "添加 MCP 服务"
+  },
+  "filter": {
+    "kind": "资源类型",
+    "source": "来源",
+    "status": "状态",
+    "workspace": "工作区",
+    "allSources": "全部来源",
+    "allStatuses": "全部状态",
+    "allWorkspaces": "全局与所有工作区"
+  },
+  "status": {
+    "available": "可用",
+    "disabled": "已停用",
+    "missing": "来源缺失",
+    "configured": "已配置",
+    "incomplete": "配置不完整",
+    "failed": "检查失败",
+    "unverified": "未检查",
+    "verified": "已验证"
+  },
+  "statuses": {
+    "available": "可用",
+    "disabled": "已停用",
+    "missing": "来源缺失",
+    "configured": "已配置",
+    "incomplete": "配置不完整",
+    "failed": "检查失败",
+    "unverified": "未检查",
+    "verified": "已验证"
+  },
+  "sources": {
+    "builtin": "内置",
+    "custom": "自定义",
+    "project": "项目",
+    "global": "全局",
+    "stdio": "本机 stdio",
+    "skywalking": "SkyWalking",
+    "wecom-business": "企微业务",
+    "notification": "消息通知"
+  },
+  "connectorKinds": {
+    "skywalking": "SkyWalking 日志与链路",
+    "wecom-business": "企业微信业务",
+    "notification": "消息通知"
+  },
+  "environment": {
+    "test": "测试环境",
+    "prod": "生产环境"
+  },
+  "empty": {
+    "title": "让 AI 用上你的能力",
+    "hint": "新建任务技能，或连接本机 MCP 与业务服务。添加后可在天玑和 BOT 方案中选用。",
+    "filteredTitle": "没有匹配的能力",
+    "filteredHint": "试试其他关键词，或清除来源与状态筛选。",
+    "detailTitle": "选择一项能力",
+    "detailHint": "查看配置、提供的工具以及正在使用它的位置。",
+    "missingTitle": "未找到这项能力",
+    "missingHint": "它可能已被删除，或属于其他工作区。请从列表重新选择。"
+  },
+  "unsaved": {
+    "title": "放弃未保存的更改？",
+    "message": "当前详情有未保存的更改，离开后将丢失。",
+    "discard": "放弃更改"
+  },
+  "impact": {
+    "saveTitle": "确认更新共享能力",
+    "saveMessage": "“{{name}}”被以下位置使用，保存后将使用新的配置：",
+    "applyHint": "只更新受影响且已运行的 BOT；未运行的 BOT 保持停止。",
+    "deleteTitle": "确认删除能力",
+    "deleteMessage": "将删除“{{name}}”。",
+    "detachHint": "以上位置的引用会同时解除。删除与解绑一并保存，只更新受影响且已运行的 BOT。",
+    "deleteHint": "删除后将无法在方案中选用这项能力。",
+    "detachDelete": "解除引用并删除"
+  },
+  "application": {
+    "applied": "已更新 {{count}} 个运行中的 BOT",
+    "appliedNames": "已更新运行中的 BOT：{{names}}",
+    "notRunning": "保持停止：{{names}}",
+    "failed": "{{name}} 更新失败：{{message}}"
+  },
+  "picker": {
+    "manage": "管理能力",
+    "empty": "尚无可选能力，先前往能力中心添加。",
+    "missing": "引用的能力已缺失，请重新选择或解除引用。",
+    "unbind": "解除引用"
+  },
+  "detail": {
+    "title": "能力详情",
+    "emptyTitle": "选择一项能力",
+    "emptyHint": "在左侧查看技能、连接器和 MCP，或添加新能力。",
+    "enabled": "启用（保存后生效）",
+    "unsaved": "未保存",
+    "cancel": "取消",
+    "delete": "删除",
+    "save": "保存",
+    "saving": "保存中…",
+    "refresh": "刷新",
+    "saved": "配置已保存",
+    "saveHint": "草稿仅在点击保存后生效。",
+    "tabsLabel": "能力详情页签",
+    "discardTitle": "放弃当前草稿？",
+    "discardConfirm": "当前修改尚未保存，继续会放弃这些修改。",
+    "discard": "放弃修改",
+    "new": {
+      "skill": "新建技能",
+      "connector": "新建连接器",
+      "mcp": "新建 MCP 服务"
+    },
+    "type": {
+      "skill": "技能",
+      "connector": "连接器",
+      "mcp": "第三方 MCP"
+    },
+    "tabs": {
+      "config": "配置",
+      "capabilities": "提供能力",
+      "usages": "使用位置"
+    },
+    "noTools": "暂无工具声明",
+    "noUsages": "暂未被使用",
+    "openUsage": "查看",
+    "usageHint": "以下来自当前配置中的真实引用关系。",
+    "usageKinds": {
+      "profile": "能力方案",
+      "bot": "BOT 账号",
+      "tianji": "天玑",
+      "reverseDoc": "逆向工程文档",
+      "grant": "对外授权"
+    },
+    "secret": {
+      "kept": "已保存的凭据将被保留。替换或清除后仍需保存配置。",
+      "empty": "尚未设置凭据。输入后点击「使用此凭据」，再保存配置。",
+      "placeholder": "输入新的凭据",
+      "use": "使用此凭据",
+      "replace": "替换",
+      "clear": "清除",
+      "clearTitle": "清除此凭据？",
+      "clearConfirm": "清除「{{name}}」后，点击保存才会从本机配置中移除。相关能力可能暂时无法使用。",
+      "pending": "请先点击「使用此凭据」或取消替换，再保存配置。"
+    },
+    "skill": {
+      "name": "技能名称",
+      "nameHint": "1–80 个字母、数字、下划线、点或连字符；已有技能名称不可更改。",
+      "description": "说明",
+      "tools": "允许使用的工具",
+      "toolsHint": "以逗号或空格分隔；这是技能声明，实际可用工具仍受权限和绑定资源限制。",
+      "path": "来源文件",
+      "body": "技能正文",
+      "builtinHint": "内置技能正文只读，可复制为自定义技能后编辑。启用状态可单独保存。",
+      "fileHint": "保存会更新该来源的 SKILL.md 文件。",
+      "bodyHint": "填写完整 Markdown 指令。",
+      "import": "导入 SKILL.md",
+      "export": "导出 SKILL.md",
+      "copy": "复制为自定义",
+      "capabilitiesHint": "技能的 allowed-tools 声明；不代表额外授予执行权限。",
+      "checkHint": "只检查技能来源和正文，不运行技能。",
+      "sources": {
+        "builtin": "内置",
+        "custom": "自定义",
+        "project": "项目文件",
+        "global": "全局文件"
+      }
+    },
+    "connector": {
+      "name": "连接器名称",
+      "kind": "连接器类型",
+      "kinds": {
+        "skywalking": "SkyWalking 日志",
+        "wecom-business": "企业微信业务",
+        "notification": "通知 Webhook"
+      },
+      "environment": "环境",
+      "test": "测试",
+      "production": "生产",
+      "timezone": "时区偏移（分钟）",
+      "timezoneHint": "相对 UTC 的分钟数，例如中国标准时间为 480；留空使用默认值。",
+      "address": "SkyWalking GraphQL 地址",
+      "header": "鉴权请求头",
+      "corpId": "企业 ID（Corp ID）",
+      "corpSecret": "应用凭据（Corp Secret）",
+      "service": "通知平台",
+      "services": {
+        "wecom": "企业微信",
+        "feishu": "飞书",
+        "dingtalk": "钉钉"
+      },
+      "webhook": "Webhook 地址",
+      "checkHint": "仅校验本机配置完整性，不连接业务 API，不发送通知，不表示服务在线。",
+      "productionHint": "这是生产环境连接器；保存前请核对地址与凭据。"
+    },
+    "mcp": {
+      "name": "服务名称",
+      "nameHint": "使用英文字母、数字和下划线；会组成模型看到的工具名称。",
+      "transport": "传输协议",
+      "command": "启动命令",
+      "args": "命令参数",
+      "argsHint": "按命令行格式填写，带空格的路径用引号包住。",
+      "checkHint": "手动测试会启动服务并完成 initialize 与 tools/list，只列工具，不调用业务工具。",
+      "toolsHint": "此处仅展示最近一次通过测试返回的工具列表。修改配置后需重新测试。",
+      "import": "导入 MCP JSON",
+      "chooseImport": "选择要导入的服务",
+      "importOneHint": "本次只导入选中的条目，保存后可继续导入其它服务。"
+    },
+    "tools": {
+      "skywalking": "只读查询日志、调用链和服务指标。",
+      "notification": "这是通知投递配置，不直接增加模型工具。",
+      "connectorHint": "下列为此连接器可支持的已知工具，实际使用仍受方案绑定和权限限制。"
+    },
+    "check": {
+      "title": "最近检查",
+      "checkedAt": "检查时间：{{time}}",
+      "notChecked": "当前配置尚未检查。",
+      "saveFirst": "当前存在草稿，请先保存再检查。",
+      "testMcp": "测试并列出工具",
+      "validate": "检查配置"
+    },
+    "validation": {
+      "name": "请填写名称。",
+      "skillName": "技能名称须为 1–80 个字母、数字、下划线、点或连字符。",
+      "body": "请填写技能正文。",
+      "duplicateSkill": "此技能名称已存在，请选择另一个名称。",
+      "address": "请填写 SkyWalking 地址。",
+      "corpId": "请填写企业 ID。",
+      "timezone": "时区偏移必须为 -720 至 840 之间的整数。",
+      "mcpName": "MCP 名称只能包含英文字母、数字和下划线。",
+      "mcpFields": "MCP 名称、命令和参数须为单行，且每项不超过 32,000 字符。",
+      "command": "请填写启动命令。",
+      "duplicateMcp": "此 MCP 名称已存在，请选择另一个名称。"
+    },
+    "importErrors": {
+      "skillFrontmatter": "SKILL.md 必须包含有效的 YAML 头部及 name、description 字段。",
+      "mcpJson": "MCP 配置不是有效的 JSON。",
+      "mcpEntries": "请提供包含命名服务条目的 mcpServers 对象，每项必须有 command。",
+      "mcpEnvironment": "当前不支持导入 env 或 envFile；请先移除这些字段并在本机配置所需环境变量。",
+      "mcpTransport": "当前仅支持 stdio MCP，不支持 URL、SSE 或 HTTP 传输。",
+      "mcpArguments": "MCP args 必须是字符串数组。",
+      "mcpFields": "MCP 条目包含当前不支持的字段；请移除后重新导入，避免配置被静默丢弃。"
+    }
+  }
+}

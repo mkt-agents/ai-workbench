@@ -121,12 +121,10 @@ fn profile_request(
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let mcp: Vec<Value> = if settings["agentMcpEnabled"] == false {
-        vec![]
-    } else {
-        servers.iter().filter(|server| server["enabled"].as_i64() != Some(0) && allowed.iter().any(|id| id == &server["id"]) && !crate::im_services::is_self_bridge(text(server,"command"),text(server,"args")))
-            .map(|server| json!({"name":server["name"],"command":server["command"],"args":server["args"]})).collect()
-    };
+    // Desktop Tianji's switch belongs to desktop sessions. BOT profiles own
+    // their explicit bindings; only resource availability filters those IDs.
+    let mcp: Vec<Value> = servers.iter().filter(|server| server["enabled"].as_i64() != Some(0) && allowed.iter().any(|id| id == &server["id"]) && !crate::im_services::is_self_bridge(text(server,"command"),text(server,"args")))
+        .map(|server| json!({"name":server["name"],"command":server["command"],"args":server["args"]})).collect();
     let skill_block = crate::im_services::enabled_skill_block(workspace, profile, repo);
     let agent = selected.filter(|_| engine == "tianji" || text(config,"docgenEngine") == "tianji").map(|model| -> Result<Value,String> {
         let protocol = |row:&Value| if text(row,"provider")=="anthropic" {"anthropic"} else {"openai"};
@@ -142,7 +140,7 @@ fn profile_request(
             "subagents":settings["agentSubagents"] == true,"parallelReads":settings["agentParallelReads"] != false,
             "retries":settings["agentRetries"] != false,"grepIgnore":settings["agentGrepIgnore"] != false,"planFirst":settings["agentPlanFirst"] == true,
             "contextTokens":settings["agentContextTokens"].as_u64().unwrap_or(0),"resultCap":settings["agentResultCap"].as_u64().unwrap_or(0),
-            "anthropicStream":settings["agentAnthropicStream"] != false,"mcpEnabled":settings["agentMcpEnabled"] != false,"mcp":mcp,"systemExtra":""}))
+            "anthropicStream":settings["agentAnthropicStream"] != false,"mcpEnabled":true,"mcp":mcp,"systemExtra":""}))
     }).transpose()?;
     let mut request = json!({"enabled":true,"botId":"","botSecret":"","botDisplayName":profile["name"],"engine":engine,
         "permission":permission,"workspace":repo,"dshModel":text(config,"dshModel"),"dshEffort":text(config,"dshEffort"),
@@ -263,6 +261,23 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["safe"]
         );
+    }
+    #[test]
+    fn desktop_mcp_switch_does_not_disable_explicit_bot_profile_resources() {
+        let mut data=workspace();
+        data["profiles"][0]["config"]["engine"]=json!("tianji");
+        let models=vec![json!({"id":"one","name":"one","provider":"openai","api_key":"","base_url":"https://fixture.invalid","model":"one","is_default":1})];
+        let servers=vec![
+            json!({"id":"a","name":"bound","enabled":1,"command":"node","args":"fixture.cjs"}),
+            json!({"id":"b","name":"disabled","enabled":0,"command":"node","args":"disabled.cjs"}),
+            json!({"id":"unbound","name":"unbound","enabled":1,"command":"node","args":"unbound.cjs"}),
+        ];
+        let req=profile_request(&data,"p",&models,&servers,&json!({"agentMcpEnabled":false})).unwrap();
+        assert_eq!(req.mcp_enabled,Some(true));
+        assert_eq!(req.mcp.unwrap().iter().map(|server|server.name.as_str()).collect::<Vec<_>>(),["bound"]);
+        let agent=req.agent.unwrap();
+        assert!(agent.mcp_enabled);
+        assert_eq!(agent.mcp.iter().map(|server|server.name.as_str()).collect::<Vec<_>>(),["bound"]);
     }
     #[test]
     fn empty_profile_workspace_never_uses_ambient_desktop_selection() {

@@ -27,6 +27,8 @@ IM 页面现为 `ImBotPage.tsx` + `components/imBot/` 六入口，业务模型�
 
 ## 技术栈与目录
 
+能力中心增量（2026-12-11）：`capability-center` 在 AI 工作台模型广场后，全局管理技能/连接器/MCP 服务/对外授权。管理写入走 `capability_commands.rs` 类型化单项 API，沿用原存储与 ID；加载不启动 BOT，保存仅更新受影响且实际运行的实例。`ImBotPage` 只剩账号/方案/运行，`NetExtensionPanel` 只保留天玑 MCP 使用摘要和跳转。文件技能保存必须携带内容指纹，MCP 检查只 handshake+list、关闭独立进程。消费端统一技能目录并尊重停用，见 `docs/capability-center.md`。
+
 | 层 | 技术 |
 |---|---|
 | 前端 | React 18 + TypeScript 5.5 + Vite 5 |

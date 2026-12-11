@@ -347,7 +347,21 @@ fn capture_migration_backup(
 
 /// Revision zero also implements an atomic, once-only import: a second importer
 /// gets a conflict instead of replacing already migrated user data.
-pub(crate) fn save(conn: &mut Connection, mut workspace: Value) -> Result<Value, String> {
+pub(crate) fn save(conn: &mut Connection, workspace: Value) -> Result<Value, String> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let workspace = save_in_transaction(&tx, workspace)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(workspace)
+}
+
+/// The caller owns the transaction so resource rows and reference cleanup can
+/// commit with the same revision CAS as the authoritative workspace document.
+pub(crate) fn save_in_transaction(
+    tx: &rusqlite::Transaction<'_>,
+    mut workspace: Value,
+) -> Result<Value, String> {
     validate(&workspace)?;
     let expected = workspace["revision"].as_u64().unwrap() as i64;
     // This optional migration envelope is never kept in the live workspace or
@@ -356,10 +370,7 @@ pub(crate) fn save(conn: &mut Connection, mut workspace: Value) -> Result<Value,
         .as_object_mut()
         .and_then(|object| object.remove("legacySnapshot"));
     seal_secrets(&mut workspace)?;
-    let tx = conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    let previous = load(&tx)?;
+    let previous = load(tx)?;
     let current = previous
         .as_ref()
         .and_then(|w| w["revision"].as_i64())
@@ -374,13 +385,12 @@ pub(crate) fn save(conn: &mut Connection, mut workspace: Value) -> Result<Value,
     }
     workspace["revision"] = Value::from(current + 1);
     if previous.is_none() {
-        capture_migration_backup(&tx, &workspace, supplement)?;
+        capture_migration_backup(tx, &workspace, supplement)?;
     }
     let raw = serde_json::to_string(&workspace).map_err(|e| e.to_string())?;
     tx.execute("INSERT INTO im_workspace (id,revision,document,updated_at) VALUES (1,?1,?2,?3)
         ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,document=excluded.document,updated_at=excluded.updated_at",
         params![current + 1, raw, chrono::Utc::now().timestamp_millis()]).map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
     Ok(workspace)
 }
 

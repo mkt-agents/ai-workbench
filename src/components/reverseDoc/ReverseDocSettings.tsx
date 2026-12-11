@@ -18,6 +18,9 @@ import ModalTitleRow from "../ModalTitleRow";
 import GroupedSelect, { type GroupedSelectGroup } from "../GroupedSelect";
 import ReverseDocRepoPicker from "./ReverseDocRepoPicker";
 import ReverseDocWebhookField from "./ReverseDocWebhookField";
+import CapabilityResourcePicker from "../capabilities/CapabilityResourcePicker";
+import { openCapabilityCenter } from "../../lib/capabilities/navigation";
+import { useConfirm } from "../ConfirmModal";
 
 type WebhookEdits = Partial<Record<WebhookService, string>>;
 const SECTIONS = [
@@ -87,6 +90,7 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
   onSaved: (result: ReverseDocProject) => void;
 }) {
   const { t } = useTranslation("reverseDoc");
+  const confirm = useConfirm();
   const describeError = useInvokeErrorTranslator();
   const models = useGlobalStore((state) => state.aiModels);
   const bindings = useGlobalStore((state) => state.settings.aiSceneModels);
@@ -176,6 +180,16 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
     const value = normalizeDocgenPrompt(promptEdits[key] ?? draft[key]);
     return value === promptDefaults?.[key] ? "" : value;
   }
+
+  const allowManage = async () => {
+    if (busy || picking) return false;
+    const promptChanged = (["systemPrompt", "qualityPrompt"] as const).some(key => promptEdits[key] !== undefined && promptOverride(key) !== normalizeDocgenPrompt(initial[key]));
+    const credentialsChanged = Object.values(webhookEdits).some(value => value !== undefined);
+    const dirty = JSON.stringify(draft) !== JSON.stringify(initial) || promptChanged || credentialsChanged;
+    return !dirty || await confirm({ title: t("settings.manageDraftTitle"), message: t("settings.manageDraftMessage"), confirmText: t("settings.manageDiscard"), icon: "warning" });
+  };
+  const capabilityReturn = `reverse-docs?project=${encodeURIComponent(initial.id)}&settings=engine`;
+  const manageMcp = async () => { if (await allowManage()) openCapabilityCenter({ kind: "mcp", returnTo: capabilityReturn }); };
 
   const appendSource = async (path: string) => {
     const { sources, repoPath } = await reverseDoc.inspect(path);
@@ -370,17 +384,12 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
                 <h3 id={`${promptId}-caps`} className="rd-engine-group-title">{t("settings.group.capabilities")}</h3>
                 <p className="rd-engine-group-hint">{t("settings.capabilitiesHint")}</p>
                 <Field label={t("field.docSkill")} hint={t("settings.docSkillHint")}>
-                  <input
-                    className="input-field rd-code"
-                    aria-label={t("field.docSkill")}
-                    value={draft.docSkill ?? "reverse-doc"}
-                    placeholder="reverse-doc"
-                    onChange={(event) => patch("docSkill", event.target.value)}
-                  />
+                  <CapabilityResourcePicker kind="skill" single value={draft.docSkill ? [draft.docSkill] : ["reverse-doc"]} onChange={ids => patch("docSkill", ids[0] || "reverse-doc")} workspacePath={draft.repoPath} returnTo={capabilityReturn} disabled={busy || picking} onManage={allowManage} />
                 </Field>
                 <div className="rd-engine-toggles">
                   <Toggle label={t("field.gitTools")} hint={t("settings.gitToolsHint")} checked={draft.gitTools !== false} onChange={(value) => patch("gitTools", value)} />
                   <Toggle label={t("field.mcpEnabled")} hint={t("settings.mcpHint")} checked={draft.mcpEnabled !== false} onChange={(value) => patch("mcpEnabled", value)} />
+                  <button type="button" className="btn btn-secondary btn-small" disabled={busy || picking} onClick={() => void manageMcp()}>{t("settings.manageCapabilities")}</button>
                 </div>
               </section>
 

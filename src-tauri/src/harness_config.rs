@@ -379,7 +379,7 @@ pub fn harness_list_files(path: String, query: String) -> Result<Vec<String>, St
 
 /// 设置页「扩展」卡：列出一份工作区实际加载到的配置（来源、上下文/记忆长度、技能、hooks）。
 #[tauri::command]
-pub fn harness_config_load(path: String) -> Result<HarnessConfig, String> {
+pub fn harness_config_load(app: tauri::AppHandle, path: String) -> Result<HarnessConfig, String> {
     let raw = path.trim();
     let root = if raw.is_empty() {
         None
@@ -391,7 +391,9 @@ pub fn harness_config_load(path: String) -> Result<HarnessConfig, String> {
             return Err(format!("工作区不存在：{}", root.to_string_lossy()));
         }
     }
-    Ok(load(root.as_deref()))
+    let mut config=load(root.as_deref());
+    crate::im_services::apply_shared_skills(&app,root.as_deref(),&mut config)?;
+    Ok(config)
 }
 
 #[cfg(test)]

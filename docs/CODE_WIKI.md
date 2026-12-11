@@ -1567,3 +1567,7 @@ t('myKey')
 ## IM BOT 共享能力平台（2026-12 增量）
 
 前后端入口、SQLite 迁移、技能格式、MCP 命令与新通道接入以 [IM BOT 平台](im-bot-platform.md) 为当前事实。旧章节的企微单通道布局及 Node SkyWalking MCP 已被替代。
+
+## 能力中心（2026-12-11）
+
+全局资源服务、原存储身份保留、检查与实际使用范围见 [能力中心](capability-center.md)。IM 页旧技能/连接器管理已移除。

@@ -4013,6 +4013,7 @@ async fn agent_run_inner(
     } else {
         crate::harness_config::load(root.as_deref())
     };
+    if !evidence_only { crate::im_services::apply_shared_skills(&app,root.as_deref(),&mut harness_config)?; }
     if document_dir.is_some() {
         // 无人值守文档任务不能通过项目 hooks 执行任意脚本。
         harness_config.hooks.clear();

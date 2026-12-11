@@ -1,6 +1,6 @@
 # IM BOT 共享能力平台
 
-企微和微信共用本机运行内核。页面为「机器人 / 能力方案 / 技能库 / 连接器 / 运行记录 / MCP 接入」，实现入口为 `src/components/ImBotPage.tsx`，子组件在 `src/components/imBot/`。两种已接入通道均支持多账号；飞书与钉钉当前只有通知连接器，没有冒充完整机器人接入。
+企微和微信共用本机运行内核。BOT 页现为「机器人 / 能力方案 / 运行记录」，实现入口为 `src/components/ImBotPage.tsx`。技能、连接器、第三方 MCP 与对外授权已迁入全局 [能力中心](capability-center.md)。两种已接入通道均支持多账号；飞书与钉钉当前只有通知连接器，没有冒充完整机器人接入。
 
 ## 配置归属
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | 机器人账号 | 通道凭据、名称、启停、准入、配对、方案绑定 | `src/lib/im/types.ts`、`im_runtime.rs` |
 | 能力方案 | 引擎、模型、思考、权限、工作区、并发、回答方式、提示词、技能和工具资源引用 | `im_config.rs`、`ImProfileEditor.tsx` |
-| 连接器 | SkyWalking 测试/生产、企微业务 Corpid/应用 Secret、各平台通知地址 | `ImConnectors.tsx` |
+| 连接器 | SkyWalking 测试/生产、企微业务 Corpid/应用 Secret、各平台通知地址 | `CapabilityConnectorEditor.tsx` |
 | 技能 | 内置方法、自定义内容、项目/全局文件、启用状态 | `im_services.rs`、`harness_config.rs` |
 | MCP 客户端授权 | 允许的方案、连接器、具体工具、写权限和撤销时间 | `im_mcp.rs` |
 

@@ -563,6 +563,118 @@ fn validate_workspace_revision(
     Ok(())
 }
 
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProfileRefreshResult {
+    pub applied: Vec<String>,
+    pub failed: Vec<ProfileRefreshFailure>,
+    pub not_running: Vec<String>,
+}
+#[derive(Debug, Serialize)]
+pub(crate) struct ProfileRefreshFailure {
+    pub id: String,
+    pub message: String,
+}
+
+fn preserve_account_scope(next: &mut WecomApplyRequest, current: &WecomApplyRequest) {
+    next.enabled=current.enabled;
+    next.bot_id=current.bot_id.clone();
+    next.bot_secret=current.bot_secret.clone();
+    next.bot_display_name=current.bot_display_name.clone();
+    next.dm_policy=current.dm_policy.clone();
+    next.group_policy=current.group_policy.clone();
+    next.require_mention=current.require_mention;
+    next.allow_users=current.allow_users.clone();
+    next.allow_groups=current.allow_groups.clone();
+    next.paired_users=current.paired_users.clone();
+}
+
+fn capability_refresh_live(channel: &str, socket_state: &str, poll_alive: bool) -> bool {
+    if channel == "weixin" { return poll_alive; }
+    matches!(socket_state, "connected"|"connecting"|"reconnecting")
+}
+
+/// Capability saves never feed a complete enabled-account list into apply.
+/// The existing lifecycle lock serializes refresh with apply/restart, and the
+/// channel's own lifecycle lock retains its established hot/cold semantics.
+pub(crate) async fn refresh_profiles(
+    app: &AppHandle,
+    profile_ids: &[String],
+) -> Result<ProfileRefreshResult,String> {
+    let state=app.state::<ImRuntimeState>();
+    let _lock=state.apply_lock.lock().await;
+    let workspace={
+        let db=app.state::<crate::DbState>();
+        let conn=db.conn.lock().map_err(|_|"IM 数据库锁不可用")?;
+        crate::im_workspace::load(&conn)?.ok_or("IM 配置尚未初始化")?
+    };
+    let accounts=state.accounts.lock().await.clone();
+    let mut result=ProfileRefreshResult::default();
+    for account in workspace["accounts"].as_array().into_iter().flatten() {
+        if profile_ids.iter().any(|p| account["profileId"]==p.as_str()) {
+            if let Some(id)=account["id"].as_str().filter(|id|!accounts.contains_key(*id)) {result.not_running.push(id.into());}
+        }
+    }
+    for (id,old) in accounts.iter().filter(|(_,account)|profile_ids.contains(&account.request.profile_id)) {
+        let socket_state=old.bot.sock.status().await.0;
+        let poll_alive=old.poll.lock().await.as_mut().is_some_and(|poll|matches!(poll.done.try_recv(),Err(oneshot::error::TryRecvError::Empty)));
+        if !capability_refresh_live(&old.request.channel,&socket_state,poll_alive) {
+            result.not_running.push(id.clone());
+            continue;
+        }
+        let applied=async {
+            let mut request=old.request.clone();
+            let mut config=crate::im_config::build_profile_request(app,&workspace,&request.profile_id)?;
+            preserve_account_scope(&mut config,&request.config);
+            config.paired_users=old.bot.orch.policy.lock().await.paired_users.clone();
+            request.config=config;
+            request.profile_revision=workspace["profiles"].as_array().into_iter().flatten().find(|p|p["id"]==request.profile_id).and_then(|p|p["revision"].as_u64()).ok_or("能力方案不存在")?;
+            validate_request(&request)?;
+            if request.channel=="wecom" || keeps_polling(&old.request,&request) {
+                let shared=app.state::<WecomState>();
+                let config=if request.channel=="weixin" {virtual_config(&request)}else{request.config.clone()};
+                let bot=crate::wecom_channel::apply_bot_runtime(app,&shared,config,None).await?;
+                request.config.paired_users=bot.orch.policy.lock().await.paired_users.clone();
+                let poll=old.poll.lock().await.take();
+                state.accounts.lock().await.insert(id.clone(),Arc::new(Account{request,runtime_id:old.runtime_id.clone(),bot,poll:Mutex::new(poll),error:Arc::clone(&old.error),started:old.started}));
+            } else {
+                // Keep a failed restart represented by the existing stopped
+                // account; never leave an untracked live transport behind.
+                stop_account(app,old).await;
+                let next=match start_account(app,request).await {
+                    Ok(next)=>next,
+                    Err(message)=>{
+                        // apply_bot_runtime can allocate its scoped channel
+                        // before a later start step fails. Retire that channel
+                        // while retaining the stopped Account for diagnostics.
+                        let shared=app.state::<WecomState>();
+                        let orphan=shared.bots.lock().await.get(&old.runtime_id).cloned();
+                        if let Some(bot)=orphan {
+                            crate::wecom_channel::retire_channel(&shared,&bot,"capability_refresh","restart_failed",&[]).await;
+                            bot.dsh.stop().await;bot.docgen_dsh.stop().await;
+                            *bot.applied.lock().await=None;
+                            shared.bots.lock().await.remove(&old.runtime_id);
+                        }
+                        return Err(message);
+                    }
+                };
+                state.accounts.lock().await.insert(id.clone(),next);
+            }
+            Ok::<(),String>(())
+        }.await;
+        match applied {
+            Ok(())=>result.applied.push(id.clone()),
+            Err(_)=>{
+                let message="能力已保存，运行配置更新失败，请到 BOT 运行记录检查后重试".to_string();
+                *old.error.lock().await=message.clone();
+                result.failed.push(ProfileRefreshFailure{id:id.clone(),message});
+            }
+        }
+    }
+    result.applied.sort(); result.not_running.sort(); result.failed.sort_by(|a,b|a.id.cmp(&b.id));
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn im_runtime_apply(
     app: AppHandle,
@@ -1338,6 +1450,19 @@ pub async fn task_respond(app: AppHandle, run_id: String, text: String) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capability_refresh_skips_stopped_poll_and_never_changes_account_authority() {
+        assert!(!capability_refresh_live("weixin","connected",false));
+        assert!(capability_refresh_live("weixin","stopped",true));
+        assert!(!capability_refresh_live("wecom","stopped",false));
+        assert!(capability_refresh_live("wecom","reconnecting",false));
+        let current:WecomApplyRequest=serde_json::from_value(json!({"enabled":true,"botId":"live-id","botSecret":"live-secret","botDisplayName":"Live","dmPolicy":"allowlist","groupPolicy":"disabled","requireMention":true,"allowUsers":["u"],"allowGroups":["g"],"pairedUsers":["paired"]})).unwrap();
+        let mut next=current.clone();
+        next.bot_secret="stale".into();next.dm_policy="open".into();next.allow_users.clear();next.self_intro="fresh resource behavior".into();
+        preserve_account_scope(&mut next,&current);
+        assert_eq!(next.bot_secret,"live-secret");assert_eq!(next.dm_policy,"allowlist");assert_eq!(next.allow_users,["u"]);assert_eq!(next.paired_users,["paired"]);
+        assert_eq!(next.self_intro,"fresh resource behavior");
+    }
     #[test]
     fn stale_or_unversioned_apply_is_rejected_before_lifecycle_mutation() {
         let workspace = json!({"revision":5});

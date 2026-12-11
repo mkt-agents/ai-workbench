@@ -12,6 +12,7 @@ import {
   Bot,
   Cloud,
   Cpu,
+  Blocks,
   FileText,
   Gauge,
   GitBranch,
@@ -33,6 +34,7 @@ export type Tab =
   | "account-quota"
   | "ai-chat"
   | "ai-models"
+  | "capability-center"
   | "runtime"
   | "cloudflared"
   /** 智能互联 → IM 机器人（企业微信 / 后续微信等通道） */
@@ -83,6 +85,7 @@ export const NAV_NODES: NavNode[] = [
         ),
       },
       { id: "ai-models", labelKey: "modelConfig", icon: <Cpu size={16} /> },
+      { id: "capability-center", labelKey: "capabilityCenter", icon: <Blocks size={16} /> },
     ],
   },
   {

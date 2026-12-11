@@ -13,7 +13,7 @@ use std::sync::{
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::reverse_doc_git::{self, SourceSnapshot};
 use crate::wecom_docgen::{self, DocgenReference};
@@ -1207,9 +1207,20 @@ fn skill_section(workspace: &str, skill_name: &str) -> String {
     )
 }
 
+fn catalog_skill_section(workspace: Option<&serde_json::Value>, root: &str, name: &str) -> String {
+    let name=if name.trim().is_empty(){"reverse-doc"}else{name.trim()};
+    if let Some(skill)=crate::im_services::list_skills(workspace,Some(root)).into_iter().find(|s|s.name==name) {
+        if !skill.enabled {return String::new();}
+        let body:String=skill.body.chars().take(8000).collect();
+        if body.trim().is_empty(){return String::new();}
+        return format!("\n\n## 文档规范（技能：{name} · {}，必须遵守）\n{body}",skill.source);
+    }
+    skill_section(root,name)
+}
+
 fn scene_system_prompt(settings: &ModelSettings, brief: &SceneBrief) -> String {
     let template = prompt_template(&settings.system_prompt, DEFAULT_SYSTEM_PROMPT);
-    let mut filled = wecom_docgen::fill_docgen_template(
+    let filled = wecom_docgen::fill_docgen_template(
         &template,
         &[
             ("doc_dir", &brief.doc_dir),
@@ -1226,7 +1237,6 @@ fn scene_system_prompt(settings: &ModelSettings, brief: &SceneBrief) -> String {
             ("updates_dir", &wecom_docgen::updates_dir_rel(&brief.doc_dir)),
         ],
     );
-    filled.push_str(&skill_section(&brief.workspace, &settings.doc_skill));
     filled
 }
 
@@ -1402,7 +1412,13 @@ pub(crate) async fn generate_scene(
     stop: Arc<AtomicBool>,
 ) -> Result<String, String> {
     cancelled(&stop)?;
-    let system = scene_system_prompt(settings, brief);
+    let mut system = scene_system_prompt(settings, brief);
+    let workspace={
+        let state=app.state::<crate::DbState>();
+        let conn=state.conn.lock().map_err(|_|"能力目录数据库锁不可用")?;
+        crate::im_workspace::load(&conn)?
+    };
+    system.push_str(&catalog_skill_section(workspace.as_ref(),&brief.workspace,&settings.doc_skill));
     let user = scene_user_prompt(brief, &settings.doc_skill);
     let services = relative_services(&brief.workspace, &brief.sources);
     let root = PathBuf::from(&brief.workspace);
@@ -1838,6 +1854,17 @@ pub(crate) fn persist_references(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_doc_skill_injects_custom_body_and_honors_disabled_source() {
+        let enabled=serde_json::json!({"skills":[{"name":"doc-custom","description":"Custom","body":"unique custom document rule","source":"custom","enabled":true,"allowedTools":[]}]});
+        let section=catalog_skill_section(Some(&enabled),"","doc-custom");
+        assert!(section.contains("unique custom document rule"));
+        let mut disabled=enabled;
+        disabled["skills"][0]["enabled"]=serde_json::json!(false);
+        assert!(catalog_skill_section(Some(&disabled),"","doc-custom").is_empty());
+        assert!(!catalog_skill_section(None,"","reverse-doc").is_empty());
+    }
 
     #[test]
     fn scene_generation_requests_feature_details_with_the_right_scope() {

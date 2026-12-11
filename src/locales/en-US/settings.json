@@ -70,6 +70,9 @@
     "sidebarCollapsed": "Collapse Sidebar"
   },
   "aiHub": {
+    "mcpSummary": "{{count}} / {{total}} MCP services enabled",
+    "mcpCentralHint": "Manage service configuration in Capability Center. This switch controls Tianji usage without changing other consumers.",
+    "manageMcp": "Manage MCP services",
     "title": "AI Hub",
     "shortcut": "Global shortcut",
     "shortcutHint": "e.g. Ctrl+Alt+K. Change if it conflicts.",

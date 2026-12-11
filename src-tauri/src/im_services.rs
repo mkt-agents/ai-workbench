@@ -116,6 +116,28 @@ pub(crate) fn enabled_skill_block(workspace: &Value, profile: &Value, repo: &str
     }
 }
 
+/// The desktop indexes the same skill catalog while preserving project hooks,
+/// context and file-specific metadata. Disabled center preferences apply here too.
+pub(crate) fn apply_catalog_skills(workspace: Option<&Value>, root: Option<&Path>, config: &mut crate::harness_config::HarnessConfig) {
+    let existing=std::mem::take(&mut config.skills);
+    config.skills=list_skills(workspace,root.and_then(Path::to_str)).into_iter().filter(|skill|skill.enabled).map(|skill| {
+        let original=existing.iter().find(|entry|entry.name==skill.name && Some(entry.path.as_str())==skill.path.as_deref());
+        crate::harness_config::SkillEntry {
+            name:skill.name,description:skill.description,when_to_use:original.map(|s|s.when_to_use.clone()).unwrap_or_default(),
+            allowed_tools:skill.allowed_tools,mode:original.map(|s|s.mode.clone()).unwrap_or_default(),path:skill.path.unwrap_or_default(),scope:skill.source,
+            body:skill.body.chars().take(crate::harness_config::SKILL_CAP).collect(),
+        }
+    }).collect();
+}
+
+pub(crate) fn apply_shared_skills(app: &tauri::AppHandle, root: Option<&Path>, config: &mut crate::harness_config::HarnessConfig) -> Result<(),String> {
+    let state=app.state::<crate::DbState>();
+    let conn=state.conn.lock().map_err(|_|"技能配置数据库锁不可用".to_string())?;
+    let workspace=crate::im_workspace::load(&conn)?;
+    apply_catalog_skills(workspace.as_ref(),root,config);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn im_skills_list(
     state: tauri::State<'_, crate::DbState>,
@@ -177,7 +199,15 @@ fn split_skill_source(raw: &str) -> (Option<String>, String) {
     )
 }
 
-fn save_file_skill(mut skill: ImSkill, workspace: &Value) -> Result<ImSkill, String> {
+fn save_file_skill(skill: ImSkill, workspace: &Value) -> Result<ImSkill, String> {
+    save_file_skill_in_scope(skill, workspace, None)
+}
+
+pub(crate) fn save_file_skill_in_scope(
+    mut skill: ImSkill,
+    workspace: &Value,
+    workspace_path: Option<&str>,
+) -> Result<ImSkill, String> {
     if !crate::im_workspace::skill_name_valid(&skill.name) || skill.body.len() > 128_000 {
         return Err("技能名称无效或正文超过 128KB".into());
     }
@@ -187,6 +217,7 @@ fn save_file_skill(mut skill: ImSkill, workspace: &Value) -> Result<ImSkill, Str
         .ok_or("技能缺少原始路径，请重新发现技能")?;
     let target = std::fs::canonicalize(path).map_err(|_| "技能原文件不存在")?;
     let roots: Vec<Option<&str>> = std::iter::once(None)
+        .chain(workspace_path.filter(|s| !s.is_empty()).map(Some))
         .chain(
             workspace["profiles"]
                 .as_array()
@@ -213,11 +244,11 @@ fn save_file_skill(mut skill: ImSkill, workspace: &Value) -> Result<ImSkill, Str
     let layer = if skill.source == "global" {
         crate::harness_config::global_dir()
     } else {
-        let root = workspace["profiles"]
+        let root = workspace_path.into_iter().chain(workspace["profiles"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|p| p["config"]["repoPath"].as_str())
+            .filter_map(|p| p["config"]["repoPath"].as_str()))
             .map(|p| Path::new(p).join(crate::harness_config::PROJECT_DIR))
             .find(|layer| {
                 std::fs::canonicalize(layer.join("skills"))
@@ -391,6 +422,15 @@ pub async fn im_task_respond(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_catalog_uses_shared_custom_and_omits_disabled_builtins() {
+        let workspace=json!({"skills":[{"name":"document-research","source":"builtin","enabled":false,"body":"ignored"},{"name":"custom-doc","source":"custom","description":"shared","enabled":true,"body":"shared full body","allowedTools":["read_file"]}]});
+        let mut config=crate::harness_config::HarnessConfig::default();
+        apply_catalog_skills(Some(&workspace),None,&mut config);
+        assert!(config.skill("document-research").is_none());
+        assert_eq!(config.skill("custom-doc").unwrap().body,"shared full body");
+        assert_eq!(config.skill("custom-doc").unwrap().allowed_tools,vec!["read_file"]);
+    }
     #[test]
     fn enabled_skill_block_uses_workspace_toggles() {
         let workspace = json!({"skills":[{"name":"code-analysis","description":"","body":"","source":"builtin","enabled":false}]});

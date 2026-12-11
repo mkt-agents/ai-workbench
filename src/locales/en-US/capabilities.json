@@ -1,0 +1,289 @@
+{
+  "title": "Capability center",
+  "eyebrow": "AI WORKSPACE · SHARED CAPABILITIES",
+  "subtitle": "Manage skills, business connections, and MCP tools for AI Hub and your bots.",
+  "navigation": "Capability center navigation",
+  "resources": "Resources",
+  "grants": "External access",
+  "local": "Stored on this computer",
+  "return": "Go back",
+  "refresh": "Refresh resources",
+  "add": "Add capability",
+  "all": "All",
+  "save": "Save changes",
+  "saved": "Capability saved",
+  "delete": "Delete",
+  "deleted": "Capability deleted",
+  "dismiss": "Dismiss message",
+  "retry": "Reload",
+  "loading": "Reading local capabilities…",
+  "loadFailed": "Unable to load capabilities",
+  "staleDraft": "Local configuration has changed since this draft was opened. Keep any content you need, then use Refresh at the top of the page to reload.",
+  "search": "Search names, descriptions, or tools",
+  "clearSearch": "Clear search",
+  "clearFilters": "Clear filters",
+  "detailLabel": "Capability details",
+  "backToList": "Back to resources",
+  "listCount": "{{count}} resources",
+  "listCaption": "Select to view or edit",
+  "usageCount": "{{count}} uses",
+  "kinds": {
+    "skill": "Skills",
+    "connector": "Connectors",
+    "mcp": "MCP"
+  },
+  "types": {
+    "skill": "Skills",
+    "connector": "Connectors",
+    "mcp": "MCP servers"
+  },
+  "kindDescription": {
+    "skill": "Reusable instructions for a task",
+    "connector": "A connection to a business service",
+    "mcp": "Tools provided by a local process"
+  },
+  "addActions": {
+    "skill": "New skill",
+    "import-skill": "Import skill file",
+    "connector": "Add connector",
+    "mcp": "Add MCP server"
+  },
+  "filter": {
+    "kind": "Resource type",
+    "source": "Source",
+    "status": "Status",
+    "workspace": "Workspace",
+    "allSources": "All sources",
+    "allStatuses": "All statuses",
+    "allWorkspaces": "Global and all workspaces"
+  },
+  "status": {
+    "available": "Available",
+    "disabled": "Disabled",
+    "missing": "Source missing",
+    "configured": "Configured",
+    "incomplete": "Incomplete",
+    "failed": "Check failed",
+    "unverified": "Not checked",
+    "verified": "Verified"
+  },
+  "statuses": {
+    "available": "Available",
+    "disabled": "Disabled",
+    "missing": "Source missing",
+    "configured": "Configured",
+    "incomplete": "Incomplete",
+    "failed": "Check failed",
+    "unverified": "Not checked",
+    "verified": "Verified"
+  },
+  "sources": {
+    "builtin": "Built in",
+    "custom": "Custom",
+    "project": "Project",
+    "global": "Global",
+    "stdio": "Local stdio",
+    "skywalking": "SkyWalking",
+    "wecom-business": "WeCom business",
+    "notification": "Notifications"
+  },
+  "connectorKinds": {
+    "skywalking": "SkyWalking logs and traces",
+    "wecom-business": "WeCom business",
+    "notification": "Notifications"
+  },
+  "environment": {
+    "test": "Test",
+    "prod": "Production"
+  },
+  "empty": {
+    "title": "Give AI more capabilities",
+    "hint": "Create a task skill, or connect local MCP tools and business services. Then select them in AI Hub or bot profiles.",
+    "filteredTitle": "No matching capabilities",
+    "filteredHint": "Try another search, or clear the source and status filters.",
+    "detailTitle": "Select a capability",
+    "detailHint": "View its configuration, tools, and the places that use it.",
+    "missingTitle": "Capability not found",
+    "missingHint": "It may have been deleted or belong to another workspace. Select a resource from the list."
+  },
+  "unsaved": {
+    "title": "Discard unsaved changes?",
+    "message": "This detail has unsaved changes. Leaving will discard them.",
+    "discard": "Discard changes"
+  },
+  "impact": {
+    "saveTitle": "Update a shared capability",
+    "saveMessage": "These places use “{{name}}” and will receive the new configuration:",
+    "applyHint": "Only affected bots that are already running are updated. Stopped bots stay stopped.",
+    "deleteTitle": "Delete capability?",
+    "deleteMessage": "“{{name}}” will be deleted.",
+    "detachHint": "These references will be removed in the same save. Only affected bots that are already running are updated.",
+    "deleteHint": "This capability will no longer be available in profiles.",
+    "detachDelete": "Remove references and delete"
+  },
+  "application": {
+    "applied": "Updated {{count}} running bots",
+    "appliedNames": "Updated running bots: {{names}}",
+    "notRunning": "Kept stopped: {{names}}",
+    "failed": "Could not update {{name}}: {{message}}"
+  },
+  "picker": {
+    "manage": "Manage capabilities",
+    "empty": "No capabilities available. Add one in the capability center.",
+    "missing": "This capability is missing. Select a replacement or remove the reference.",
+    "unbind": "Remove reference"
+  },
+  "detail": {
+    "title": "Capability details",
+    "emptyTitle": "Select a capability",
+    "emptyHint": "Browse skills, connectors and MCP services, or add a capability.",
+    "enabled": "Enabled (takes effect after saving)",
+    "unsaved": "Unsaved",
+    "cancel": "Cancel",
+    "delete": "Delete",
+    "save": "Save",
+    "saving": "Saving…",
+    "refresh": "Refresh",
+    "saved": "Configuration saved",
+    "saveHint": "Draft changes take effect only after you save.",
+    "tabsLabel": "Capability detail tabs",
+    "discardTitle": "Discard the current draft?",
+    "discardConfirm": "Your changes have not been saved. Continuing will discard them.",
+    "discard": "Discard changes",
+    "new": {
+      "skill": "New skill",
+      "connector": "New connector",
+      "mcp": "New MCP service"
+    },
+    "type": {
+      "skill": "Skill",
+      "connector": "Connector",
+      "mcp": "Third-party MCP"
+    },
+    "tabs": {
+      "config": "Configuration",
+      "capabilities": "Capabilities",
+      "usages": "Used by"
+    },
+    "noTools": "No tools declared",
+    "noUsages": "No current references",
+    "openUsage": "Open",
+    "usageHint": "These references come from the current saved configuration.",
+    "usageKinds": {
+      "profile": "Capability profile",
+      "bot": "BOT account",
+      "tianji": "AI Hub",
+      "reverseDoc": "Reverse engineering docs",
+      "grant": "External grant"
+    },
+    "secret": {
+      "kept": "The saved credential will be retained. Replacing or clearing it still requires saving.",
+      "empty": "No credential set. Enter one, select Use this credential, then save.",
+      "placeholder": "Enter a new credential",
+      "use": "Use this credential",
+      "replace": "Replace",
+      "clear": "Clear",
+      "clearTitle": "Clear this credential?",
+      "clearConfirm": "The saved {{name}} will be removed locally when you save. Related capabilities may be unavailable until a replacement is configured.",
+      "pending": "Select Use this credential or cancel the replacement before saving."
+    },
+    "skill": {
+      "name": "Skill name",
+      "nameHint": "1–80 letters, digits, underscores, dots or hyphens. Existing skill names cannot be changed.",
+      "description": "Description",
+      "tools": "Allowed tools",
+      "toolsHint": "Separate with commas or spaces. These declarations remain subject to permissions and bound resources.",
+      "path": "Source file",
+      "body": "Skill instructions",
+      "builtinHint": "Built-in instructions are read-only. Copy to a custom skill to edit. You can save the enabled state separately.",
+      "fileHint": "Saving updates this source's SKILL.md file.",
+      "bodyHint": "Enter the complete Markdown instructions.",
+      "import": "Import SKILL.md",
+      "export": "Export SKILL.md",
+      "copy": "Copy as custom",
+      "capabilitiesHint": "The skill's allowed-tools declaration does not grant additional execution permission.",
+      "checkHint": "Checks the skill source and instructions without running the skill.",
+      "sources": {
+        "builtin": "Built-in",
+        "custom": "Custom",
+        "project": "Project file",
+        "global": "Global file"
+      }
+    },
+    "connector": {
+      "name": "Connector name",
+      "kind": "Connector type",
+      "kinds": {
+        "skywalking": "SkyWalking logs",
+        "wecom-business": "WeCom business",
+        "notification": "Notification webhook"
+      },
+      "environment": "Environment",
+      "test": "Test",
+      "production": "Production",
+      "timezone": "UTC offset (minutes)",
+      "timezoneHint": "Minutes relative to UTC, such as 480 for China Standard Time. Leave empty for the default.",
+      "address": "SkyWalking GraphQL URL",
+      "header": "Authorization header",
+      "corpId": "Corp ID",
+      "corpSecret": "Corp Secret",
+      "service": "Notification platform",
+      "services": {
+        "wecom": "WeCom",
+        "feishu": "Feishu",
+        "dingtalk": "DingTalk"
+      },
+      "webhook": "Webhook URL",
+      "checkHint": "Validates local configuration only. It does not contact business APIs, send notifications or confirm that the service is online.",
+      "productionHint": "This is a production connector. Review the address and credentials before saving."
+    },
+    "mcp": {
+      "name": "Service name",
+      "nameHint": "Use ASCII letters, digits and underscores. This name becomes part of the model's tool names.",
+      "transport": "Transport",
+      "command": "Command",
+      "args": "Arguments",
+      "argsHint": "Use command-line syntax. Quote paths containing spaces.",
+      "checkHint": "A manual test starts the service and runs initialize and tools/list. It lists tools without calling them.",
+      "toolsHint": "Only tools returned by the most recent successful test are shown. Test again after changing the configuration.",
+      "import": "Import MCP JSON",
+      "chooseImport": "Service to import",
+      "importOneHint": "Only the selected entry is imported. Save it before importing another service."
+    },
+    "tools": {
+      "skywalking": "Read-only queries for logs, traces and service metrics.",
+      "notification": "This is notification delivery configuration. It does not directly add model tools.",
+      "connectorHint": "These known tools can be provided by this connector, subject to profile bindings and permissions."
+    },
+    "check": {
+      "title": "Latest check",
+      "checkedAt": "Checked at: {{time}}",
+      "notChecked": "This configuration has not been checked.",
+      "saveFirst": "Save your draft before checking.",
+      "testMcp": "Test and list tools",
+      "validate": "Check configuration"
+    },
+    "validation": {
+      "name": "Enter a name.",
+      "skillName": "Use 1–80 letters, digits, underscores, dots or hyphens for the skill name.",
+      "body": "Enter skill instructions.",
+      "duplicateSkill": "This skill name already exists. Choose another name.",
+      "address": "Enter the SkyWalking address.",
+      "corpId": "Enter the Corp ID.",
+      "timezone": "The UTC offset must be an integer between -720 and 840.",
+      "mcpName": "MCP names can contain only ASCII letters, digits and underscores.",
+      "mcpFields": "MCP name, command and arguments must each be a single line of at most 32,000 characters.",
+      "command": "Enter a command.",
+      "duplicateMcp": "This MCP name already exists. Choose another name."
+    },
+    "importErrors": {
+      "skillFrontmatter": "SKILL.md must contain valid YAML frontmatter with name and description fields.",
+      "mcpJson": "The MCP configuration is not valid JSON.",
+      "mcpEntries": "Provide a mcpServers object containing named entries, each with a command.",
+      "mcpEnvironment": "Importing env or envFile is not supported. Remove these fields and configure the required environment locally.",
+      "mcpTransport": "Only stdio MCP is supported. URL, SSE and HTTP transports are unavailable.",
+      "mcpArguments": "MCP args must be an array of strings.",
+      "mcpFields": "This MCP entry contains unsupported fields. Remove them before importing so no configuration is silently lost."
+    }
+  }
+}

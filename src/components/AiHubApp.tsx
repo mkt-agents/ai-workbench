@@ -385,13 +385,15 @@ function AiHubApp() {
   const invokeHarnessConfig = useGlobalStore((s) => s.invokeHarnessConfig);
   useEffect(() => {
     const root = repo.agentRoot;
-    if (!root) {
-      setHarnessSkills([]);
-      return;
-    }
-    void invokeHarnessConfig(root)
+    const refresh = () => { void invokeHarnessConfig(root || "")
       .then((config) => setHarnessSkills(config.skills))
-      .catch(() => setHarnessSkills([]));
+      .catch(() => setHarnessSkills([])); };
+    refresh();
+    const reload = () => { void useGlobalStore.getState().loadMcpServers().catch(() => {}); refresh(); };
+    let disposed=false;let unlisten:(()=>void)|undefined;
+    void listen("capability-resources-changed",reload).then(off=>{if(disposed)off();else unlisten=off;},()=>{});
+    window.addEventListener("focus",reload);
+    return()=>{disposed=true;unlisten?.();window.removeEventListener("focus",reload);};
   }, [repo.agentRoot, invokeHarnessConfig]);
   // 代理自己 `git checkout` 完，这一轮就结束了而窗口焦点没变；跑完再问一次分支，
   // 免得下一问还带着旧分支的「以后都允许」。

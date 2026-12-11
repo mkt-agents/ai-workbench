@@ -28,6 +28,8 @@ import DraftsManager from "./components/DraftsManager";
 import DevTools from "./components/DevTools";
 import DesktopAppsPage from "./components/DesktopAppsPage";
 import ImBotPage from "./components/ImBotPage";
+import CapabilityCenter from "./components/CapabilityCenter";
+import { allowCapabilityNavigation, canonicalCapabilityRoute } from "./lib/capabilities/navigation";
 import ReverseDocPage from "./components/ReverseDocPage";
 import AppLogoMark from "./components/AppLogoMark";
 import { bootApp } from "./core/boot";
@@ -85,6 +87,10 @@ const MAIN_ROUTES: readonly MainRoute[] = [
 ];
 
 function resolveMainRoute(target: string): MainRoute | undefined {
+  target = canonicalCapabilityRoute(target);
+  if (target.startsWith("capability-center?") || target === "capability-center") return "capability-center";
+  if (/^im-bots\?(?:.*&)?(?:view|tab)=(skills|connectors|mcp)/.test(target)) return "capability-center";
+  target = target.split("?")[0];
   if (target === "tianji-assistant") return TIANJI_SETTINGS_ROUTE;
   if (target === "ai-prompt") return "snippets";
   if (target === "app-launcher" || target === "/app-launcher") return "devtools";
@@ -139,20 +145,33 @@ function App() {
   );
   const activeTab = settingsTab ? "settings" : activeRoute;
 
-  const goTab = (target: string) => {
+  const goTab = async (target: string) => {
     const route = resolveMainRoute(target);
     if (!route) return;
+    if (activeRoute === "capability-center" && route !== activeRoute && !await allowCapabilityNavigation()) return;
     setActiveRoute(route);
     if (window.location.hash !== `#${route}`) window.location.hash = route;
   };
 
   useEffect(() => {
+    let activeHash = window.location.hash;
+    let routeRevision = 0;
     const syncRoute = () => {
-      const target = window.location.hash.slice(1);
+      const request = ++routeRevision;
+      const original = window.location.hash.slice(1);
+      const target = canonicalCapabilityRoute(original);
+      if (target !== original) window.history.replaceState(null,"",`#${target}`);
       const route = target ? resolveMainRoute(target) : "ai-chat";
       if (!route) return;
-      setActiveRoute(route);
-      if (target && target !== route) window.history.replaceState(null, "", `#${route}`);
+      const leaving = /^#\/?capability-center(?:\?|$)/.test(activeHash) && route !== "capability-center";
+      const applyRoute = async () => {
+        if (leaving && !await allowCapabilityNavigation()) { if (request === routeRevision) window.history.replaceState(null, "", activeHash); return; }
+        if (request !== routeRevision) return;
+        setActiveRoute(route);
+        if (target && target !== route && !target.includes("?")) window.history.replaceState(null, "", `#${route}`);
+        activeHash = window.location.hash;
+      };
+      void applyRoute();
     };
     syncRoute();
     window.addEventListener("hashchange", syncRoute);
@@ -661,6 +680,7 @@ function App() {
                 </div>
               )}
               {activeTab === "im-bots" && <ImBotPage />}
+              {activeTab === "capability-center" && <CapabilityCenter />}
               {activeTab === "reverse-docs" && <ReverseDocPage />}
               {settingsTab && (
                 <SettingsPage

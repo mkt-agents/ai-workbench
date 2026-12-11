@@ -1,4 +1,5 @@
 {
+  "capabilityCenter": "能力中心",
   "title": "IM BOT",
   "subtitle": "把本机 AI 能力带到企微、微信和你的工作工具。",
   "local": "仅在本机保存",
@@ -137,6 +138,10 @@
     "duplicate": "此通道的 Bot ID 已添加，请管理已有机器人。"
   },
   "profiles": {
+    "staleDraft": "能力方案已被其他位置更新，请关闭后重新打开，再保存修改。",
+    "manageDraftTitle": "先处理未保存的方案修改",
+    "manageDraftMessage": "前往能力中心会关闭当前编辑器。可以放弃本次未保存的修改后继续，返回时打开已保存的方案。",
+    "manageDiscard": "放弃修改并前往",
     "dshBusinessHint": "DSH 的企微业务连接器在只读、编辑和审查档提供查询；创建和追加操作仅在你主动选择完全权限后开放。天玑沿用逐项审批。",
     "description": "组合引擎、工作区、权限和工具资源，一处修改，多台机器人共用。",
     "add": "新建方案",

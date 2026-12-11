@@ -84,6 +84,10 @@
     "resetCursors": { "title": "Reset collection checkpoints?", "body": "Clears each source’s incremental checkpoint and keeps the baseline-ready flag. The next “Update now” run will recollect change hints so you can retest. Written docs and run history are unchanged." }
   },
   "settings": {
+    "manageDraftTitle": "Unsaved project settings",
+    "manageDraftMessage": "Opening Capability Center closes this editor. Discard unsaved settings to continue; returning opens the saved project settings.",
+    "manageDiscard": "Discard and continue",
+    "manageCapabilities": "Manage tools in Capability Center",
     "sections": "Project settings categories",
     "section": { "repositories": "Repositories", "engine": "Engine & prompts", "schedule": "Schedule", "delivery": "Notifications" },
     "group": { "connection": "Engine connection", "capabilities": "Engine capabilities", "prompts": "Prompts & quality" },

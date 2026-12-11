@@ -174,8 +174,8 @@ export default function ReverseDocPage() {
   const aiModels = useGlobalStore((state) => state.aiModels);
   const sceneBindings = useGlobalStore((state) => state.settings.aiSceneModels);
   const [projects, setProjects] = useState<ReverseDocProject[] | null>(null);
-  const [view, setView] = useState<View>("workbench");
-  const [settingsSection, setSettingsSection] = useState<ReverseDocSettingsSection>("repositories");
+  const [view, setView] = useState<View>(() => new URLSearchParams(window.location.hash.split("?")[1]).has("settings") ? "settings" : "workbench");
+  const [settingsSection, setSettingsSection] = useState<ReverseDocSettingsSection>(() => new URLSearchParams(window.location.hash.split("?")[1]).get("settings") === "engine" ? "engine" : "repositories");
   const [reviewId, setReviewId] = useState("");
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
   const [busy, setBusy] = useState(false);
@@ -190,6 +190,10 @@ export default function ReverseDocPage() {
   const confirmPending = useRef(false);
   const panelTrigger = useRef<HTMLButtonElement | null>(null);
   const historyHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.hash.split("?")[1]).get("project");
+    if (id && projects?.some(project => project.config.id === id) && id !== selectedId) setSettings({ reverseDocProjectId: id });
+  }, [projects, selectedId, setSettings]);
 
   const refresh = useCallback(async () => {
     const request = ++activeFetch.current;

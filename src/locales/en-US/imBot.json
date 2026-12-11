@@ -1,4 +1,5 @@
 {
+  "capabilityCenter": "Capability Center",
   "title": "IM BOT",
   "subtitle": "Bring local AI capabilities to WeCom, Weixin and your work tools.",
   "local": "Stored locally",
@@ -137,6 +138,10 @@
     "duplicate": "This channel already has that Bot ID. Manage the existing bot instead."
   },
   "profiles": {
+    "staleDraft": "This profile changed elsewhere. Close and reopen it before saving your changes.",
+    "manageDraftTitle": "Unsaved profile changes",
+    "manageDraftMessage": "Opening Capability Center closes this editor. Discard these unsaved changes to continue; returning opens the saved profile.",
+    "manageDiscard": "Discard and continue",
     "dshBusinessHint": "The DSH WeCom business connector offers reads at read, workspace and review tiers. Create and append operations require explicitly selected full access. Tianji keeps per-operation approvals.",
     "description": "Combine an engine, workspace, permissions and resources. Update once for all linked bots.",
     "add": "New profile",

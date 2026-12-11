@@ -70,6 +70,9 @@
     "sidebarCollapsed": "侧边栏折叠"
   },
   "aiHub": {
+    "mcpSummary": "已启用 {{count}} / {{total}} 个 MCP 服务",
+    "mcpCentralHint": "服务配置统一在能力中心维护。这里的开关仅控制天玑是否使用 MCP，不修改其他使用方。",
+    "manageMcp": "管理 MCP 服务",
     "title": "天玑助手",
     "shortcut": "全局快捷键",
     "shortcutHint": "例如 Ctrl+Alt+K。冲突时请更换。",

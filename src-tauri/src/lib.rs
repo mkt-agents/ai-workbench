@@ -49,6 +49,7 @@ mod weixin_channel;
 mod im_workspace;
 mod im_services;
 mod im_config;
+mod capability_commands;
 pub mod im_mcp;
 pub mod im_skywalking_mcp;
 pub mod im_business_mcp;
@@ -776,6 +777,10 @@ pub fn run() {
             agent_undo::agent_undo,
             agent_undo::agent_undo_files,
             im_workspace::im_workspace_load,
+            capability_commands::capability_snapshot,
+            capability_commands::capability_save,
+            capability_commands::capability_delete,
+            capability_commands::capability_check,
             im_workspace::im_workspace_save,
             im_services::im_skills_list,
             im_services::im_skill_save,

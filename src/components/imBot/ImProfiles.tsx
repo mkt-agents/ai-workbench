@@ -8,7 +8,10 @@ import ImProfileEditor from "./ImProfileEditor";
 export default function ImProfiles({ workspace, save, disabled }: { workspace: ImWorkspace; save: (workspace: ImWorkspace) => Promise<void>; disabled: boolean }) {
   const { t } = useTranslation("imBot");
   const confirm = useConfirm();
-  const [editing, setEditing] = useState<ImProfile | null>(null);
+  const [editing, setEditing] = useState<ImProfile | null>(() => {
+    const id = new URLSearchParams(window.location.hash.split("?")[1]).get("profile");
+    return workspace.profiles.find(profile => profile.id === id) || null;
+  });
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const create = () => setEditing({ id: crypto.randomUUID(), name: "", revision: 0, config: { engine: "tianji", permission: "read", answerMode: "auto", maxJobs: 2 }, skillNames: [], mcpServerIds: [], connectorIds: [] });

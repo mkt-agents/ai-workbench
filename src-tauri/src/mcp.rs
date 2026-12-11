@@ -317,6 +317,20 @@ pub(crate) fn list_tools(spec: &McpServerSpec) -> Result<Vec<McpTool>, String> {
     Ok(tools)
 }
 
+/// Explicit capability-center check: a fresh bounded session, initialize and
+/// tools/list only, closed immediately instead of populating the runtime pool.
+pub(crate) fn probe_tools(spec: &McpServerSpec) -> Result<Vec<McpTool>,String> {
+    let mut session=Session::start(spec)?;
+    session.handshake()?;
+    let result=session.request("tools/list",json!({}),LIST_TIMEOUT)?;
+    let list=result["tools"].as_array().ok_or("MCP tools/list 返回格式无效")?;
+    if list.len()>1000 {return Err("MCP 工具数超过上限".into());}
+    list.iter().map(|tool|{
+        let name=tool["name"].as_str().filter(|name|!name.is_empty() && name.len()<=256).ok_or("MCP 工具名称无效")?;
+        Ok(McpTool{name:name.into(),description:tool["description"].as_str().unwrap_or("").chars().take(2000).collect(),schema:tool.get("inputSchema").cloned().unwrap_or_else(||json!({"type":"object"}))})
+    }).collect()
+}
+
 /// Call one tool; the text parts of the result are joined. Blocking.
 pub(crate) fn call_tool(spec: &McpServerSpec, tool: &str, args: &Value) -> Result<String, String> {
     let mut session = take_or_start(spec)?;
@@ -488,6 +502,33 @@ rl.on('line', (line) => {
         let out = call_tool(&spec, "echo", &json!({ "text": "hi" })).expect("tools/call");
         assert_eq!(out, "echo: hi");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capability_probe_lists_tools_without_calling_and_closes_its_process() {
+        if Command::new("node").arg("-v").output().is_err() {return;}
+        let directory=std::env::temp_dir().join(format!("aw-mcp-probe-{:x}",rand::random::<u128>()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let script=directory.join("server.cjs");
+        let events=directory.join("events.jsonl");
+        std::fs::write(&script,r#"
+const fs=require('fs');const readline=require('readline');
+readline.createInterface({input:process.stdin}).on('line',line=>{
+ const m=JSON.parse(line);fs.appendFileSync(process.argv[2],m.method+'\n');
+ if(m.method==='initialize') console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}}));
+ if(m.method==='tools/list') console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{tools:[{name:'read_only_fixture',description:'fixture',inputSchema:{type:'object'}}]}}));
+ if(m.method==='tools/call') process.exit(79);
+});
+"#).unwrap();
+        let spec=McpServerSpec{name:"capability-probe-fixture".into(),command:"node".into(),args:format!("\"{}\" \"{}\"",script.display(),events.display())};
+        let tools=probe_tools(&spec).unwrap();
+        assert_eq!(tools.len(),1);
+        assert_eq!(tools[0].name,"read_only_fixture");
+        assert_eq!(std::fs::read_to_string(&events).unwrap(),"initialize\nnotifications/initialized\ntools/list\n");
+        // A pooled session would leave a child holding stdout open; the fresh
+        // probe does not register one for a later unrelated model request.
+        assert!(with_pool(|pool|!pool.contains_key("capability_probe_fixture")));
+        let _=std::fs::remove_dir_all(directory);
     }
 
     #[test]

@@ -21,6 +21,7 @@ import zhCNQuota from '../locales/zh-CN/quota.json';
 import zhCNDesktopApps from '../locales/zh-CN/desktopApps.json';
 import zhCNReverseDoc from '../locales/zh-CN/reverseDoc.json';
 import zhCNImBot from '../locales/zh-CN/imBot.json';
+import zhCNCapabilities from '../locales/zh-CN/capabilities.json';
 
 import enUSCommon from '../locales/en-US/common.json';
 import enUSNav from '../locales/en-US/navigation.json';
@@ -41,6 +42,7 @@ import enUSQuota from '../locales/en-US/quota.json';
 import enUSDesktopApps from '../locales/en-US/desktopApps.json';
 import enUSReverseDoc from '../locales/en-US/reverseDoc.json';
 import enUSImBot from '../locales/en-US/imBot.json';
+import enUSCapabilities from '../locales/en-US/capabilities.json';
 
 const resources = {
   'zh-CN': {
@@ -63,6 +65,7 @@ const resources = {
     desktopApps: zhCNDesktopApps,
     reverseDoc: zhCNReverseDoc,
     imBot: zhCNImBot,
+    capabilities: zhCNCapabilities,
   },
   'en-US': {
     common: enUSCommon,
@@ -84,6 +87,7 @@ const resources = {
     desktopApps: enUSDesktopApps,
     reverseDoc: enUSReverseDoc,
     imBot: enUSImBot,
+    capabilities: enUSCapabilities,
   },
 };
 
@@ -95,7 +99,7 @@ i18n
     fallbackLng: 'zh-CN',
     supportedLngs: ['zh-CN', 'en-US'],
     defaultNS: 'common',
-    ns: ['common', 'navigation', 'git', 'settings', 'ai', 'hosts', 'plugins', 'runtime', 'cloudflared', 'aihub', 'snippets', 'drafts', 'devtools', 'update', 'workbuddy', 'quota', 'desktopApps', 'reverseDoc', 'imBot'],
+    ns: ['common', 'navigation', 'git', 'settings', 'ai', 'hosts', 'plugins', 'runtime', 'cloudflared', 'aihub', 'snippets', 'drafts', 'devtools', 'update', 'workbuddy', 'quota', 'desktopApps', 'reverseDoc', 'imBot', 'capabilities'],
 
     detection: {
       order: ['localStorage', 'navigator'],

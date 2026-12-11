@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FolderOpen, RefreshCw, ShieldCheck } from "lucide-react";
 import { useGlobalStore } from "../../core/store";
@@ -11,14 +11,16 @@ import GroupedSelect from "../GroupedSelect";
 import Select from "../Select";
 import ImField from "./ImField";
 import ImModal from "./ImModal";
+import CapabilityResourcePicker from "../capabilities/CapabilityResourcePicker";
 
 export default function ImProfileEditor({ profile, workspace, onClose, save }: { profile: ImProfile; workspace: ImWorkspace; onClose: () => void; save: (workspace: ImWorkspace) => Promise<void> }) {
   const { t } = useTranslation("imBot");
   const confirm = useConfirm();
   const aiModels = useGlobalStore(state => state.aiModels);
-  const mcpServers = useGlobalStore(state => state.mcpServers);
   const pickDirectory = useGlobalStore(state => state.invokePickDirectory);
   const [draft, setDraft] = useState(() => structuredClone(profile));
+  const openedRevision = useRef(workspace.revision);
+  const openedProfile = useRef(JSON.stringify(profile));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [catalog, setCatalog] = useState<DshModelCatalog | null>(null);
@@ -62,6 +64,7 @@ export default function ImProfileEditor({ profile, workspace, onClose, save }: {
   };
   const submit = async () => {
     setError("");
+    if (workspace.revision !== openedRevision.current) { setError(t("profiles.staleDraft")); return; }
     if (draft.config.permission === "full" && profile.config.permission !== "full" && !await confirm({ title: t("profiles.fullTitle"), message: t("profiles.fullConfirm"), icon: "warning" })) return;
     if (affected.length && !await confirm({ title: t("profiles.impactTitle"), message: t("profiles.impactConfirm", { names: affected.map(account => `${account.name} (${t(`channels.${account.channel}`)})`).join("\n") }), icon: "warning", confirmText: t("saveApply") })) return;
     setBusy(true);
@@ -69,6 +72,10 @@ export default function ImProfileEditor({ profile, workspace, onClose, save }: {
       const next = { ...draft, name: draft.name.trim(), revision: profile.revision + 1 };
       await save({ ...workspace, profiles: workspace.profiles.some(item => item.id === next.id) ? workspace.profiles.map(item => item.id === next.id ? next : item) : [...workspace.profiles, next] }); onClose();
     } catch (cause) { setError(String(cause)); } finally { setBusy(false); }
+  };
+  const allowManage = async () => {
+    if (busy || catalogBusy) return false;
+    return JSON.stringify(draft) === openedProfile.current || await confirm({ title: t("profiles.manageDraftTitle"), message: t("profiles.manageDraftMessage"), confirmText: t("profiles.manageDiscard"), icon: "warning" });
   };
   return <ImModal title={t(profile.revision ? "profiles.editTitle" : "profiles.add")} onClose={onClose} busy={busy || catalogBusy} onSave={() => void submit()} canSave={!!draft.name.trim()}>
     <ImField label={t("profiles.name")}><input className="input-field" value={draft.name} placeholder={t("profiles.namePlaceholder")} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} /></ImField>
@@ -89,10 +96,12 @@ export default function ImProfileEditor({ profile, workspace, onClose, save }: {
     <div hidden={pane !== "resources"}>
       <p className="im-hint">{t("profiles.resourcesHint")}</p>
       {draft.config.engine === "dsh" && draft.connectorIds.some(id => workspace.connectors.some(connector => connector.id === id && connector.kind === "wecom-business")) ? <p className="im-callout">{t("profiles.dshBusinessHint")}</p> : null}
-      {(["skillNames", "connectorIds", "mcpServerIds"] as const).map(key => {
-        const options = key === "skillNames" ? workspace.skills.map(skill => ({ id: skill.name, name: skill.name, detail: skill.description, disabled: !skill.enabled })) : key === "connectorIds" ? workspace.connectors.map(connector => ({ id: connector.id, name: connector.name, detail: t(`connectorKinds.${connector.kind}`), disabled: false })) : mcpServers.map(server => ({ id: server.id, name: server.name, detail: server.command, disabled: !server.enabled }));
-        return <section className="im-form-section" key={key}><h3>{t(`profiles.${key}`)}</h3>{!options.length ? <p className="im-hint">{t(`profiles.empty${key}`)}</p> : <div className="im-choice-list">{options.map(option => <label className="im-choice" key={option.id}><input type="checkbox" checked={draft[key].includes(option.id)} onChange={event => changeSelection(key, option.id, event.target.checked)} /><span><strong>{option.name}{option.disabled ? <em>{t("disabled")}</em> : null}</strong><small>{option.detail}</small></span></label>)}</div>}</section>;
-      })}
+      {(["skillNames", "connectorIds", "mcpServerIds"] as const).map(key => <CapabilityResourcePicker key={key} kind={key === "skillNames" ? "skill" : key === "connectorIds" ? "connector" : "mcp"} value={draft[key]} workspacePath={draft.config.repoPath} returnTo={`im-bots?profile=${encodeURIComponent(profile.id)}`} disabled={busy || catalogBusy} onManage={allowManage} onChange={ids => {
+        if (key !== "connectorIds") { setDraft(current => ({ ...current, [key]: ids })); return; }
+        const selected = ids.find(id => !draft.connectorIds.includes(id));
+        if (selected) changeSelection("connectorIds", selected, true);
+        else setDraft(current => ({ ...current, connectorIds: ids }));
+      }} />)}
     </div>
     <div hidden={pane !== "prompts"}>
       {(["enhanceDm", "enhanceGroup"] as const).map(key => <section className="im-form-section" key={key}><label className="im-check"><input type="checkbox" checked={Boolean(draft.config[key === "enhanceDm" ? "enhanceDmEnabled" : "enhanceGroupEnabled"])} onChange={event => patch({ [key === "enhanceDm" ? "enhanceDmEnabled" : "enhanceGroupEnabled"]: event.target.checked })} /><strong>{t(`profiles.${key}`)}</strong></label><textarea className="input-field im-prompt" rows={7} value={draft.config[key] || ""} onChange={event => patch({ [key]: Array.from(event.target.value).slice(0, 2000).join("") })} placeholder={t("profiles.promptPlaceholder")} /><p className="im-hint">{t("profiles.promptCount", { count: Array.from(draft.config[key] || "").length, max: 2000 })}</p></section>)}

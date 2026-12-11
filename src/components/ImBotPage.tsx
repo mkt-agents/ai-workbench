@@ -1,18 +1,15 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Activity, BookOpen, Bot, Cable, Layers3, Plug, RefreshCw, ShieldCheck } from "lucide-react";
+import { Activity, Bot, Layers3, RefreshCw, ShieldCheck, Blocks } from "lucide-react";
 import { useImStore } from "../lib/im/store";
 import type { ImWorkspace } from "../lib/im/types";
 import ImAccounts from "./imBot/ImAccounts";
 import ImProfiles from "./imBot/ImProfiles";
-import ImSkills from "./imBot/ImSkills";
-import ImConnectors from "./imBot/ImConnectors";
 import ImRuns from "./imBot/ImRuns";
-import ImMcpAccess from "./imBot/ImMcpAccess";
+import { openCapabilityCenter } from "../lib/capabilities/navigation";
 
 const TABS = [
-  { id: "accounts", icon: Bot }, { id: "profiles", icon: Layers3 }, { id: "skills", icon: BookOpen },
-  { id: "connectors", icon: Cable }, { id: "runs", icon: Activity }, { id: "mcp", icon: Plug },
+  { id: "accounts", icon: Bot }, { id: "profiles", icon: Layers3 }, { id: "runs", icon: Activity },
 ] as const;
 type Tab = typeof TABS[number]["id"];
 
@@ -27,7 +24,7 @@ export default function ImBotPage() {
   const refreshStatus = useImStore(state => state.refreshStatus);
   const saveWorkspace = useImStore(state => state.saveWorkspace);
   const apply = useImStore(state => state.apply);
-  const [tab, setTab] = useState<Tab>("accounts");
+  const [tab, setTab] = useState<Tab>(() => new URLSearchParams(window.location.hash.split("?")[1]).has("profile") ? "profiles" : "accounts");
   const [actionError, setActionError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
@@ -53,6 +50,7 @@ export default function ImBotPage() {
     <header className="im-page-head">
       <div><div className="im-page-title"><Bot size={21} /><h1>{t("title")}</h1><span className="im-local"><ShieldCheck size={12} />{t("local")}</span></div><p>{t("subtitle")}</p></div>
       <div className="im-head-actions"><span className="im-online-count"><i className={online ? "is-online" : ""} />{t("onlineCount", { online, total: enabled })}</span>
+        <button className="btn btn-secondary btn-small" onClick={() => openCapabilityCenter({ returnTo: "im-bots" })}><Blocks size={13} />{t("capabilityCenter")}</button>
         <button className="btn btn-secondary btn-small" onClick={() => void refresh()} disabled={refreshing || loading} title={t("refresh")}><RefreshCw size={13} className={refreshing ? "spin" : ""} /><span>{t("refresh")}</span></button>
       </div>
     </header>
@@ -64,10 +62,7 @@ export default function ImBotPage() {
       {loading && !workspace ? <div className="im-empty"><RefreshCw className="spin" size={24} /><h2>{t("loading")}</h2></div> : !workspace ? <div className="im-empty"><h2>{t("loadFailed")}</h2><button className="btn btn-primary" onClick={() => void initialize().catch(cause => setActionError(String(cause)))}>{t("retry")}</button></div> : <>
         {tab === "accounts" ? <ImAccounts workspace={workspace} status={status} save={save} disabled={busy} refresh={refreshStatus} /> : null}
         {tab === "profiles" ? <ImProfiles workspace={workspace} save={save} disabled={busy} /> : null}
-        {tab === "skills" ? <ImSkills workspace={workspace} save={save} disabled={busy} /> : null}
-        {tab === "connectors" ? <ImConnectors workspace={workspace} save={save} disabled={busy} /> : null}
         {tab === "runs" ? <ImRuns workspace={workspace} status={status} /> : null}
-        {tab === "mcp" ? <ImMcpAccess workspace={workspace} /> : null}
       </>}
     </main>
   </div>;
