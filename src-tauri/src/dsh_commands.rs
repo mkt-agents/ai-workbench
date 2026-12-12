@@ -792,13 +792,19 @@ enum IndexAuth {
 }
 
 /// `dsh web:` lines carry the process launch token. Other `dsh web:` lines are status text.
-fn parse_dsh_web_line(line: &str) -> Option<String> {
+fn parse_dsh_web_line(line: &str, port: u16) -> Option<String> {
     let rest = line.trim().strip_prefix("dsh web:")?.trim();
-    if rest.starts_with("http://") || rest.starts_with("https://") {
-        Some(rest.to_string())
-    } else {
-        None
-    }
+    let url = url::Url::parse(rest).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        && url.port_or_known_default() == Some(port)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !rest.chars().any(char::is_whitespace)
+        && url
+            .query_pairs()
+            .any(|(k, v)| k == "token" && !v.is_empty()))
+    .then(|| url.to_string())
 }
 
 /// Plain `GET /` is DSH's login wall (no cookie, no token). The HTML marker is absent
@@ -892,29 +898,38 @@ struct SpawnedDsh {
     previous: Option<String>,
 }
 
-/// Drain both pipes on their own threads (a full stderr pipe would block the child, so
-/// this is required, not just for the log) and pick out the launch-token URL.
-fn watch_launch_url(child: &mut std::process::Child, log: &LaunchLog) -> mpsc::Receiver<String> {
-    let (tx, rx) = mpsc::channel();
+fn drain_launch_pipe(pipe: impl Read, port: u16, tx: mpsc::SyncSender<String>, log: LaunchLog) {
+    let mut reader = BufReader::new(pipe);
+    let mut line = Vec::new();
+    while let Ok(n) = reader.read_until(b'\n', &mut line) {
+        if n == 0 {
+            break;
+        }
+        // Node prints UTF-8, but a preceding line from cmd/npx can be in the system code page.
+        let text = String::from_utf8_lossy(&line);
+        if let Some(url) = parse_dsh_web_line(&text, port) {
+            let _ = tx.try_send(url);
+        }
+        push_launch_log(&log, &text);
+        line.clear();
+    }
+}
+
+/// Keep draining both pipes even after the first login URL has been received.
+fn watch_launch_url(
+    child: &mut std::process::Child,
+    log: &LaunchLog,
+    port: u16,
+) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::sync_channel(1);
     if let Some(stdout) = child.stdout.take() {
         let log = Arc::clone(log);
         let tx = tx.clone();
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Some(url) = parse_dsh_web_line(&line) {
-                    let _ = tx.send(url);
-                }
-                push_launch_log(&log, &line);
-            }
-        });
+        thread::spawn(move || drain_launch_pipe(stdout, port, tx, log));
     }
     if let Some(stderr) = child.stderr.take() {
         let log = Arc::clone(log);
-        thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                push_launch_log(&log, &line);
-            }
-        });
+        thread::spawn(move || drain_launch_pipe(stderr, port, tx, log));
     }
     rx
 }
@@ -950,7 +965,7 @@ fn spawn_dsh_server(port: u16, path_value: &str) -> Result<SpawnedDsh, String> {
             let log = new_launch_log();
             match cmd.spawn() {
                 Ok(mut child) => {
-                    let auth_url = watch_launch_url(&mut child, &log);
+                    let auth_url = watch_launch_url(&mut child, &log, port);
                     return Ok(SpawnedDsh {
                         child,
                         auth_url,
@@ -985,7 +1000,7 @@ fn spawn_dsh_server(port: u16, path_value: &str) -> Result<SpawnedDsh, String> {
             None => format!("{hint}: {e}"),
         }
     })?;
-    let auth_url = watch_launch_url(&mut child, &log);
+    let auth_url = watch_launch_url(&mut child, &log, port);
     Ok(SpawnedDsh {
         child,
         auth_url,
@@ -1088,6 +1103,8 @@ fn adopt_untracked_dsh(instances: &mut Vec<DshInstance>) {
         pid: 0, // unknown: discovered by port, not spawned by us
         port: DSH_DEFAULT_PORT,
         auth_url: None,
+        waiting_for_login: false,
+        pending_auth: None,
         auth_patch_warning: None,
     });
 }
@@ -1106,6 +1123,9 @@ fn is_instance_alive(port: u16) -> bool {
 fn prune_dead_instances(state: &DshState) -> Result<(), String> {
     let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
     instances.retain(|i| is_instance_alive(i.port));
+    for instance in instances.iter_mut() {
+        collect_late_login(instance);
+    }
     let alive: std::collections::HashSet<u16> = instances.iter().map(|i| i.port).collect();
     drop(instances);
 
@@ -1277,7 +1297,10 @@ fn start_dsh_sync(port: Option<u16>, window: tauri::Window) -> Result<DshInstanc
     // A tracked server that already handed us a launch URL can be reused. One that is
     // only sitting on the login wall has to be replaced so we can read a fresh token.
     if let Some(existing) = existing {
-        if existing.auth_url.is_some() || !dsh_needs_login(target_port) {
+        if existing.auth_url.is_some()
+            || existing.pending_auth.is_some()
+            || !dsh_needs_login(target_port)
+        {
             return Ok(existing);
         }
     }
@@ -1289,6 +1312,8 @@ fn start_dsh_sync(port: Option<u16>, window: tauri::Window) -> Result<DshInstanc
                 pid: 0, // discovered by port, not spawned here
                 port: target_port,
                 auth_url: None,
+                waiting_for_login: false,
+                pending_auth: None,
                 auth_patch_warning: None,
             };
             {
@@ -1389,34 +1414,33 @@ fn start_dsh_sync(port: Option<u16>, window: tauri::Window) -> Result<DshInstanc
     }
 
     let auth_url = launch.auth_url.recv_timeout(Duration::from_secs(8)).ok();
-    let auth_patch_warning = match (wait_for_index_auth(target_port), auth_url.is_some()) {
+    let verdict = wait_for_index_auth(target_port);
+    let waiting_for_login = verdict == IndexAuth::LoginRequired && auth_url.is_none();
+    let pending_auth = (matches!(verdict, IndexAuth::LoginRequired | IndexAuth::NotReady)
+        && auth_url.is_none())
+    .then(|| Arc::new(Mutex::new(launch.auth_url)));
+    let auth_patch_warning = match (verdict, auth_url.is_some()) {
         (IndexAuth::Serving, _) => None,
-        (IndexAuth::LoginRequired | IndexAuth::NotReady, true) => None,
-        (IndexAuth::LoginRequired, false) => Some(
-            "服务要求授权登录，但没有读到启动时打印的登录地址。可点「外开浏览器」手动打开 dsh 打印的地址。"
-                .into(),
-        ),
-        (IndexAuth::Forbidden, _) => Some(
-            "服务拒绝了回环地址（403）。请确认本机 DSH 接受 --trusted-host 127.0.0.1。".into(),
-        ),
-        (IndexAuth::NotReady, false) => {
-            // Most often a stuck ~/.dsh/.credentials.yaml.lock (cleared above on the
-            // next start). Point at that rather than a vague "refresh later".
-            Some(
-                "服务尚未就绪：没有读到启动登录地址。若反复出现，删除 %USERPROFILE%\\.dsh\\.credentials.yaml.lock 后重试。"
-                    .into(),
-            )
+        (IndexAuth::LoginRequired, _) | (IndexAuth::NotReady, true) => None,
+        (IndexAuth::Forbidden, _) => {
+            Some("服务拒绝了回环地址（403）。请确认本机 DSH 接受 --trusted-host 127.0.0.1。".into())
         }
+        (IndexAuth::NotReady, false) => Some(
+            "服务尚未就绪。收到启动登录地址后，工作台会自动打开页面；也可以点「刷新」重试。".into(),
+        ),
     };
 
     let child = launch.child;
     let spawned_pid = child.id();
-    let instance = DshInstance {
+    let mut instance = DshInstance {
         pid: spawned_pid,
         port: target_port,
         auth_url,
+        waiting_for_login,
+        pending_auth,
         auth_patch_warning,
     };
+    collect_late_login(&mut instance); // The link may have arrived during the HTTP probe.
 
     // Remove old instance on same port if any; retain the Child so stop can kill
     // the process tree without relying solely on netstat.
@@ -1432,6 +1456,29 @@ fn start_dsh_sync(port: Option<u16>, window: tauri::Window) -> Result<DshInstanc
     }
 
     Ok(instance)
+}
+
+/// The initial wait bounds startup latency, not the lifetime of this process's handoff.
+/// Each receiver belongs to one launch, even when a later launch reuses its port.
+fn collect_late_login(instance: &mut DshInstance) {
+    let Some(receiver) = &instance.pending_auth else {
+        return;
+    };
+    let result = receiver.lock().expect("login receiver poisoned").try_recv();
+    match result {
+        Ok(url) => {
+            instance.auth_url = Some(url);
+            instance.waiting_for_login = false;
+            instance.auth_patch_warning = None;
+        }
+        Err(mpsc::TryRecvError::Empty) => return,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            if instance.waiting_for_login || instance.auth_patch_warning.is_some() {
+                instance.auth_patch_warning = Some("没有收到本次启动的登录地址。可继续使用已登录的浏览器，或在工作台停止并重新启动 Harness。".into());
+            }
+        }
+    }
+    instance.pending_auth = None;
 }
 
 #[tauri::command]
@@ -2116,7 +2163,7 @@ mod tests {
             "dsh web: http://127.0.0.1:3080/?token={}",
             "fixture-secret".repeat(100)
         );
-        let url = parse_dsh_web_line(&line).unwrap();
+        let url = parse_dsh_web_line(&line, 3080).unwrap();
         let log = super::new_launch_log();
         super::push_launch_log(&log, &line);
         let tail = super::launch_log_tail(&log).join("\n");
@@ -2231,7 +2278,7 @@ mod tests {
     #[test]
     fn reads_the_launch_token_url() {
         assert_eq!(
-            parse_dsh_web_line("dsh web: http://127.0.0.1:3080/?token=abc"),
+            parse_dsh_web_line("dsh web: http://127.0.0.1:3080/?token=abc", 3080),
             Some("http://127.0.0.1:3080/?token=abc".into())
         );
     }
@@ -2239,9 +2286,49 @@ mod tests {
     #[test]
     fn ignores_status_lines() {
         assert_eq!(
-            parse_dsh_web_line("dsh web: opening the default browser; pass --no-open to disable"),
+            parse_dsh_web_line(
+                "dsh web: opening the default browser; pass --no-open to disable",
+                3080
+            ),
             None
         );
-        assert_eq!(parse_dsh_web_line("npm warn deprecated"), None);
+        assert_eq!(parse_dsh_web_line("npm warn deprecated", 3080), None);
+        for raw in [
+            "http://localhost:3081/?token=a",
+            "https://example.com:3080/?token=a",
+            "http://user@localhost:3080/?token=a",
+            "http://localhost:3080/",
+            "http://localhost:3080/?token=",
+        ] {
+            assert!(parse_dsh_web_line(&format!("dsh web: {raw}"), 3080).is_none());
+        }
+    }
+
+    #[test]
+    fn late_login_survives_initial_wait_and_non_utf8_output() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let mut instance = super::DshInstance {
+            pid: 42,
+            port: 3080,
+            auth_url: None,
+            auth_patch_warning: None,
+            waiting_for_login: true,
+            pending_auth: Some(super::Arc::new(super::Mutex::new(rx))),
+        };
+        super::collect_late_login(&mut instance);
+        assert!(instance.waiting_for_login && instance.auth_url.is_none());
+        let log = super::new_launch_log();
+        super::drain_launch_pipe(
+            &b"\xff\nother output\ndsh web: http://localhost:3080/?token=fixture-only\r\n"[..],
+            3080,
+            tx,
+            log.clone(),
+        );
+        super::collect_late_login(&mut instance);
+        assert!(instance.auth_url.as_deref() == Some("http://localhost:3080/?token=fixture-only"));
+        assert!(!instance.waiting_for_login && instance.pending_auth.is_none());
+        assert!(!super::launch_log_tail(&log)
+            .join("\n")
+            .contains("fixture-only"));
     }
 }

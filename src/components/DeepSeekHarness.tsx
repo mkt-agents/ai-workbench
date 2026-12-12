@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 
 import { useGlobalStore } from "../core/store";
+import type { DshInstance } from "../core/types";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -110,7 +111,9 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
   const dshHasUpdate = useGlobalStore((s) => s.dshHasUpdate);
 
   const [isRunning, setIsRunning] = useState(false);
-  const [authUrl, setAuthUrl] = useState<string | null>(null);
+  const [session, setSession] = useState<DshInstance | null>(null);
+  const authUrl = session?.auth_url ?? null;
+  const waitingForLogin = !!session?.waiting_for_login && !authUrl;
   const [embedSuspended, setEmbedSuspended] = useState(false);
   const [activePort, setActivePort] = useState(DEFAULT_PORT);
   const [starting, setStarting] = useState(false);
@@ -155,6 +158,9 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
   const [autoStart, setAutoStart] = useState<boolean>(() => loadAutoStart());
   const autoStartRef = useRef(autoStart);
   const [alertBanner, setAlertBanner] = useState<string | null>(null);
+  const [dismissedAuthWarning, setDismissedAuthWarning] = useState<string | null>(null);
+  const authWarning = isRunning && !waitingForLogin ? session?.auth_patch_warning : null;
+  const visibleWarning = alertBanner || (authWarning !== dismissedAuthWarning && authWarning);
   /**
    * Full text of the last failed launch (first line = reason, rest = detail). Kept
    * separately from `status` because the toolbar truncates to one ellipsised line and
@@ -238,11 +244,10 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
       if (list.length > 0) {
         const instance = list.find((i) => i.port === DEFAULT_PORT) ?? list[0];
         setActivePort(instance.port);
-        setAuthUrl(instance.auth_url ?? null);
+        setSession(instance);
         setIsRunning(true);
         setStatus(t("dsh.running"));
-        if (instance.auth_patch_warning) showCriticalAlert(instance.auth_patch_warning);
-        if (!instance.auth_url) {
+        if (!instance.auth_url && !instance.waiting_for_login) {
           // Legacy build serves the page with no launch token. Remount so a blank first paint doesn't stick.
           autoReloadDoneRef.current = false;
           setIframeLoading(true);
@@ -251,7 +256,7 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
           setIframeLoading(false);
         }
       } else {
-        setAuthUrl(null);
+        setSession(null);
         setIsRunning(false);
         setIframeLoading(false);
       }
@@ -259,7 +264,7 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
       setIsRunning(false);
       setIframeLoading(false);
     }
-  }, [invokeListDsh, showCriticalAlert, t]);
+  }, [invokeListDsh, t]);
 
   // Stable load/settle handling (avoids ref-callback resetting timers on every render).
   useEffect(() => {
@@ -312,7 +317,7 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
       clearIframeTimers();
       if (embedTimer) clearTimeout(embedTimer);
     };
-  }, [isRunning, iframeKey, serviceUrl, clearIframeTimers, remountIframe]);
+  }, [isRunning, iframeKey, serviceUrl, authUrl, waitingForLogin, clearIframeTimers, remountIframe]);
 
   useEffect(() => {
     // Nothing here gates rendering: the toolbar/empty state already fall back to
@@ -383,25 +388,36 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
   // for a dead service — the dead iframe is the classic symptom this prevents.
   useEffect(() => {
     if (!isRunning || starting || stopping || updating || installing) return;
+    let cancelled = false;
+    let checking = false;
     const timer = setInterval(() => {
+      if (checking) return;
+      checking = true;
       void (async () => {
         try {
           const list = await invokeListDsh();
-          if (list.length === 0) {
-            setAuthUrl(null);
+          if (cancelled) return;
+          const instance = list.find((item) => item.port === activePort);
+          if (!instance) {
+            setSession(null);
             setIsRunning(false);
             setIframeLoading(false);
             autoReloadDoneRef.current = false;
             setStatus(t("dsh.serviceDied"));
             clearStatusAfter(6000);
+          } else {
+            setSession(instance);
+            if (instance.auth_url) setIframeLoading(false);
           }
         } catch {
           /* transient — the next tick retries */
+        } finally {
+          checking = false;
         }
       })();
-    }, 8000);
-    return () => clearInterval(timer);
-  }, [isRunning, starting, stopping, updating, installing, invokeListDsh, t, clearStatusAfter]);
+    }, waitingForLogin && !session?.auth_patch_warning ? 1500 : 8000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [isRunning, activePort, waitingForLogin, session?.auth_patch_warning, starting, stopping, updating, installing, invokeListDsh, t, clearStatusAfter]);
 
   const embedQueue = useRef(Promise.resolve());
   const embedErrorShown = useRef(false);
@@ -536,26 +552,23 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
     startCancelledRef.current = false;
     pollAbortRef.current = false;
     setStarting(true);
+    setDismissedAuthWarning(null);
     setStartFailure(null);
     setStatus(t("dsh.starting"));
     try {
       const result = await invokeStartDsh(port);
-      setAuthUrl(result?.auth_url ?? null);
-      if (result?.auth_patch_warning) {
-        showCriticalAlert(result.auth_patch_warning);
-      }
       const portUsed = result?.port ?? port;
+      if (pollAbortRef.current) return;
+      setSession(result);
       setActivePort(portUsed);
-      if (startCancelledRef.current || pollAbortRef.current) {
+      if (startCancelledRef.current) {
         return;
       }
-      // The backend resolves only once the port listens *and* plain requests are
-      // authorized — strictly stronger than the old client-side port/HTTP poll, which
-      // together with its fixed 600ms delay cost ~1.6s on every start.
+      // The port is listening. Its login link may still arrive through list_dsh.
       autoReloadDoneRef.current = false;
       setIsRunning(true);
       setStatus(t("dsh.running"));
-      if (result?.auth_url) setIframeLoading(false);
+      if (result?.auth_url || result?.waiting_for_login) setIframeLoading(false);
       else remountIframe();
     } catch (error) {
       // Backend failures are multi-line: line 1 is the reason, the rest is diagnostics
@@ -631,7 +644,7 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
         clearStatusAfter(5000);
         return;
       }
-      setAuthUrl(null);
+      setSession(null);
       setIsRunning(false);
       setIframeLoading(false);
       autoReloadDoneRef.current = false;
@@ -657,30 +670,29 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
       if (list.length > 0) {
         const instance = list.find((i) => i.port === activePort) ?? list[0];
         setActivePort(instance.port);
-        setAuthUrl(instance.auth_url ?? null);
+        setSession(instance);
         setIsRunning(true);
-        if (instance.auth_patch_warning) showCriticalAlert(instance.auth_patch_warning);
         if (instance.auth_url) {
           // The service is alive, so probing alone changes nothing on screen — this
           // was the "refresh button does nothing" symptom. Reload the embedded page
           // instead; that is what a refresh button is expected to do.
           setIframeLoading(false);
-          try {
-            await invokeDshEmbedReload();
-          } catch {
-            // The embed can be gone (page hidden or webview closed). Remounting the
-            // iframe keeps the click useful instead of surfacing an error.
-            autoReloadDoneRef.current = false;
-            remountIframe();
+          if (authUrl === instance.auth_url) {
+            try {
+              await invokeDshEmbedReload();
+            } catch {
+              // The webview can be gone when the page was hidden. Resync its slot.
+              if (active && !embedSuspended) await pushEmbed(true);
+            }
           }
-        } else {
+        } else if (!instance.waiting_for_login) {
           autoReloadDoneRef.current = false;
           remountIframe();
         }
         setStatus(t("dsh.refreshed"));
         clearStatusAfter(2000);
       } else {
-        setAuthUrl(null);
+        setSession(null);
         setIsRunning(false);
         setIframeLoading(false);
         setStatus(t("dsh.notRunning"));
@@ -828,13 +840,13 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
 
   return (
     <div className="dsh-container">
-      {alertBanner && (
+      {visibleWarning && (
         <div className="alert-banner alert-banner-warning" role="alert">
-          <span className="alert-banner-text">{alertBanner}</span>
+          <span className="alert-banner-text">{visibleWarning}</span>
           <button
             type="button"
             className="alert-banner-dismiss"
-            onClick={() => setAlertBanner(null)}
+            onClick={() => alertBanner ? setAlertBanner(null) : setDismissedAuthWarning(authWarning ?? null)}
             aria-label={t("dsh.dismiss")}
           >
             <X size={14} />
@@ -1188,7 +1200,12 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
               hint={stopping ? t("dsh.stoppingHint") : t("dsh.startingHint")}
             />
           ) : isRunning ? (
-            authUrl ? null : (
+            authUrl ? null : waitingForLogin ? (
+              <div className="dsh-empty-state" role="status">
+                <div className="dsh-empty-state-title">{t("dsh.loginTitle")}</div>
+                <div className="dsh-empty-state-desc">{session?.auth_patch_warning || t("dsh.loginWaitHint")}</div>
+              </div>
+            ) : (
             <>
               <iframe
                 key={iframeKey}

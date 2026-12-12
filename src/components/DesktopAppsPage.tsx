@@ -254,6 +254,8 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   const [warning, setWarning] = useState<string>("");
   /** Why the last adopt attempt failed, verbatim from the backend. */
   const [errorText, setErrorText] = useState<string>("");
+  const noMainWindow = errorText.startsWith("[NO_MAIN_WINDOW]");
+  const [waitingForExisting, setWaitingForExisting] = useState(false);
   /** Window picker: open state plus the list it was opened with. */
   const [picking, setPicking] = useState(false);
   const [pickerList, setPickerList] = useState<DesktopWindowCandidate[]>([]);
@@ -1297,9 +1299,10 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   }, [invokeDesktopEmbedSetVeilBgr]);
 
   // Launch only after explicit intent, then reveal the current request's result.
-  const startAndAttach = useCallback(async () => {
+  const startAndAttach = useCallback(async (waitOnly = false) => {
     setBusy(true);
     setErrorText("");
+    setWaitingForExisting(waitOnly);
     // Token-scoped: "取消" bumps the ref and this run unwinds silently.
     const cancelToken = ++cancelLaunchRef.current;
     const launchGeneration = generationRef.current;
@@ -1307,7 +1310,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     const current = () => aliveRef.current && activeIdRef.current === active.id && !cancelled();
     try {
       const exe = matchExe(active, installed);
-      if (!exe) {
+      if (!exe && !waitOnly) {
         // A tab switch while this was in flight must not rewrite the new tab's
         // phase; same guard as the rest of this callback.
         if (current()) setPhase("missing");
@@ -1315,7 +1318,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       }
       // Shared launch/resolve steps for both paths below.
       const launchNow = async (): Promise<boolean> => {
-        if (cancelled()) return false;
+        if (cancelled() || !exe || waitOnly) return false;
         if (current()) setPhase("launching");
         try {
           await invokeLaunchApp(exe, active.args?.join(" "));
@@ -1336,6 +1339,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       // renamed vendor binaries): handing over to the per-app effect with the
       // real name beats launching a duplicate. Returns true when corrected.
       const resolveRealName = async (): Promise<boolean> => {
+        if (!exe) return false;
         setLocating(true);
         const resolved = await invokeDesktopEmbedProcessForExe(exe).catch(() => null);
         if (!aliveRef.current || activeIdRef.current !== active.id || cancelled()) return false;
@@ -1351,7 +1355,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       };
 
       // Cold start fast path: no process → launch right away, no 3s detour.
-      const runningNow = await invokeIsAppRunning(processName).catch(() => false);
+      const runningNow = waitOnly || await invokeIsAppRunning(processName).catch(() => false);
       if (!aliveRef.current || activeIdRef.current !== active.id || cancelled()) return;
       let launchAttempted = false;
       if (!runningNow) {
@@ -1383,24 +1387,17 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
             width: rect?.width ?? 1,
             height: rect?.height ?? 1,
             dpr: rect?.dpr ?? window.devicePixelRatio,
-            waitMs: ATTACH_WAIT_MS,
+            waitMs: waitOnly ? WINDOW_WAIT_MS : ATTACH_WAIT_MS,
           }) : Promise.resolve(null));
         } catch (err) {
           lastError = err instanceof Error ? err.message : String(err);
         } finally {
           if (launchRequestRef.current === requestId) launchRequestRef.current = "";
         }
+        // A cancelled wait may have finished its hidden adoption. Do not reveal
+        // or hide it here: a newer request or the other pane may now own it.
+        if (!current()) return;
         if (info) {
-          if (
-            !aliveRef.current ||
-            activeIdRef.current !== active.id ||
-            // Cancellation can race the backend finishing its hidden adoption.
-            cancelled()
-          ) {
-            // Wait adoption is hidden. Do not hide here: a newer request or
-            // the other pane may already own and display this same process.
-            return;
-          }
           attachedRef.current = true;
           lastActiveHostedRef.current = processName;
           hostedRef.current.add(processName.trim().toLowerCase());
@@ -1425,6 +1422,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
           nudgeGeometry(active.id, processName);
           return;
         }
+        if (waitOnly || (lastError && !lastError.startsWith("[NO_MAIN_WINDOW]"))) break;
         if (!launchAttempted) {
           // The process IS running (the fast path skipped the launch) but a
           // full wait round produced no window: close-to-tray and
@@ -1961,6 +1959,10 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       // The usual reason an attach failed is a wrong/missing window pick, so
       // the manual picker — not "retry the same thing" — is the main path.
       case "error":
+        if (noMainWindow) return {
+          key: "wait-existing", label: t("actions.waitExisting"), icon: <RefreshCw size={13} />,
+          variant: "primary", disabled: busy, onClick: () => void startAndAttach(true),
+        };
         return {
           key: "picker",
           label: t("picker.action"),
@@ -2295,7 +2297,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
               icon={<AppTabIcon app={active} installed={installed} size={42} />}
               title={label(active)}
               status={t(phase === "closing" ? "hint.closingLabel" : phase === "launching" ? "hint.startingLabel" : "hint.waitingLabel")}
-              hint={t(phase === "closing" ? "hint.closing" : waitSeconds >= 15 ? "hint.waitOther" : phase === "launching" ? "hint.starting" : "hint.waiting")}
+              hint={t(phase === "closing" ? "hint.closing" : waitingForExisting ? "hint.openMain" : waitSeconds >= 15 ? "hint.waitOther" : phase === "launching" ? "hint.starting" : "hint.waiting")}
             />
           ) : phase === "returning" ? (
             <div className="dapps-hint dapps-wait" role="status" aria-live="polite">
@@ -2320,7 +2322,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
                   : phase === "running"
                     ? t("hint.running")
                     : phase === "error"
-                      ? t("hint.error")
+                      ? t(noMainWindow ? "hint.noMain" : "hint.error")
                       : t("hint.idle")}
               </p>
               <div className="dapps-hint-actions">
@@ -2340,10 +2342,10 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
                     type="button"
                     className="btn btn-secondary btn-small"
                     disabled={busy}
-                    onClick={() => void reattach()}
+                    onClick={() => noMainWindow ? void openPicker() : void reattach()}
                   >
-                    <RefreshCw size={12} />
-                    {t("actions.attach")}
+                    {noMainWindow ? <MousePointerClick size={12} /> : <RefreshCw size={12} />}
+                    {t(noMainWindow ? "picker.action" : "actions.attach")}
                   </button>
                 ) : null}
                 {!splitView ? (
@@ -2367,12 +2369,12 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
                   <AlertTriangle size={13} />
                   {t("error.title")}
                 </p>
-                <p className="dapps-error-text">{t("error.plain")}</p>
+                <p className="dapps-error-text">{t(noMainWindow ? "hint.openMain" : "error.plain")}</p>
                 {/* The verbatim backend message (class names, handles, pids)
                     is for diagnosis, not for reading: kept one click away. */}
                 <details className="dapps-error-details">
                   <summary>{t("error.details")}</summary>
-                  <p className="dapps-error-text">{errorText}</p>
+                  <p className="dapps-error-text">{noMainWindow ? errorText.slice("[NO_MAIN_WINDOW]".length).trim() : errorText}</p>
                 </details>
 
               </div>

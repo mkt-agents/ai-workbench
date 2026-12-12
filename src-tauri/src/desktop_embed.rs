@@ -722,7 +722,13 @@ mod imp {
             && !is_crash_or_dialog_window(c)
             && c.area >= MIN_FRAME_AREA
             && (c.style & (WS_CAPTION.0 as isize | WS_THICKFRAME.0 as isize)) != 0
-            && title_is_workspace(&c.title, process)
+            && (title_is_workspace(&c.title, process)
+                // Magpie's main Wails frame keeps the bare app title when hidden.
+                // Its tray panel has the same class/title but is a tool window.
+                || (c.class == "WailsWebviewWindow" && c.stem.eq_ignore_ascii_case(process)
+                    && c.title.trim().eq_ignore_ascii_case(process)
+                    && c.style & WS_CHILD.0 as isize == 0
+                    && c.style & WS_THICKFRAME.0 as isize != 0))
     }
 
     fn is_helper_class(class: &str) -> bool {
@@ -755,8 +761,14 @@ mod imp {
     /// windows, crash handlers and the DDE server window, plus anything untitled
     /// that the app itself keeps hidden. A real frame is either visible or
     /// titled, so nothing the user could mean is caught here.
+    fn is_wails_auxiliary(class: &str, title: &str, stem: &str, toolwindow: bool) -> bool {
+        class == "WailsWebviewWindow" && (title == "__wails_hidden_mainthread"
+            || (toolwindow && stem.eq_ignore_ascii_case("magpie") && title.eq_ignore_ascii_case(stem)))
+    }
+
     fn is_non_ui_window(c: &Candidate) -> bool {
         is_helper_class(&c.class)
+            || is_wails_auxiliary(&c.class, &c.title, &c.stem, c.toolwindow)
             || is_crash_or_dialog_window(c)
             || matches!(
                 c.class.as_str(),
@@ -999,7 +1011,7 @@ mod imp {
         let all = candidates(process);
         if all.is_empty() {
             return format!(
-                "没有找到进程名匹配「{process}」的窗口。确认它已经启动，且进程名（任务管理器 → 详细信息里的映像名称）与这里一致。"
+                "[NO_MAIN_WINDOW] 没有找到进程名匹配「{process}」的窗口。确认它已经启动，且进程名与实际窗口一致。"
             );
         }
         let hidden = all.iter().filter(|c| !c.visible).count();
@@ -1017,7 +1029,7 @@ mod imp {
             .collect::<Vec<_>>()
             .join("、");
         format!(
-            "有 {} 个匹配窗口，但没有可用的可见窗口（隐藏 {hidden} 个）：{sample}",
+            "[NO_MAIN_WINDOW] 有 {} 个匹配窗口，但没有可接入的主窗口（隐藏 {hidden} 个）：{sample}",
             all.len()
         )
     }
@@ -1047,7 +1059,8 @@ mod imp {
     ///
     /// Each rule picks the largest window it allows.
     fn find_window(process: &str) -> Option<Found> {
-        let all = candidates(process);
+        let mut all = candidates(process);
+        all.retain(|c| !is_non_ui_window(c));
         let exact = process.trim().to_string();
         let is_exact = |c: &Candidate| c.stem.eq_ignore_ascii_case(&exact);
         let pick = |test: &dyn Fn(&Candidate) -> bool| {
@@ -1090,7 +1103,8 @@ mod imp {
     /// swapping away a window the app hid itself: it must be replaced by a
     /// genuine frame, never by a last-resort stray.
     fn find_frame(process: &str) -> Option<Found> {
-        let all = candidates(process);
+        let mut all = candidates(process);
+        all.retain(|c| !is_non_ui_window(c));
         let exact = process.trim().to_string();
         let is_exact = |c: &Candidate| c.stem.eq_ignore_ascii_case(&exact);
         let pick = |test: &dyn Fn(&Candidate) -> bool| {
@@ -2197,6 +2211,9 @@ mod imp {
             return Err("这个窗口已经是子窗口，不能再次嵌入".into());
         }
         let exstyle = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+        if is_wails_auxiliary(&class_name(hwnd), &window_text(hwnd), &stem, exstyle & WS_EX_TOOLWINDOW.0 as isize != 0) {
+            return Err("请选择应用的主窗口，托盘面板和内部辅助窗口无法接入".into());
+        }
         let owner = unsafe { GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) };
         let (attached_thread, placement) = take_over(hwnd, parent, uses_owned_dock(&key))
             .map_err(|e| format!("无法接管 {process} 的窗口（{text}）: {e}"))?;
@@ -3201,6 +3218,17 @@ mod imp {
 
         // A real Electron frame.
         const FRAME_STYLE: isize = (WS_CAPTION.0 as isize) | (WS_THICKFRAME.0 as isize);
+
+        #[test]
+        fn magpie_hidden_main_vs_tray_panel_and_event_window() {
+            let main = Candidate { stem: "magpie".into(), ..cand("WailsWebviewWindow", "magpie", false, 0x04cf0000, 900_000) };
+            // Observed on Windows when only Magpie's tray panel and event loop remained.
+            let panel = Candidate { toolwindow: true, style: 0x04c00000, area: 484 * 616, ..main.clone() };
+            let event_loop = Candidate { title: "__wails_hidden_mainthread".into(), area: 131 * 36, ..main.clone() };
+            assert!(looks_like_main_frame_hidden(&main, "Magpie"));
+            assert!(!looks_like_main_frame_hidden(&panel, "magpie"));
+            assert!(is_non_ui_window(&panel) && is_non_ui_window(&event_loop));
+        }
 
         #[test]
         fn electron_error_dialog_is_never_a_main_frame() {

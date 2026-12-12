@@ -259,6 +259,8 @@
     "running": "运行中",
     "loadingUi": "正在加载界面…",
     "loadingUiLabel": "正在加载界面",
+    "loginTitle": "Harness 已启动，工作台尚未登录",
+    "loginWaitHint": "收到本次启动的登录链接后，页面会自动打开。等待期间可以继续使用已登录的浏览器。",
     "loadingUiHint": "本地 Harness 页面即将就绪，请稍候",
     "notRunning": "服务未运行",
     "starting": "启动中...",

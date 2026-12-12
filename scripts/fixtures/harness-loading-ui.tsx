@@ -14,7 +14,10 @@ localStorage.setItem('workbench-onboarding-dismissed', '1');
 let finishStart: () => void;
 let finishStop: () => void;
 let running = false;
+let waiting = false;
+let embedded = false;
 const instance = { pid: 42, port: 3080, auth_url: 'http://127.0.0.1:3080/fixture' };
+const snapshot = () => waiting ? { pid: 42, port: 3080, waiting_for_login: true } : instance;
 useGlobalStore.setState({
   dshNodejsInstalled: true,
   dshVersion: '0.3.0-rc.1',
@@ -22,10 +25,10 @@ useGlobalStore.setState({
   dshHasUpdate: false,
   loadDshStatus: async () => {},
   refreshDshStatus: async () => {},
-  invokeListDsh: async () => running ? [instance] : [],
+  invokeListDsh: async () => running ? [snapshot()] : [],
   invokeGetDshVersions: async () => ['0.3.0-rc.1'],
-  invokeDshSetEmbed: async () => {},
-  invokeStartDsh: () => new Promise(resolve => { finishStart = () => { running = true; resolve(instance); }; }),
+  invokeDshSetEmbed: async ({ visible, url }: {visible: boolean; url: string}) => { embedded = visible && url === instance.auth_url; },
+  invokeStartDsh: () => new Promise(resolve => { finishStart = () => { running = true; resolve(snapshot()); }; }),
   invokeStopDsh: () => new Promise(resolve => { finishStop = () => { running = false; resolve('stopped'); }; }),
   invokeCheckDshHttp: async () => false,
 } as any);
@@ -60,6 +63,16 @@ const metrics = () => {
 
 (window as any).harnessFixture = {
   metrics, i18n,
+  testLateLogin: async () => {
+    waiting = true;
+    document.querySelector<HTMLButtonElement>('.dsh-toolbar .commit-icon-btn-primary')!.click();
+    await until(() => stage());
+    finishStart();
+    await until(() => document.querySelector('.dsh-empty-state[role=status]'));
+    if (embedded || document.querySelector('.dsh-iframe')) throw new Error('Unauthenticated page opened');
+    waiting = false; // Only a later list response contains the URL; no user refresh.
+    await until(() => embedded && !document.querySelector('.dsh-empty-state'));
+  },
   finishStart: async () => { finishStart(); await until(() => !stage() && document.querySelector('.dsh-stop-btn')); },
   stop: async () => {
     document.querySelector<HTMLButtonElement>('.dsh-stop-btn')!.click();

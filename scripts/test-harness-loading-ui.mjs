@@ -87,6 +87,8 @@ try {
   }
   await evaluate('harnessFixture.finishStop()');
   assert(await evaluate('!!document.querySelector(".dsh-empty-state") && !document.querySelector(".dsh-iframe-container [aria-busy=true]")'), 'completed stop restores idle UI');
+  await evaluate('harnessFixture.testLateLogin()');
+  console.log('Harness late login: no unauthenticated iframe while waiting, late URL opened in embedded view without clicking refresh');
   console.log('Harness loading: real start/stop flow, bounded logo, orbital animation, five themes, two viewport sizes and reduced motion passed');
   console.log(`Screenshots: ${scratch}`);
 } catch (error) {

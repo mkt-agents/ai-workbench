@@ -259,6 +259,8 @@
     "running": "Running",
     "loadingUi": "Loading UI…",
     "loadingUiLabel": "Loading UI",
+    "loginTitle": "Harness is running. Workbench is not signed in yet.",
+    "loginWaitHint": "This page will open automatically once Harness provides its sign-in link. In the meantime, you can keep using a browser that is already signed in.",
     "loadingUiHint": "The local Harness page will be ready shortly",
     "notRunning": "Not running",
     "starting": "Starting...",

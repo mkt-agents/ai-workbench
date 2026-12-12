@@ -63,7 +63,7 @@ useGlobalStore.setState({
   invokeDesktopEmbedRelayout:async args => { calls.push({op:'layout',name:args.processName}); return {state:'ok',warning:''}; },
   invokeDesktopEmbedShow:async (name,visible) => { calls.push({op:'show',name,visible}); },
   invokeDesktopEmbedFocus:async name => { calls.push({op:'focus',name}); },
-  invokeDesktopEmbedAttach:async args => { calls.push({op:'attach',name:args.processName}); if (args.processName === trayOnly) throw Error('Only a tray window remains'); hosted.add(args.processName); return info(args.processName); },
+  invokeDesktopEmbedAttach:async args => { calls.push({op:'attach',name:args.processName}); if (args.processName === trayOnly) throw Error('[NO_MAIN_WINDOW] Only a tray window remains'); hosted.add(args.processName); return info(args.processName); },
   invokeLaunchApp:async () => { calls.push({op:'launch',name:'DeepSeek Harness'}); running.add('DeepSeek Harness'); },
   invokeDesktopEmbedAttachWait:args => new Promise(resolve => { waits.push({requestId:args.requestId!,name:args.processName,finish:() => { hosted.add(args.processName); resolve(info(args.processName)); }}); }),
   invokeCancelRequest:async id => { cancelled.push(id); },
@@ -102,10 +102,13 @@ async function run() {
   click('[role="menuitem"]');
   await until(() => text('.dapps-error').includes('Only a tray window remains'), 'reattach retains failure detail for a still-running tray app');
   check(!text('.dapps-hint-primary').includes('启动') && !calls.some(c => c.op === 'launch'), 'missing frame does not become a launch prompt');
+  check(text('.dapps-hint-primary').includes('等待主窗口'), 'offer to wait for the tray app main window');
+  click('.dapps-hint-primary');
+  await until(() => waits.length === 1 && text('.orbital-loading-text').includes('托盘'), 'tray recovery explains how to open the window');
   trayOnly = '';
-  click('.dapps-app-actions button[aria-haspopup="menu"]');
-  click('[role="menuitem"]');
-  await until(() => hosted.has('EchoBird') && query('.dapps-detach'), 'explicit attach succeeds');
+  waits.shift()!.finish();
+  await until(() => hosted.has('EchoBird') && query('.dapps-detach'), 'connect automatically once the user opens the main window');
+  check(!calls.some(c => c.op === 'launch'), 'waiting for an existing main window never spawns a duplicate');
   const beforeLibrary = calls.length;
   click('.dapps-library-button');
   await until(() => query('.dapps-library-panel.is-docked'), 'wide library docks');

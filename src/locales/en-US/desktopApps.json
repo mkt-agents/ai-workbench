@@ -20,6 +20,7 @@
     "locating": "Locating its window…"
   },
   "actions": {
+    "waitExisting": "Wait for main window",
     "start": "Start and Attach",
     "attach": "Attach to Workbench",
     "cancel": "Cancel wait",
@@ -37,7 +38,9 @@
     "idle": "No window is available to attach. Click “Start and Attach” to open the app.",
     "running": "The app is running outside Workbench. Click “Attach to Workbench” to bring its window here.",
     "missing": "No executable found. Choose an .exe, or remove it from the list.",
-    "error": "Could not bring its window in. Details below; a cold IDE start can take a minute or two.",
+    "error": "Could not attach the window. Check the details below or choose a window manually.",
+    "noMain": "No main window is available to attach yet.",
+    "openMain": "Open the app’s full window from the taskbar or system tray. While waiting, Workbench will attach it as soon as it appears.",
     "note": "Leaving this page tucks the window away (the app keeps running). Closing the workbench returns it to the desktop.",
     "pickAnother": "Pick another app",
     "startingLabel": "Starting",

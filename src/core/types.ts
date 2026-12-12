@@ -1032,6 +1032,7 @@ export interface DshInstance {
   pid: number;
   port: number;
   auth_url?: string;
+  waiting_for_login?: boolean;
   auth_patch_warning?: string;
 }
 

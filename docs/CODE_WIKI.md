@@ -736,7 +736,7 @@ app.emit("generate-text-error",  { id, error })
 
 **关键数据结构**:
 ```rust
-DshInstance { pid, port, auth_url?, auth_patch_warning? }
+DshInstance { pid, port, auth_url?, waiting_for_login, auth_patch_warning? }
 DshState { instances: Mutex<Vec<DshInstance>> }
 ```
 
@@ -744,8 +744,9 @@ DshState { instances: Mutex<Vec<DshInstance>> }
 1. `prune_dead_instances` — 清理已死实例
 2. 端口占用：旧版已在提供页面则接管；0.2 的 401 登录墙则停掉再拉起，以便读到新的启动令牌
 3. 定位 DSH 安装（`npm root -g` / `node_modules` / 直接 node 启动入口）
-4. `spawn_dsh_server` — `--no-open --trusted-host 127.0.0.1`，stdout 解析 `dsh web: http://…?token=`
+4. `spawn_dsh_server` — `--no-open --trusted-host 127.0.0.1`，从本次子进程的 stdout / stderr 读取 `dsh web:` 登录链接，验证回环地址和启动端口，日志保留脱敏文本。
 5. `wait_for_port` — 30s 超时轮询
+   端口监听后先等登录链接最多 8 秒，再检查匿名 `GET /`。若需登录或服务尚未就绪，接收端随本次实例保留；后续 `list_dsh` 非阻塞接收晚到的链接。内嵌页遇到 401 时显示独立的登录等待状态，收到链接自动切换到子 webview。
 6. 有令牌则 `dsh_set_embed` 用子 webview 打开（SameSite=Strict，iframe 带不走 cookie）。不再改写安装文件。登录的 `about:blank` 弹窗留在 WebView2 里。账号页的 `target=_blank` 外链交给系统已登记的默认浏览器（读 https UserChoice，不用 `url.dll`，否则 Windows 会打开 Edge）
 
 **认证补丁**：启动不再写入。若磁盘上仍有本工具留下的补丁标记或备份，`start_dsh` 会先还原再拉起进程。

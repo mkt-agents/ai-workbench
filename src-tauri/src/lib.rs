@@ -173,6 +173,10 @@ pub struct DshInstance {
     pub port: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_url: Option<String>,
+    /// Plain GET returned 401 and the owned process hasn't supplied its login URL yet.
+    pub waiting_for_login: bool,
+    #[serde(skip)]
+    pending_auth: Option<std::sync::Arc<Mutex<std::sync::mpsc::Receiver<String>>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_patch_warning: Option<String>,
 }
