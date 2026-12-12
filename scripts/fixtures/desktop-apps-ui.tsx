@@ -42,7 +42,7 @@ const installed = [
 const info = (processName: string, attached = true) => ({processName,pid:42,title:`${processName} workspace`,class:'Chrome_WidgetWin_1',attached,warning:''});
 const hosted = new Set<string>();
 const running = new Set(['EchoBird', 'Magpie']);
-const calls: Array<{op: string; name: string; visible?: boolean}> = [];
+const calls: Array<{op: string; name: string; visible?: boolean; reveal?: boolean}> = [];
 const waits: Array<{requestId:string; name:string; finish:()=>void}> = [];
 const cancelled: string[] = [];
 let detachFails = false;
@@ -67,7 +67,7 @@ useGlobalStore.setState({
   invokeLaunchApp:async () => { calls.push({op:'launch',name:'DeepSeek Harness'}); running.add('DeepSeek Harness'); },
   invokeDesktopEmbedAttachWait:args => new Promise(resolve => { waits.push({requestId:args.requestId!,name:args.processName,finish:() => { hosted.add(args.processName); resolve(info(args.processName)); }}); }),
   invokeCancelRequest:async id => { cancelled.push(id); },
-  invokeDesktopEmbedDetach:async name => { if (detachGate) await detachGate; if(detachFails) throw new Error('fixture detach failed'); hosted.delete(name); calls.push({op:'detach',name}); },
+  invokeDesktopEmbedDetach:async (name, reveal) => { if (detachGate) await detachGate; if(detachFails) throw new Error('fixture detach failed'); hosted.delete(name); calls.push({op:'detach',name,reveal}); },
 } as any);
 
 function Fixture() {
@@ -164,6 +164,7 @@ async function run() {
   check(!calls.slice(handoff).some(c => c.name === 'DeepSeek Harness' && ['layout','focus','show'].includes(c.op)), 'resize and heartbeat leave a returning window alone');
   finishReturn(); detachGate = undefined;
   await until(() => text('.dapps-hint-primary').trim() === '接入工作台', 'detach restores preview');
+  check(calls.slice(handoff).some(c => c.op === 'detach' && c.name === 'DeepSeek Harness' && c.reveal), 'return requests a visible standalone window');
   check(running.has('DeepSeek Harness') && hosted.has('EchoBird') && !hosted.has('DeepSeek Harness'), 'return leaves process and other pane running');
   check(!query('.dapps-notices'), 'successful retry clears the error');
   click('.dapps-hint-primary');
@@ -218,6 +219,7 @@ async function run() {
   await until(() => query('.confirm-modal-title'), 'retry remove confirmation');
   click('.confirm-modal .btn-danger');
   await until(() => !query(tab('bird')), 'successful removal updates tab list');
+  check(calls.some(c => c.op === 'detach' && c.name === 'EchoBird' && !c.reveal), 'list cleanup does not request foreground');
   check(!JSON.parse(localStorage.getItem('desktop-embed-apps')!).some((app: any) => app.id === 'bird'), 'removal is persisted');
   // Return to a useful split state for layout captures.
   key('.dapps-library-search input','Escape');

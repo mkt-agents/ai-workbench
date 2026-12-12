@@ -130,7 +130,8 @@ mod imp {
         GUITHREADINFO, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_TOP,
         SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE,
-        SW_SHOWNA, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WA_INACTIVE, WINDOWPLACEMENT,
+        SW_SHOWMAXIMIZED, SW_SHOWNA, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WA_INACTIVE, WINDOWPLACEMENT,
+        WPF_RESTORETOMAXIMIZED,
         WINDOW_LONG_PTR_INDEX, WM_ACTIVATE, WM_LBUTTONDOWN, WM_NCDESTROY, WM_PARENTNOTIFY,
         WM_TIMER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_LAYERED,
         WS_EX_TOOLWINDOW, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE, WS_MINIMIZEBOX, WS_POPUP,
@@ -1368,13 +1369,18 @@ mod imp {
         }
     }
 
-    /// Hand the window back: original parent, styles and screen position.
-    /// Only explicit detach restores original visibility; retiring a replaced
-    /// splash must preserve the app's current hidden state.
-    fn release(entry: &Embedded, restore_original_visibility: bool) -> Result<(), String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ReleaseIntent {
+        ReturnToDesktop, // User expects to see and use the same window now.
+        Cleanup,         // Restore the placement saved at takeover, including minimized.
+        Retire,          // Don't reveal a hidden frame replaced by the app.
+    }
+
+    fn release(entry: &Embedded, intent: ReleaseIntent) -> Result<(), String> {
         let hwnd = as_hwnd(entry.hwnd);
+        let reveal = intent == ReleaseIntent::ReturnToDesktop;
         if !entry_live(entry.hwnd, entry.pid) {
-            return Ok(());
+            return if reveal { Err("接入的窗口已经关闭".into()) } else { Ok(()) };
         }
         let docked = dock_owner(hwnd) == Some(as_hwnd(entry.parent));
         unsafe {
@@ -1392,12 +1398,9 @@ mod imp {
             } else if GetParent(hwnd).ok() == Some(as_hwnd(entry.parent)) {
                 SetParent(hwnd, None).map_err(|e| e.to_string())?;
             }
-            // A menu/tab switch can hide either kind of hosted window. Return
-            // originally visible frames to the desktop; originally hidden
-            // helper windows remain hidden unless explicitly revealed later.
             let visible_style = GetWindowLongPtrW(hwnd, GWL_STYLE)
-                | if restore_original_visibility { entry.style } else { 0 };
-            let visible = visible_style & WS_VISIBLE.0 as isize != 0;
+                | if intent == ReleaseIntent::Cleanup { entry.style } else { 0 };
+            let visible = reveal || visible_style & WS_VISIBLE.0 as isize != 0;
             // Let SetWindowPlacement perform the actual maximize/minimize
             // transition; pre-setting WS_MAXIMIZE can leave a slot-sized
             // window that Windows already considers maximized.
@@ -1415,7 +1418,13 @@ mod imp {
             // slot drift.
             let mut placement = entry.placement;
             placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-            if !visible {
+            if reveal {
+                // GetWindowPlacement returns SHOWMINIMIZED for a taskbar window.
+                // Keep its desktop restore bounds, but actually open the frame.
+                let maximized = placement.showCmd == SW_SHOWMAXIMIZED.0 as u32
+                    || placement.flags.contains(WPF_RESTORETOMAXIMIZED);
+                placement.showCmd = if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL }.0 as u32;
+            } else if !visible {
                 placement.showCmd = SW_HIDE.0 as u32;
             }
             SetWindowPlacement(hwnd, &placement).map_err(|e| e.to_string())?;
@@ -1425,10 +1434,20 @@ mod imp {
             if !IsHungAppWindow(hwnd).as_bool() {
                 // Recalculate decorations only. The slot rect belongs to the
                 // host; applying it here would overwrite the desktop placement.
-                SetWindowPos(hwnd, None, 0, 0, 0, 0,
-                    SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE,
+                SetWindowPos(hwnd, if reveal { Some(HWND_TOP) } else { None }, 0, 0, 0, 0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+                        | if reveal { SWP_SHOWWINDOW } else { SWP_NOZORDER },
                 ).map_err(|e| e.to_string())?;
                 let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            }
+            if reveal {
+                if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool()
+                    || GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD.0 as isize != 0
+                    || dock_owner(hwnd) == Some(as_hwnd(entry.parent)) {
+                    return Err("桌面窗口未能显示，请从任务栏或系统托盘打开应用".into());
+                }
+                // Foreground activation is subject to Windows' focus policy.
+                let _ = SetForegroundWindow(hwnd);
             }
         }
         Ok(())
@@ -2252,7 +2271,7 @@ mod imp {
         });
         if let Some(previous) = previous {
             if previous.hwnd != hwnd.0 as isize {
-                let _ = release(&previous, false);
+                let _ = release(&previous, ReleaseIntent::Retire);
             }
         }
         Ok(DesktopWindowInfo {
@@ -2724,7 +2743,7 @@ mod imp {
                                 placement: old_placement,
                                 host_was_background: false,
                                 attached_at: std::time::Instant::now(),
-                            }, false);
+                            }, ReleaseIntent::Retire);
                             with_map(|m| {
                                 m.insert(
                                     key,
@@ -2878,17 +2897,20 @@ mod imp {
         Ok(())
     }
 
-    pub fn detach(process: &str) -> Result<(), String> {
+    pub fn detach(process: &str, reveal: bool) -> Result<(), String> {
         let key = map_key(process);
         if let Some(entry) = with_map(|m| m.remove(&key)) {
-            debug_log(&format!("detach {key} hwnd=0x{:X}", entry.hwnd));
-            if let Err(error) = release(&entry, true) {
+            debug_log(&format!("detach {key} hwnd=0x{:X} reveal={reveal}", entry.hwnd));
+            let intent = if reveal { ReleaseIntent::ReturnToDesktop } else { ReleaseIntent::Cleanup };
+            if let Err(error) = release(&entry, intent) {
                 if entry_live(entry.hwnd, entry.pid)
                     && unsafe { GetParent(as_hwnd(entry.hwnd)) }.ok() == Some(as_hwnd(entry.parent)) {
                     with_map(|m| { m.entry(key).or_insert(entry); });
                 }
                 return Err(error);
             }
+        } else if reveal {
+            return Err("没有仍由工作台接管的窗口".into());
         }
         Ok(())
     }
@@ -3106,7 +3128,7 @@ mod imp {
     pub fn detach_all() {
         let entries: Vec<Embedded> = with_map(|m| m.drain().map(|(_, e)| e).collect());
         for entry in entries {
-            let _ = release(&entry, true);
+            let _ = release(&entry, ReleaseIntent::Cleanup);
         }
     }
 
@@ -3118,7 +3140,7 @@ mod imp {
         static FIXTURE_WINDOWS: Mutex<()> = Mutex::new(());
 
         #[test]
-        fn minimized_desktop_frame_can_be_found_and_adopted() {
+        fn minimized_desktop_frame_can_be_found_adopted_and_returned_visible() {
             let _fixture = FIXTURE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
             use windows::core::w;
             use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, SW_SHOWMINNOACTIVE};
@@ -3127,15 +3149,40 @@ mod imp {
             unsafe {
                 let host = Window(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_OVERLAPPEDWINDOW, -30000, -30000, 800, 600, None, None, None, None).unwrap());
                 let frame = Window(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Minimized workspace - QA"), WS_OVERLAPPEDWINDOW, 100, 100, 600, 400, None, None, None, None).unwrap());
-                let _ = ShowWindow(frame.0, SW_SHOWMINNOACTIVE);
-                assert!(IsIconic(frame.0).as_bool());
                 let name = image_stem(std::process::id()).unwrap();
-                assert_eq!(find_window(&name).map(|f| f.hwnd), Some(frame.0), "minimized frame still belongs to the running app");
-                take_over(frame.0, host.0, false).unwrap();
-                place(frame.0, 0.0, 0.0, 650.0, 480.0, 1.0, true);
-                assert_eq!(GetParent(frame.0).unwrap(), host.0);
-                assert!(!IsIconic(frame.0).as_bool());
-                assert_eq!(window_size(frame.0), (650, 480));
+                let mut desktop_rect = RECT::default();
+                GetWindowRect(frame.0, &mut desktop_rect).unwrap();
+                for (initial, maximized) in [(SW_HIDE, false), (SW_SHOWMINNOACTIVE, false), (SW_SHOWMINNOACTIVE, true)] {
+                    if maximized { let _ = ShowWindow(frame.0, SW_SHOWMAXIMIZED); }
+                    let _ = ShowWindow(frame.0, initial);
+                    if initial == SW_SHOWMINNOACTIVE {
+                        assert!(IsIconic(frame.0).as_bool());
+                        assert_eq!(find_window(&name).map(|f| f.hwnd), Some(frame.0), "minimized frame still belongs to the running app");
+                    }
+                    let style = GetWindowLongPtrW(frame.0, GWL_STYLE);
+                    let exstyle = GetWindowLongPtrW(frame.0, GWL_EXSTYLE);
+                    let (attached_thread, placement) = take_over(frame.0, host.0, false).unwrap();
+                    place(frame.0, 0.0, 0.0, 650.0, 480.0, 1.0, true);
+                    assert_eq!(GetParent(frame.0).unwrap(), host.0);
+                    assert!(!IsIconic(frame.0).as_bool());
+                    assert_eq!(window_size(frame.0), (650, 480));
+                    let _ = ShowWindow(frame.0, SW_HIDE); // The return button hides the slot first.
+                    with_map(|m| m.insert(map_key(&name), Embedded {
+                        hwnd: frame.0.0 as isize, pid: std::process::id(), title: name.clone(), class: "STATIC".into(),
+                        parent: host.0.0 as isize, style, exstyle, owner: 0, shown: 0,
+                        attached_thread, placement, host_was_background: false, attached_at: std::time::Instant::now(),
+                    }));
+                    detach(&name, true).unwrap();
+                    assert_eq!(GetParent(frame.0).ok(), None);
+                    assert!(IsWindowVisible(frame.0).as_bool() && !IsIconic(frame.0).as_bool());
+                    assert_eq!(IsZoomed(frame.0).as_bool(), maximized);
+                    if maximized { let _ = ShowWindow(frame.0, SW_RESTORE); }
+                    let mut rect = RECT::default();
+                    GetWindowRect(frame.0, &mut rect).unwrap();
+                    assert_eq!(rect, desktop_rect, "preserve desktop bounds across repeated handoffs");
+                }
+                assert!(detach(&name, true).is_err(), "cannot report a second successful handoff");
+                assert!(detach(&name, false).is_ok(), "cleanup stays idempotent");
             }
         }
 
@@ -3178,7 +3225,7 @@ mod imp {
                         parent: host.0.0 as isize, style, exstyle, owner: 0, shown: 0,
                         attached_thread, placement, host_was_background: false,
                         attached_at: std::time::Instant::now(),
-                    }, restore_visibility).unwrap();
+                    }, if restore_visibility { ReleaseIntent::Cleanup } else { ReleaseIntent::Retire }).unwrap();
                     assert_eq!(GetParent(pane.0).unwrap_or_default(), HWND::default());
                     assert_eq!(GetWindowLongPtrW(pane.0, GWL_STYLE) & WS_CHILD.0 as isize, 0);
                     assert_eq!(GetWindowLongPtrW(pane.0, GWL_STYLE) & WS_CAPTION.0 as isize, style & WS_CAPTION.0 as isize);
@@ -3583,16 +3630,16 @@ pub async fn desktop_embed_show(process_name: String, visible: bool) -> Result<(
     }
 }
 
-/// Give the window back to the desktop, untouched.
+/// When requested by the return button, also reveal the standalone window.
 #[tauri::command]
-pub async fn desktop_embed_detach(process_name: String) -> Result<(), String> {
+pub async fn desktop_embed_detach(process_name: String, reveal: Option<bool>) -> Result<(), String> {
     #[cfg(windows)]
     {
-        imp::detach(&process_name)
+        imp::detach(&process_name, reveal.unwrap_or(false))
     }
     #[cfg(not(windows))]
     {
-        let _ = process_name;
+        let _ = (process_name, reveal);
         Err("当前系统不支持嵌入桌面应用".into())
     }
 }

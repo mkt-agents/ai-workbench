@@ -287,7 +287,7 @@ export interface Invocations {
   invokeDesktopEmbedFocus: (processName: string) => Promise<void>;
   invokeDesktopEmbedSetVeilBgr: (bgr: number) => Promise<void>;
   invokeDesktopEmbedRestore: (processName: string) => Promise<void>;
-  invokeDesktopEmbedDetach: (processName: string) => Promise<void>;
+  invokeDesktopEmbedDetach: (processName: string, reveal?: boolean) => Promise<void>;
   invokeDesktopEmbedDetachAll: () => Promise<void>;
   invokeDesktopEmbedList: () => Promise<DesktopWindowInfo[]>;
   invokeDesktopEmbedCandidates: (processName: string) => Promise<DesktopWindowCandidate[]>;
@@ -696,8 +696,8 @@ export const invocations: Invocations = {
     tauriInvoke<void>('desktop_embed_set_veil_bgr', { bgr }),
   invokeDesktopEmbedRestore: (processName: string) =>
     tauriInvoke<void>('desktop_embed_restore', { processName }),
-  invokeDesktopEmbedDetach: (processName: string) =>
-    tauriInvoke<void>('desktop_embed_detach', { processName }),
+  invokeDesktopEmbedDetach: (processName: string, reveal = false) =>
+    tauriInvoke<void>('desktop_embed_detach', { processName, reveal }),
   invokeDesktopEmbedDetachAll: () =>
     tauriInvoke<void>('desktop_embed_detach_all'),
   invokeDesktopEmbedList: () =>

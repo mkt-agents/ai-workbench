@@ -1566,7 +1566,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       await enqueueShow(processName, async () => {
         await relayoutQueues.get(key)?.catch(() => undefined);
         await invokeDesktopEmbedShow(processName, false).catch(() => undefined);
-        await invokeDesktopEmbedDetach(processName);
+        await invokeDesktopEmbedDetach(processName, true);
       });
       hostedRef.current.delete(key);
       if (lastActiveHostedRef.current === processName) lastActiveHostedRef.current = "";
