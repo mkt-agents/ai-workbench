@@ -1,6 +1,6 @@
 [package]
 name = "ai_workbench"
-version = "0.2.54"
+version = "0.2.55"
 description = "AI Workbench - AI-powered developer toolbox"
 authors = ["you"]
 edition = "2021"
@@ -23,13 +23,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 chrono = { version = "0.4", features = ["serde"] }
-# 文档 / 表格：docx 与 xlsx 都是 zip 容器，xlsx 用 calamine 读单元格。
-# zip 必须钉在 2.2：calamine 0.26 依赖 `zip = "2"`，但 2.6 把 `ZipFile` 加了泛型参数，
-# 会让 calamine 编译失败（zip 2.2 是它发布时的版本）。
-zip = "=2.2.0"
+# 文档 / 表格：docx �?xlsx 都是 zip 容器，xlsx �?calamine 读单元格�?# zip 必须钉在 2.2：calamine 0.26 依赖 `zip = "2"`，但 2.6 �?`ZipFile` 加了泛型参数�?# 会让 calamine 编译失败（zip 2.2 是它发布时的版本）�?zip = "=2.2.0"
 calamine = "0.26"
-# PDF 文本层（扫描件不做 OCR）；与 zip 2.2 无冲突。
-lopdf = "0.34"
+# PDF 文本层（扫描件不�?OCR）；�?zip 2.2 无冲突�?lopdf = "0.34"
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["full"] }
