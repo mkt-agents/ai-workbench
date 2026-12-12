@@ -99,6 +99,7 @@ function resolveMainRoute(target: string): MainRoute | undefined {
 }
 
 function App() {
+  const [desktopFocused, setDesktopFocused] = useState(false);
   const { t } = useTranslation("navigation");
   const { t: tc } = useTranslation("common");
   const { t: tp } = useTranslation("plugins");
@@ -145,6 +146,7 @@ function App() {
     (tab) => SETTINGS_ROUTES[tab] === activeRoute,
   );
   const activeTab = settingsTab ? "settings" : activeRoute;
+  useEffect(() => { if (activeTab !== "desktop-apps") setDesktopFocused(false); }, [activeTab]);
 
   const goTab = async (target: string) => {
     const route = resolveMainRoute(target);
@@ -542,7 +544,7 @@ function App() {
 
   return (
     <ConfirmDialogProvider>
-      <div className="app-layout">
+      <div className={`app-layout${activeTab === "desktop-apps" && desktopFocused ? " is-desktop-focused" : ""}`}>
         <aside className={`sidebar ${collapsed ? "collapsed" : ""}`}>
         <div className="sidebar-logo">
           <AppLogoMark
@@ -682,7 +684,7 @@ function App() {
               )}
               {activeTab === "desktop-apps" && (
                 <div className="page-panel is-active">
-                  <DesktopAppsPage />
+                  <DesktopAppsPage focused={desktopFocused} onFocusChange={setDesktopFocused} />
                 </div>
               )}
               {activeTab === "im-bots" && <ImBotPage />}

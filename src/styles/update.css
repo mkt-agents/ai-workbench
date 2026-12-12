@@ -578,14 +578,14 @@
 }
 
 /* DeepSeek mark in the shared orbital hero (same bump as empty-state). */
-.dsh-iframe-container .dapps-start-icon img {
+.dsh-iframe-container .orbital-loading-icon img {
   opacity: 0.95;
 }
 
-[data-theme="dark"] .dsh-iframe-container .dapps-start-icon img,
+[data-theme="dark"] .dsh-iframe-container .orbital-loading-icon img,
 :is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
   .dsh-iframe-container
-  .dapps-start-icon
+  .orbital-loading-icon
   img {
   filter: brightness(1.15) saturate(1.1);
 }

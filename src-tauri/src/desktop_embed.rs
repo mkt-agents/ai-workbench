@@ -101,7 +101,7 @@ mod imp {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
-    use tauri::Manager;
+    use tauri::{Emitter, Manager};
     use windows::core::{BOOL, PWSTR};
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, LRESULT, POINT, RECT,
@@ -699,6 +699,16 @@ mod imp {
             && (c.style & (WS_CAPTION.0 as isize | WS_THICKFRAME.0 as isize)) != 0
     }
 
+    // An iconic window's current rect describes the minimized icon, not its
+    // restored frame. Require a normal top-level app frame instead of using
+    // its current area. A hidden tray stub or owned dialog must never win.
+    fn recoverable_minimized_frame(c: &Candidate) -> bool {
+        c.iconic && c.visible && !c.owned && !c.toolwindow
+            && !c.title.trim().is_empty() && !is_non_ui_window(c) && !is_shell_window(c)
+            && c.style & WS_CHILD.0 as isize == 0
+            && c.style & (WS_CAPTION | WS_THICKFRAME).0 as isize != 0
+    }
+
     /// Same shape as `looks_like_main_frame` but the window is hidden right
     /// now. Only a *workspace-titled* frame qualifies: adopting reveals what we
     /// take, so a hidden splash or bare-name window must never be resurrected
@@ -803,7 +813,7 @@ mod imp {
             }
             // Only a frame the user could actually mean: same rules the
             // running-apps list uses, so a helper window cannot win here.
-            if !c.visible || c.area <= 0 || c.iconic || c.toolwindow || c.owned {
+            if !c.visible || c.toolwindow || c.owned || ((c.iconic || c.area <= 0) && !recoverable_minimized_frame(c)) {
                 continue;
             }
             if c.title.trim().is_empty() || is_shell_window(c) || is_non_ui_window(c) {
@@ -886,11 +896,11 @@ mod imp {
     /// Slightly looser than `looks_like_main_frame` (an app with an odd frame
     /// style still deserves a row) but strict about the things that only
     /// produce a blank slot: helper classes, crash dialogs, tray hosts, our own
-    /// already-parented children, minimised windows and untitled stubs.
+    /// already-parented children and untitled stubs.
     fn is_offerable(c: &Candidate) -> bool {
+        if c.iconic { return recoverable_minimized_frame(c); }
         !is_non_ui_window(c)
             && !is_shell_window(c)
-            && !c.iconic
             && !c.title.trim().is_empty()
             // Already one of ours (parented into the workbench) or a control.
             && c.style & (WS_CHILD.0 as isize) == 0
@@ -1059,6 +1069,7 @@ mod imp {
         // while the genuine frame was still initializing.
         let stray_ok = |c: &Candidate| stray_frame_ok(c);
         pick(&|c| is_exact(c) && looks_like_main_frame(c))
+            .or_else(|| pick(&|c| is_exact(c) && recoverable_minimized_frame(c)))
             .or_else(|| pick(&|c| looks_like_main_frame(c)))
             .or_else(|| pick(&|c| is_exact(c) && c.visible && !c.owned && !c.iconic && stray_ok(c)))
             .or_else(|| pick(&|c| c.visible && !c.owned && !c.iconic && stray_ok(c)))
@@ -1344,16 +1355,14 @@ mod imp {
     }
 
     /// Hand the window back: original parent, styles and screen position.
-    fn release(entry: Embedded) {
+    /// Only explicit detach restores original visibility; retiring a replaced
+    /// splash must preserve the app's current hidden state.
+    fn release(entry: &Embedded, restore_original_visibility: bool) -> Result<(), String> {
         let hwnd = as_hwnd(entry.hwnd);
         if !entry_live(entry.hwnd, entry.pid) {
-            return;
+            return Ok(());
         }
-        // GetWindowRect is in screen coordinates even for children, so the
-        // window reappears where the user last saw it.
         let docked = dock_owner(hwnd) == Some(as_hwnd(entry.parent));
-        let mut rect = RECT::default();
-        let placed = !docked && unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok();
         unsafe {
             // Detach the input queues first, while the window is still ours:
             // the two threads must stop sharing focus/activation state before
@@ -1365,23 +1374,25 @@ mod imp {
                 }
             }
             if docked {
-                let _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, entry.owner);
-            } else {
-                let _ = SetParent(hwnd, None);
+                set_style_checked(hwnd, GWLP_HWNDPARENT, entry.owner)?;
+            } else if GetParent(hwnd).ok() == Some(as_hwnd(entry.parent)) {
+                SetParent(hwnd, None).map_err(|e| e.to_string())?;
             }
-            // A menu or tab switch can hide the docked browser. Restore its
-            // standalone visibility. For children, a hidden splash stays hidden.
-            let visible_style =
-                GetWindowLongPtrW(hwnd, GWL_STYLE) | if docked { entry.style } else { 0 };
+            // A menu/tab switch can hide either kind of hosted window. Return
+            // originally visible frames to the desktop; originally hidden
+            // helper windows remain hidden unless explicitly revealed later.
+            let visible_style = GetWindowLongPtrW(hwnd, GWL_STYLE)
+                | if restore_original_visibility { entry.style } else { 0 };
             let visible = visible_style & WS_VISIBLE.0 as isize != 0;
-            if visible {
-                SetWindowLongPtrW(hwnd, GWL_STYLE, entry.style | WS_VISIBLE.0 as isize);
-            } else {
-                SetWindowLongPtrW(hwnd, GWL_STYLE, entry.style & !(WS_VISIBLE.0 as isize));
-            }
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, entry.exstyle);
+            // Let SetWindowPlacement perform the actual maximize/minimize
+            // transition; pre-setting WS_MAXIMIZE can leave a slot-sized
+            // window that Windows already considers maximized.
+            let frame = entry.style & !((WS_VISIBLE | WS_MAXIMIZE | WS_MINIMIZE).0 as isize);
+            let style = frame | if visible { WS_VISIBLE.0 as isize } else { 0 };
+            set_style_checked(hwnd, GWL_STYLE, style)?;
+            set_style_checked(hwnd, GWL_EXSTYLE, entry.exstyle)?;
             if !docked && entry.owner != 0 {
-                SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, entry.owner);
+                set_style_checked(hwnd, GWLP_HWNDPARENT, entry.owner)?;
             }
             // Restore the ORIGINAL placement, not just style bits: a window
             // adopted maximized had its placement forced to normal for the
@@ -1393,29 +1404,20 @@ mod imp {
             if !visible {
                 placement.showCmd = SW_HIDE.0 as u32;
             }
-            let _ = SetWindowPlacement(hwnd, &placement);
-            let placed_normal = placement.showCmd == SW_SHOWNORMAL.0 as u32;
+            SetWindowPlacement(hwnd, &placement).map_err(|e| e.to_string())?;
             // Same hang guard as place(): a window that is mid-shutdown can
             // never answer the synchronous messages of SetWindowPos, which
             // would block backend threads until TerminateProcess gets there.
             if !IsHungAppWindow(hwnd).as_bool() {
-                let mut flags = SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER;
-                if !placed || !placed_normal {
-                    // Maximized/minimized windows ignore move/size anyway, and
-                    // the placement above already carries the original rect.
-                    flags |= SWP_NOMOVE | SWP_NOSIZE;
-                }
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    if placed { rect.left } else { 0 },
-                    if placed { rect.top } else { 0 },
-                    if placed { rect.right - rect.left } else { 0 },
-                    if placed { rect.bottom - rect.top } else { 0 },
-                    flags,
-                );
+                // Recalculate decorations only. The slot rect belongs to the
+                // host; applying it here would overwrite the desktop placement.
+                SetWindowPos(hwnd, None, 0, 0, 0, 0,
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE,
+                ).map_err(|e| e.to_string())?;
+                let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
             }
         }
+        Ok(())
     }
 
     pub fn find_info(process: &str) -> Option<DesktopWindowInfo> {
@@ -1516,7 +1518,12 @@ mod imp {
         });
     }
 
-    fn focus_clicked_pane(parent: HWND, point: POINT) {
+    struct PaneClickWatch {
+        click: Cell<Option<POINT>>,
+        app: tauri::AppHandle,
+    }
+
+    fn focus_clicked_pane(app: &tauri::AppHandle, parent: HWND, point: POINT) {
         let Some(focused) = foreground_focus(parent) else {
             return;
         };
@@ -1524,17 +1531,18 @@ mod imp {
         let hit = unsafe { WindowFromPoint(point) };
         let pane = with_map(|entries| {
             entries
-                .values()
-                .find(|entry| {
+                .iter()
+                .find(|(_, entry)| {
                     entry.parent == parent.0 as isize
                         && entry.shown != 0
                         && contains_focus(as_hwnd(entry.hwnd), hit)
                 })
-                .map(|entry| (entry.hwnd, entry.pid, entry.attached_thread))
+                .map(|(process, entry)| (process.clone(), entry.hwnd, entry.pid, entry.attached_thread))
         });
-        let Some((raw, pid, child_thread)) = pane else {
+        let Some((process, raw, pid, child_thread)) = pane else {
             return;
         };
+        let _ = app.emit("desktop-embed-focused", serde_json::json!({ "processName": process }));
         let hwnd = as_hwnd(raw);
         if contains_focus(hwnd, focused) || !entry_live(raw, pid) || dock_owner(hwnd).is_some() {
             return;
@@ -1559,11 +1567,12 @@ mod imp {
         subclass: usize,
         data: usize,
     ) -> LRESULT {
-        let click = &*(data as *const Cell<Option<POINT>>);
+        let watch = &*(data as *const PaneClickWatch);
+        let click = &watch.click;
         if msg == WM_NCDESTROY {
             let _ = KillTimer(Some(parent), data);
             let _ = RemoveWindowSubclass(parent, Some(pane_focus_proc), subclass);
-            drop(Box::from_raw(data as *mut Cell<Option<POINT>>));
+            drop(Box::from_raw(data as *mut PaneClickWatch));
         } else if msg == WM_ACTIVATE && wparam.0 as u16 as u32 == WA_INACTIVE {
             FOCUS_EPOCH.fetch_add(1, Ordering::Relaxed);
             click.set(None);
@@ -1587,7 +1596,7 @@ mod imp {
             if GetAsyncKeyState(i32::from(VK_LBUTTON.0)) >= 0 {
                 let _ = KillTimer(Some(parent), data);
                 if let Some(point) = click.take() {
-                    focus_clicked_pane(parent, point);
+                    focus_clicked_pane(&watch.app, parent, point);
                 }
             }
             return LRESULT(0);
@@ -1595,13 +1604,13 @@ mod imp {
         DefSubclassProc(parent, msg, wparam, lparam)
     }
 
-    fn watch_pane_clicks(parent: HWND) {
+    fn watch_pane_clicks(app: &tauri::AppHandle, parent: HWND) {
         unsafe {
             if GetWindowSubclass(parent, Some(pane_focus_proc), PANE_FOCUS_SUBCLASS, None).as_bool()
             {
                 return;
             }
-            let click = Box::into_raw(Box::new(Cell::new(None::<POINT>)));
+            let click = Box::into_raw(Box::new(PaneClickWatch { click: Cell::new(None), app: app.clone() }));
             if !SetWindowSubclass(
                 parent,
                 Some(pane_focus_proc),
@@ -1756,11 +1765,12 @@ mod imp {
         // Raw HWND is not Send: carry the handles as isize across the closure.
         let parent_raw = parent.0 as isize;
         let hwnd_raw = hwnd.0 as isize;
+        let watch_app = app.clone();
         let _ = app.run_on_main_thread(move || unsafe {
             let parent = as_hwnd(parent_raw);
             let hwnd = as_hwnd(hwnd_raw);
-            watch_pane_clicks(parent);
-            if IsIconic(hwnd).as_bool() {
+            watch_pane_clicks(&watch_app, parent);
+            if GetParent(hwnd).ok() != Some(parent) || IsIconic(hwnd).as_bool() {
                 return;
             }
             let fg_before = GetForegroundWindow();
@@ -1802,7 +1812,8 @@ mod imp {
             for at in [300u64, 800, 1600] {
                 std::thread::sleep(std::time::Duration::from_millis(at - elapsed));
                 elapsed = at;
-                if FOCUS_EPOCH.load(Ordering::Relaxed) != focus_epoch {
+                if FOCUS_EPOCH.load(Ordering::Relaxed) != focus_epoch
+                    || unsafe { GetParent(as_hwnd(hwnd_raw)) }.ok() != Some(as_hwnd(parent_raw)) {
                     return;
                 }
                 // Queue attach retry runs on this background thread: it does
@@ -1814,6 +1825,7 @@ mod imp {
                     let parent = as_hwnd(parent_raw);
                     let hwnd = as_hwnd(hwnd_raw);
                     if FOCUS_EPOCH.load(Ordering::Relaxed) != focus_epoch
+                        || GetParent(hwnd).ok() != Some(parent)
                         || IsIconic(hwnd).as_bool()
                         || IsHungAppWindow(hwnd).as_bool()
                         // The page may have hidden the window meanwhile
@@ -1913,9 +1925,7 @@ mod imp {
                 length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
                 ..Default::default()
             };
-            if GetWindowPlacement(hwnd, &mut original).is_err() {
-                original.showCmd = SW_SHOWNORMAL.0 as u32;
-            }
+            GetWindowPlacement(hwnd, &mut original).map_err(|e| format!("无法记录原窗口位置：{e}"))?;
             let was_visible = IsWindowVisible(hwnd).as_bool();
             // Hide before touching anything: until SetParent runs this is still
             // a visible top-level frame, and every restyle below makes it
@@ -2225,7 +2235,7 @@ mod imp {
         });
         if let Some(previous) = previous {
             if previous.hwnd != hwnd.0 as isize {
-                release(previous);
+                let _ = release(&previous, false);
             }
         }
         Ok(DesktopWindowInfo {
@@ -2262,7 +2272,13 @@ mod imp {
         height: f64,
         strict: bool,
         dpr: Option<f64>,
+        request_id: Option<&str>,
+        show_now: bool,
     ) -> Result<DesktopWindowInfo, AttachFail> {
+        let cancelled = || request_id.is_some_and(crate::cancellation::is_cancelled);
+        if cancelled() {
+            return Err(AttachFail::Hard("接入等待已取消".into()));
+        }
         let key = map_key(process);
         if key.is_empty() {
             return Err(AttachFail::Hard("进程名不能为空".into()));
@@ -2277,8 +2293,15 @@ mod imp {
         });
         if let Some((hwnd, pid, title, class, shown)) = existing {
             if entry_live(hwnd, pid) {
-                place(as_hwnd(hwnd), x, y, width, height, scale, shown != 0);
-                let warning = verify(as_hwnd(hwnd), parent);
+                // A wait result is only a proposal. The frontend validates
+                // ownership before placing/revealing an already hosted HWND.
+                if request_id.is_none() {
+                    if !strict && unsafe { IsIconic(as_hwnd(hwnd)) }.as_bool() {
+                        restore(process).map_err(AttachFail::Hard)?;
+                    }
+                    place(as_hwnd(hwnd), x, y, width, height, scale, shown != 0);
+                }
+                let warning = if shown == 0 { "" } else { verify(as_hwnd(hwnd), parent) };
                 return Ok(DesktopWindowInfo {
                     process_name: process.to_string(),
                     pid,
@@ -2299,6 +2322,9 @@ mod imp {
             find_window(process)
         }
         .ok_or(AttachFail::Empty)?;
+        if cancelled() {
+            return Err(AttachFail::Hard("接入等待已取消".into()));
+        }
         let style = unsafe { GetWindowLongPtrW(found.hwnd, GWL_STYLE) };
         let exstyle = unsafe { GetWindowLongPtrW(found.hwnd, GWL_EXSTYLE) };
         let owner = unsafe { GetWindowLongPtrW(found.hwnd, GWLP_HWNDPARENT) };
@@ -2318,10 +2344,15 @@ mod imp {
                 ));
                 AttachFail::Hard(format!("无法接管 {process} 的窗口（{}）: {e}", found.class))
             })?;
-        place(found.hwnd, x, y, width, height, scale, true);
-        focus_hosted(app, parent, found.hwnd, attached_thread);
-        refocus(app, parent, found.hwnd, attached_thread);
-        let warning = verify(found.hwnd, parent);
+        // Wait requests adopt hidden until the frontend validates ownership.
+        // Frame replacements retain the old entry's visibility so repair
+        // cannot reveal a pane behind an open overlay or steal its focus.
+        place(found.hwnd, x, y, width, height, scale, show_now);
+        if show_now {
+            focus_hosted(app, parent, found.hwnd, attached_thread);
+            refocus(app, parent, found.hwnd, attached_thread);
+        }
+        let warning = if show_now { verify(found.hwnd, parent) } else { "" };
         debug_log(&format!(
             "attach {key} hwnd=0x{:X} class={} title={} area={} warning={:?}",
             found.hwnd.0 as usize,
@@ -2342,7 +2373,7 @@ mod imp {
                     style,
                     exstyle,
                     owner,
-                    shown: 1,
+                    shown: if show_now { 1 } else { 0 },
                     attached_thread,
                     placement,
                     host_was_background: false,
@@ -2350,6 +2381,9 @@ mod imp {
                 },
             );
         });
+        if cancelled() {
+            return Err(AttachFail::Hard("接入等待已取消".into()));
+        }
         Ok(DesktopWindowInfo {
             process_name: process.to_string(),
             pid: found.pid,
@@ -2377,10 +2411,11 @@ mod imp {
         strict: bool,
         dpr: Option<f64>,
     ) -> Result<DesktopWindowInfo, String> {
-        attach_once(app, process, x, y, width, height, strict, dpr).map_err(|fail| match fail {
-            AttachFail::Empty => no_window_message(process),
-            AttachFail::Hard(message) => message,
-        })
+        attach_once(app, process, x, y, width, height, strict, dpr, None, true)
+            .map_err(|fail| match fail {
+                AttachFail::Empty => no_window_message(process),
+                AttachFail::Hard(message) => message,
+            })
     }
 
     /// Adoption with the scan kept tight so the app's window is taken over
@@ -2402,11 +2437,14 @@ mod imp {
         height: f64,
         wait_ms: u64,
         dpr: Option<f64>,
+        request_id: Option<&str>,
     ) -> Result<DesktopWindowInfo, String> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
         let tight_until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            match attach_once(app, process, x, y, width, height, false, dpr) {
+            match attach_once(
+                app, process, x, y, width, height, false, dpr, request_id, request_id.is_none(),
+            ) {
                 Ok(info) => return Ok(info),
                 Err(AttachFail::Hard(message)) => return Err(message),
                 Err(AttachFail::Empty) => {}
@@ -2482,14 +2520,20 @@ mod imp {
                 m.remove(&key);
             });
             debug_log(&format!("relayout {key} frame gone, re-adopting"));
-            return match attach(app, process, x, y, width, height, true, dpr) {
+            return match attach_once(
+                app, process, x, y, width, height, true, dpr, None, entry_shown != 0,
+            ) {
                 Ok(info) => Ok(DesktopRelayoutResult {
                     state: "replaced".into(),
                     title: info.title,
                     class: info.class,
                     warning: info.warning,
                 }),
-                Err(error) => {
+                Err(fail) => {
+                    let error = match fail {
+                        AttachFail::Empty => no_window_message(process),
+                        AttachFail::Hard(message) => message,
+                    };
                     debug_log(&format!("relayout {key} re-adopt failed: {error}"));
                     Ok(lost())
                 }
@@ -2649,7 +2693,7 @@ mod imp {
                             focus_hosted(app, parent, found.hwnd, attached_thread);
                             refocus(app, parent, found.hwnd, attached_thread);
                             let warning = verify(found.hwnd, parent);
-                            release(Embedded {
+                            let _ = release(&Embedded {
                                 hwnd: old_hwnd,
                                 pid: old_pid,
                                 title: title.clone(),
@@ -2663,7 +2707,7 @@ mod imp {
                                 placement: old_placement,
                                 host_was_background: false,
                                 attached_at: std::time::Instant::now(),
-                            });
+                            }, false);
                             with_map(|m| {
                                 m.insert(
                                     key,
@@ -2817,12 +2861,19 @@ mod imp {
         Ok(())
     }
 
-    pub fn detach(process: &str) {
+    pub fn detach(process: &str) -> Result<(), String> {
         let key = map_key(process);
         if let Some(entry) = with_map(|m| m.remove(&key)) {
             debug_log(&format!("detach {key} hwnd=0x{:X}", entry.hwnd));
-            release(entry);
+            if let Err(error) = release(&entry, true) {
+                if entry_live(entry.hwnd, entry.pid)
+                    && unsafe { GetParent(as_hwnd(entry.hwnd)) }.ok() == Some(as_hwnd(entry.parent)) {
+                    with_map(|m| { m.entry(key).or_insert(entry); });
+                }
+                return Err(error);
+            }
         }
+        Ok(())
     }
 
     /// Keyboard focus for the hosted window of `process`, when the workbench
@@ -3038,13 +3089,97 @@ mod imp {
     pub fn detach_all() {
         let entries: Vec<Embedded> = with_map(|m| m.drain().map(|(_, e)| e).collect());
         for entry in entries {
-            release(entry);
+            let _ = release(&entry, true);
         }
     }
 
     #[cfg(test)]
     mod frame_tests {
         use super::*;
+        // Both fixtures create HWNDs in this test executable; process-wide
+        // EnumWindows must not see the other test's fixture mid-takeover.
+        static FIXTURE_WINDOWS: Mutex<()> = Mutex::new(());
+
+        #[test]
+        fn minimized_desktop_frame_can_be_found_and_adopted() {
+            let _fixture = FIXTURE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+            use windows::core::w;
+            use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, SW_SHOWMINNOACTIVE};
+            struct Window(HWND);
+            impl Drop for Window { fn drop(&mut self) { unsafe { let _ = DestroyWindow(self.0); } } }
+            unsafe {
+                let host = Window(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_OVERLAPPEDWINDOW, -30000, -30000, 800, 600, None, None, None, None).unwrap());
+                let frame = Window(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Minimized workspace - QA"), WS_OVERLAPPEDWINDOW, 100, 100, 600, 400, None, None, None, None).unwrap());
+                let _ = ShowWindow(frame.0, SW_SHOWMINNOACTIVE);
+                assert!(IsIconic(frame.0).as_bool());
+                let name = image_stem(std::process::id()).unwrap();
+                assert_eq!(find_window(&name).map(|f| f.hwnd), Some(frame.0), "minimized frame still belongs to the running app");
+                take_over(frame.0, host.0, false).unwrap();
+                place(frame.0, 0.0, 0.0, 650.0, 480.0, 1.0, true);
+                assert_eq!(GetParent(frame.0).unwrap(), host.0);
+                assert!(!IsIconic(frame.0).as_bool());
+                assert_eq!(window_size(frame.0), (650, 480));
+            }
+        }
+
+        /// Exercise actual HWND reparenting and geometry without touching any
+        /// user's applications. The host stays offscreen throughout.
+        #[test]
+        fn native_hidden_panes_restore_original_frames_on_release() {
+            let _fixture = FIXTURE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+            use windows::core::w;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+            };
+            struct TestWindow(HWND);
+            impl Drop for TestWindow {
+                fn drop(&mut self) { unsafe { let _ = DestroyWindow(self.0); } }
+            }
+            unsafe {
+                let host = TestWindow(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Quick Apps test host"), WS_OVERLAPPEDWINDOW,
+                    -30000, -30000, 1000, 700, None, None, None, None).unwrap());
+                for (x, width, restore_visibility, maximized) in [(0, 300, true, false), (310, 690, true, false), (310, 690, false, false), (0, 300, true, true)] {
+                    let pane = TestWindow(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Quick Apps test pane"), WS_OVERLAPPEDWINDOW,
+                        120, 95, 600, 400, None, None, None, None).unwrap());
+                    if maximized { let _ = ShowWindow(pane.0, windows::Win32::UI::WindowsAndMessaging::SW_SHOWMAXIMIZED); }
+                    let mut original_rect = RECT::default();
+                    GetWindowRect(pane.0, &mut original_rect).unwrap();
+                    let style = GetWindowLongPtrW(pane.0, GWL_STYLE) | if x > 0 { WS_VISIBLE.0 as isize } else { 0 };
+                    let exstyle = GetWindowLongPtrW(pane.0, GWL_EXSTYLE);
+                    let (attached_thread, placement) = take_over(pane.0, host.0, false).unwrap();
+                    place(pane.0, x as f64, 0.0, width as f64, 500.0, 1.0, false);
+                    assert_eq!(GetParent(pane.0).unwrap(), host.0);
+                    assert_eq!(GetWindowLongPtrW(pane.0, GWL_STYLE) & WS_VISIBLE.0 as isize, 0);
+                    let mut rect = RECT::default();
+                    GetWindowRect(pane.0, &mut rect).unwrap();
+                    assert_eq!(rect.right - rect.left, width);
+                    assert_eq!(rect.bottom - rect.top, 500);
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(pane.0, Some(&mut pid));
+                    release(&Embedded {
+                        hwnd: pane.0.0 as isize, pid, title: String::new(), class: "STATIC".into(),
+                        parent: host.0.0 as isize, style, exstyle, owner: 0, shown: 0,
+                        attached_thread, placement, host_was_background: false,
+                        attached_at: std::time::Instant::now(),
+                    }, restore_visibility).unwrap();
+                    assert_eq!(GetParent(pane.0).unwrap_or_default(), HWND::default());
+                    assert_eq!(GetWindowLongPtrW(pane.0, GWL_STYLE) & WS_CHILD.0 as isize, 0);
+                    assert_eq!(GetWindowLongPtrW(pane.0, GWL_STYLE) & WS_CAPTION.0 as isize, style & WS_CAPTION.0 as isize);
+                    assert_eq!(IsWindowVisible(pane.0).as_bool(), (x > 0 || maximized) && restore_visibility,
+                        "detach restores original visibility; replacement keeps a retired frame hidden");
+                    if restore_visibility {
+                        GetWindowRect(pane.0, &mut rect).unwrap();
+                        assert_eq!(rect, original_rect, "return the desktop frame, not the hosted pane rect");
+                        assert_eq!(IsZoomed(pane.0).as_bool(), maximized);
+                        if maximized {
+                            let _ = ShowWindow(pane.0, SW_RESTORE);
+                            GetWindowRect(pane.0, &mut rect).unwrap();
+                            assert_eq!((rect.right - rect.left, rect.bottom - rect.top), (600, 400));
+                        }
+                    }
+                }
+            }
+        }
 
         fn cand(class: &str, title: &str, visible: bool, style: isize, area: i64) -> Candidate {
             Candidate {
@@ -3173,7 +3308,7 @@ mod imp {
             let uwp = cand("ApplicationFrameWindow", "Calculator", true, FRAME_STYLE, 600_000);
             assert!(!is_offerable(&uwp));
 
-            // Already parented into us, or a minimised/untitled stub.
+            // Already parented into us, or an untitled stub.
             let hosted = cand(
                 "Chrome_WidgetWin_1",
                 "notes - Cursor",
@@ -3186,7 +3321,10 @@ mod imp {
                 iconic: true,
                 ..cand("Chrome_WidgetWin_1", "notes - Cursor", true, FRAME_STYLE, 900_000)
             };
-            assert!(!is_offerable(&minimized));
+            assert!(is_offerable(&minimized));
+            assert!(!is_offerable(&Candidate { owned: true, ..minimized.clone() }));
+            assert!(!is_offerable(&Candidate { visible: false, ..minimized.clone() }));
+            assert!(!is_offerable(&Candidate { toolwindow: true, ..minimized }));
             let untitled = cand("Chrome_WidgetWin_1", "  ", true, FRAME_STYLE, 900_000);
             assert!(!is_offerable(&untitled));
         }
@@ -3336,17 +3474,23 @@ pub async fn desktop_embed_attach_wait(
     height: f64,
     wait_ms: u64,
     dpr: Option<f64>,
+    request_id: Option<String>,
 ) -> Result<DesktopWindowInfo, String> {
     #[cfg(windows)]
     {
+        let guard = request_id.as_deref().map(crate::cancellation::CancelGuard::new);
+        // Register before yielding to spawn_blocking so cancellation can see it.
+        let owned_id = request_id.clone();
         let task = tokio::task::spawn_blocking(move || {
-            imp::attach_wait(&app, &process_name, x, y, width, height, wait_ms, dpr)
+            imp::attach_wait(&app, &process_name, x, y, width, height, wait_ms, dpr, owned_id.as_deref())
         });
-        task.await.map_err(|e| format!("嵌入失败: {e}"))?
+        let result = task.await.map_err(|e| format!("嵌入失败: {e}"))?;
+        drop(guard);
+        result
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, process_name, x, y, width, height, wait_ms, dpr);
+        let _ = (app, process_name, x, y, width, height, wait_ms, dpr, request_id);
         Err("当前系统不支持嵌入桌面应用".into())
     }
 }
@@ -3416,8 +3560,7 @@ pub async fn desktop_embed_show(process_name: String, visible: bool) -> Result<(
 pub async fn desktop_embed_detach(process_name: String) -> Result<(), String> {
     #[cfg(windows)]
     {
-        imp::detach(&process_name);
-        Ok(())
+        imp::detach(&process_name)
     }
     #[cfg(not(windows))]
     {

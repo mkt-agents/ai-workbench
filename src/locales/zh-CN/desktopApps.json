@@ -14,6 +14,7 @@
     "launching": "正在启动…",
     "polling": "等待窗口出现…",
     "closing": "正在关闭…",
+    "returning": "正在送回桌面…",
     "missing": "没找到程序",
     "error": "没能打开",
     "locating": "正在定位它的窗口…"
@@ -27,7 +28,8 @@
     "reattach": "重新接管窗口",
     "picker": "选择窗口…",
     "detach": "送回桌面",
-    "kill": "关闭应用",
+    "detachHint": "将 {{name}} 的窗口送回桌面，保持应用运行",
+    "kill": "结束应用进程",
     "remove": "从列表移除",
     "more": "更多操作"
   },
@@ -43,7 +45,9 @@
     "closingLabel": "正在关闭",
     "starting": "正在拉起应用，冷启动可能需要一分钟，请稍候",
     "waiting": "应用已启动，正在等待它的窗口出现（可点「取消等待」停止）",
-    "closing": "正在结束进程并归还窗口，请稍候"
+    "closing": "正在处理，请稍候…",
+    "returning": "正在恢复桌面窗口，应用会继续运行。",
+    "waitOther": "启动耗时较长，可以先切换其他应用。应用会继续启动，回来后可重新接入。"
   },
   "library": {
     "title": "应用库",
@@ -69,20 +73,29 @@
     "runningHint": "选择「接入工作台」即可嵌入正在运行的窗口。",
     "more": "还有 {{total}} 个，输入关键字缩小范围",
     "fileTitle": "手动选择程序",
-    "fileHint": "选一个 .exe 将应用添加到标签栏。",
+    "fileHint": "选择 .exe 添加到我的应用",
     "fileButton": "浏览 .exe…",
-    "footer": "↑↓ 选择 · Enter 执行所选操作"
+    "footer": "↑↓ 选择 · Enter 查看或添加 · Esc 关闭",
+    "button": "应用",
+    "mine": "我的应用",
+    "view": "查看",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "mineHint": "选择应用查看，拖动标签或用箭头调整顺序",
+    "addHint": "添加后可继续选择，接入会把窗口移入工作台"
   },
   "error": {
-    "title": "没能接进它的窗口",
-    "plain": "它可能还在启动，或窗口被收进了系统托盘。请在弹出的窗口列表里选主窗口；若已关掉列表，可再点「手动选窗口」。",
+    "title": "没能接入应用",
+    "plain": "可重试或手动选择主窗口；若窗口在系统托盘中，请先将它打开。",
     "details": "详细信息",
     "candidates": "它现在打开着这些窗口：",
     "visible": "可见",
     "hidden": "隐藏",
     "owned": "有 owner",
     "refresh": "刷新列表",
-    "launch": "启动失败：{{message}}"
+    "launch": "启动失败：{{message}}",
+    "remove": "未能归还窗口，应用记录已保留：{{message}}",
+    "detach": "未能完整恢复 {{name}} 的桌面窗口：{{message}}"
   },
   "warn": {
     "gone": "接管的窗口已消失，正在重新接管…",
@@ -128,7 +141,11 @@
     "swap": "对调左右槽位",
     "clear": "清空此槽",
     "libraryTitle": "{{pane}} · 应用库",
-    "bAttachFailed": "未能接入窗口。可以重试，或点击槽位标题后手动选窗口。"
+    "bAttachFailed": "未能接入窗口。可以重试，或点击槽位标题后手动选窗口。",
+    "singleLabel": "单屏",
+    "splitLabel": "并排",
+    "narrow": "窗口较窄，暂时显示当前应用；加宽后恢复并排",
+    "resize": "调整左右宽度，双击恢复均分"
   },
   "storage": {
     "warn": "设置未能保存（存储空间不足或被禁用），重启后会丢失"
@@ -145,5 +162,14 @@
     "title": "移除应用",
     "message": "从列表里移除 {{name}}？只移除这里的记录，不会卸载或删除任何文件。",
     "confirm": "移除"
+  },
+  "tabs": {
+    "previous": "向前查看应用",
+    "next": "向后查看应用",
+    "reorder": "拖动调整顺序"
+  },
+  "focus": {
+    "enter": "专注",
+    "exit": "退出专注"
   }
 }

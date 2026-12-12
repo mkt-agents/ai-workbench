@@ -201,6 +201,18 @@ export function saveActiveId(id: string): void {
 
 /** localStorage key for the slot layout: single pane or side-by-side. */
 const SPLIT_VIEW_KEY = "desktop-embed-split";
+const SPLIT_RATIO_KEY = "desktop-embed-split-ratio";
+
+export function loadSplitRatio(): number {
+  try {
+    const value = Number(localStorage.getItem(SPLIT_RATIO_KEY) ?? 0.5);
+    return Number.isFinite(value) ? Math.max(0.3, Math.min(0.7, value)) : 0.5;
+  } catch { return 0.5; }
+}
+
+export function saveSplitRatio(value: number): void {
+  writeStorage(SPLIT_RATIO_KEY, String(Math.max(0.3, Math.min(0.7, value))));
+}
 
 /** localStorage key for the tab strip order (list of app ids, best effort). */
 const TAB_ORDER_KEY = "desktop-embed-tab-order";

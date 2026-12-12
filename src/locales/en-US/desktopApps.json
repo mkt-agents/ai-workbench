@@ -14,6 +14,7 @@
     "launching": "Starting…",
     "polling": "Waiting for its window…",
     "closing": "Closing…",
+    "returning": "Returning to desktop…",
     "missing": "App not found",
     "error": "Could not open",
     "locating": "Locating its window…"
@@ -27,7 +28,8 @@
     "reattach": "Re-attach window",
     "picker": "Pick window…",
     "detach": "Send to desktop",
-    "kill": "Close app",
+    "detachHint": "Return {{name}} to the desktop and keep it running",
+    "kill": "End app processes",
     "remove": "Remove from list",
     "more": "More actions"
   },
@@ -43,7 +45,9 @@
     "closingLabel": "Closing",
     "starting": "Launching the app — a cold start can take up to a minute",
     "waiting": "The app is up; waiting for its window to appear (click “Cancel wait” to stop)",
-    "closing": "Ending the process and releasing its window"
+    "closing": "Finishing, please wait…",
+    "returning": "Restoring the desktop window. The app will keep running.",
+    "waitOther": "This is taking longer. You can switch apps; it will keep starting and you can attach it when you return."
   },
   "library": {
     "title": "App library",
@@ -69,20 +73,29 @@
     "runningHint": "Choose “Attach to Workbench” to bring in a running window.",
     "more": "{{total}} more — type to narrow it down",
     "fileTitle": "Choose an app manually",
-    "fileHint": "Pick an .exe to add the app to the tab bar.",
+    "fileHint": "Choose an .exe to add to My apps",
     "fileButton": "Browse .exe…",
-    "footer": "↑↓ to select · Enter to perform the selected action"
+    "footer": "↑↓ Select · Enter View or add · Esc Close",
+    "button": "Apps",
+    "mine": "My apps",
+    "view": "View",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "mineHint": "View an app. Drag tabs or use arrows to reorder.",
+    "addHint": "Keep adding apps, or bring a running window here."
   },
   "error": {
-    "title": "Could not bring its window in",
-    "plain": "It may still be starting, or its window sits in the system tray. Pick the main window in the list that just opened; if you closed it, click “Pick window” again.",
+    "title": "Could not attach the app",
+    "plain": "Retry or choose its main window. If it is in the system tray, open it first.",
     "details": "Details",
     "candidates": "Windows it currently has open:",
     "visible": "visible",
     "hidden": "hidden",
     "owned": "owned",
     "refresh": "Refresh list",
-    "launch": "Launch failed: {{message}}"
+    "launch": "Launch failed: {{message}}",
+    "remove": "Could not return the window. The app was kept: {{message}}",
+    "detach": "Could not fully restore the desktop window for {{name}}: {{message}}"
   },
   "warn": {
     "gone": "The adopted window disappeared — re-adopting…",
@@ -128,7 +141,11 @@
     "swap": "Swap left and right panes",
     "clear": "Clear this pane",
     "libraryTitle": "{{pane}} pane · App library",
-    "bAttachFailed": "Could not attach the window. Try again, or select the pane header to pick a window."
+    "bAttachFailed": "Could not attach the window. Try again, or select the pane header to pick a window.",
+    "singleLabel": "Single",
+    "splitLabel": "Split",
+    "narrow": "Showing the current app. Widen the window to restore split view.",
+    "resize": "Resize panes; double-click to reset"
   },
   "storage": {
     "warn": "Settings could not be saved (storage full or blocked) — they will be lost on restart"
@@ -145,5 +162,14 @@
     "title": "Remove app",
     "message": "Remove {{name}} from this list? Nothing is uninstalled or deleted.",
     "confirm": "Remove"
+  },
+  "tabs": {
+    "previous": "Previous apps",
+    "next": "More apps",
+    "reorder": "Drag to reorder"
+  },
+  "focus": {
+    "enter": "Focus",
+    "exit": "Exit focus"
   }
 }

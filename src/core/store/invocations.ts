@@ -281,7 +281,7 @@ export interface Invocations {
   invokeExtractAppIcon: (path: string) => Promise<string>;
   invokeDesktopEmbedFind: (processName: string) => Promise<DesktopWindowInfo | null>;
   invokeDesktopEmbedAttach: (params: { processName: string; x: number; y: number; width: number; height: number; dpr?: number }) => Promise<DesktopWindowInfo>;
-  invokeDesktopEmbedAttachWait: (params: { processName: string; x: number; y: number; width: number; height: number; waitMs: number; dpr?: number }) => Promise<DesktopWindowInfo>;
+  invokeDesktopEmbedAttachWait: (params: { processName: string; x: number; y: number; width: number; height: number; waitMs: number; dpr?: number; requestId?: string }) => Promise<DesktopWindowInfo>;
   invokeDesktopEmbedRelayout: (params: { processName: string; x: number; y: number; width: number; height: number; dpr?: number }) => Promise<DesktopRelayoutResult>;
   invokeDesktopEmbedShow: (processName: string, visible: boolean) => Promise<void>;
   invokeDesktopEmbedFocus: (processName: string) => Promise<void>;
@@ -683,6 +683,8 @@ export const invocations: Invocations = {
     width: number;
     height: number;
     waitMs: number;
+    dpr?: number;
+    requestId?: string;
   }) => tauriInvoke<DesktopWindowInfo>('desktop_embed_attach_wait', params),
   invokeDesktopEmbedRelayout: (params) =>
     tauriInvoke<DesktopRelayoutResult>('desktop_embed_relayout', params),

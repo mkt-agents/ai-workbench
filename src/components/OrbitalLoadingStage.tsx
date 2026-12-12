@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import "../styles/orbital-loading.css";
 
 type OrbitalLoadingVariant = "starting" | "stopping";
 
@@ -12,8 +13,8 @@ interface OrbitalLoadingStageProps {
 }
 
 /**
- * Shared launch / wait / close stage used by 协同办公 and Harness so the
- * orbital hero, status pill, and progress bar stay visually identical.
+ * Harness launch / wait / close stage. Owns its orbital animation styles so
+ * changes to other pages cannot remove the hero's image bounds or motion.
  */
 export function OrbitalLoadingStage({
   variant = "starting",
@@ -24,7 +25,7 @@ export function OrbitalLoadingStage({
   className,
 }: OrbitalLoadingStageProps) {
   const classes = [
-    "dapps-hint",
+    "orbital-loading",
     variant === "stopping" ? "is-stopping" : "is-starting",
     className,
   ]
@@ -33,41 +34,41 @@ export function OrbitalLoadingStage({
 
   return (
     <div className={classes} role="status" aria-busy="true">
-      <div className="dapps-start-stage" aria-hidden="true">
-        <span className="dapps-start-aurora" />
-        <span className="dapps-start-aurora is-alt" />
-        <span className="dapps-start-grid" />
+      <div className="orbital-loading-stage" aria-hidden="true">
+        <span className="orbital-loading-aurora" />
+        <span className="orbital-loading-aurora is-alt" />
+        <span className="orbital-loading-grid" />
       </div>
-      <div className="dapps-start-hero" aria-hidden="true">
-        <span className="dapps-start-glow" />
-        <span className="dapps-start-ring is-halo" />
-        <span className="dapps-start-ring is-dashed" />
-        <div className="dapps-start-orbit">
-          <span className="dapps-start-orbit-track" />
-          <span className="dapps-start-orbit-arc" />
-          <span className="dapps-start-orbit-arc is-secondary" />
-          <span className="dapps-start-spark" />
-          <span className="dapps-start-spark is-lag" />
-          <div className="dapps-start-icon">
-            <span className="dapps-start-sheen" />
+      <div className="orbital-loading-hero" aria-hidden="true">
+        <span className="orbital-loading-glow" />
+        <span className="orbital-loading-ring is-halo" />
+        <span className="orbital-loading-ring is-dashed" />
+        <div className="orbital-loading-orbit">
+          <span className="orbital-loading-orbit-track" />
+          <span className="orbital-loading-orbit-arc" />
+          <span className="orbital-loading-orbit-arc is-secondary" />
+          <span className="orbital-loading-spark" />
+          <span className="orbital-loading-spark is-lag" />
+          <div className="orbital-loading-icon">
+            <span className="orbital-loading-sheen" />
             {icon}
           </div>
         </div>
       </div>
-      <div className="dapps-start-copy">
-        <p className="dapps-hint-title">{title}</p>
-        <div className="dapps-start-status">
+      <div className="orbital-loading-copy">
+        <p className="orbital-loading-title">{title}</p>
+        <div className="orbital-loading-status">
           <span>{status}</span>
-          <span className="dapps-start-dots">
+          <span className="orbital-loading-dots">
             <i />
             <i />
             <i />
           </span>
         </div>
-        <div className="dapps-start-bar">
+        <div className="orbital-loading-bar">
           <span />
         </div>
-        <p className="dapps-hint-text">{hint}</p>
+        <p className="orbital-loading-text">{hint}</p>
       </div>
     </div>
   );
