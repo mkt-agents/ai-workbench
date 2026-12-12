@@ -37,7 +37,7 @@ assert.equal(directory.length,1);
 assert.equal(directory[0].running.pid,1);
 assert.equal(directory[0].installed.display_name,'One');
 
-const {enqueueWindowOperation,parkHostedHide,cancelPendingHostedHide,flushPendingHostedHides,pendingHostedHides}=load('components/desktopApps/windowOperations.ts');
+const {enqueueWindowOperation,parkHostedHide,cancelPendingHostedHide,flushPendingHostedHides,pendingHostedHides,relayoutQueues,registerDesktopPanes,hideUnusedPane}=load('components/desktopApps/windowOperations.ts');
 const deferred=() => { let resolve; const promise=new Promise(done => {resolve=done;}); return {resolve,promise}; };
 const gate=deferred();
 const sequence=[];
@@ -55,6 +55,20 @@ parkHostedHide('one',() => hides++); cancelPendingHostedHide('one'); flushPendin
 parkHostedHide('one',() => hides++); parkHostedHide('two',() => hides++);
 flushPendingHostedHides('two'); assert.equal(hides,1); assert.equal(pendingHostedHides.size,1);
 flushPendingHostedHides(); assert.equal(hides,2);
+
+for (const returnImmediately of [false, true]) {
+  const placement = deferred();
+  const events = [];
+  const leave = registerDesktopPanes(key => key === 'magpie');
+  enqueueWindowOperation(relayoutQueues, 'MAGPIE', async () => { await placement.promise; events.push('placed'); });
+  leave();
+  const hide = hideUnusedPane('Magpie', async () => events.push('hidden'));
+  await Promise.resolve();
+  const leaveAgain = returnImmediately ? registerDesktopPanes(key => key === 'magpie') : () => {};
+  placement.resolve(); await hide;
+  assert.deepEqual(events, returnImmediately ? ['placed'] : ['placed','hidden'], 'route changes win over a delayed native placement');
+  leaveAgain();
+}
 
 const {observePaneGeometry}=load('components/desktopApps/paneSession.ts');
 let rect={x:0,y:0,width:300,height:500,dpr:1};

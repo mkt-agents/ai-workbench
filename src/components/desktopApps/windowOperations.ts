@@ -35,6 +35,25 @@ export const relayoutQueues: WindowOperationQueue = new Map();
 // adoption for each process so the two requests never take over one HWND twice.
 export const attachmentQueues: WindowOperationQueue = new Map();
 
+// Shared across route mounts: an old list/attach reply may arrive after the
+// user has already returned and opened the same pane in a new component.
+let currentPanes: ((key: string) => boolean) | undefined;
+export function registerDesktopPanes(owns: (key: string) => boolean): () => void {
+  currentPanes = owns;
+  return () => { if (currentPanes === owns) currentPanes = undefined; };
+}
+
+export function hideUnusedPane(process: string, show: (name: string, visible: boolean) => Promise<void>) {
+  const key = process.trim().toLowerCase();
+  if (!key || currentPanes?.(key)) return Promise.resolve();
+  return enqueueShow(process, async () => {
+    // Native relayout captures the shown flag before moving the HWND. Let an
+    // in-flight placement finish before issuing the final hide for this pane.
+    await relayoutQueues.get(key)?.catch(() => undefined);
+    if (!currentPanes?.(key)) await show(process, false).catch(() => undefined);
+  });
+}
+
 /**
  * Outgoing tab windows waiting to leave. The hide must not race the incoming
  * window's show: hiding first exposed the slot background as a white flash

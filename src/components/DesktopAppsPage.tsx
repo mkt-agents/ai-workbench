@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -40,7 +41,7 @@ import { clampSplitRatio, isWaiting, parkedPhase, type AppPhase } from "./deskto
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useRunningApps } from "./desktopApps/useRunningApps";
 import { observePaneGeometry, type SlotRect } from "./desktopApps/paneSession";
-import { enqueueWindowOperation, enqueueShow, attachmentQueues, relayoutQueues, pendingHostedHides, flushPendingHostedHides, cancelPendingHostedHide, parkHostedHide } from "./desktopApps/windowOperations";
+import { enqueueWindowOperation, enqueueShow, attachmentQueues, relayoutQueues, pendingHostedHides, flushPendingHostedHides, cancelPendingHostedHide, parkHostedHide, registerDesktopPanes, hideUnusedPane } from "./desktopApps/windowOperations";
 import type {
   DesktopRelayoutResult,
   DesktopWindowCandidate,
@@ -142,13 +143,8 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     enqueueWindowOperation(attachmentQueues, args.processName, () => invokeAttach(args)), [invokeAttach]);
   const invokeDesktopEmbedAttachWait = useGlobalStore((s) => s.invokeDesktopEmbedAttachWait);
   const invokeRelayout = useGlobalStore((s) => s.invokeDesktopEmbedRelayout);
-  const invokeDesktopEmbedRelayout = useCallback(
-    (args: Parameters<typeof invokeRelayout>[0]) =>
-      enqueueWindowOperation(relayoutQueues, args.processName, () => invokeRelayout(args)),
-    [invokeRelayout],
-  );
-  const invokeDesktopEmbedShow = useGlobalStore((s) => s.invokeDesktopEmbedShow);
-  const invokeDesktopEmbedFocus = useGlobalStore((s) => s.invokeDesktopEmbedFocus);
+  const nativeShow = useGlobalStore((s) => s.invokeDesktopEmbedShow);
+  const nativeFocus = useGlobalStore((s) => s.invokeDesktopEmbedFocus);
   const invokeDesktopEmbedSetVeilBgr = useGlobalStore((s) => s.invokeDesktopEmbedSetVeilBgr);
   const invokeDesktopEmbedRestore = useGlobalStore((s) => s.invokeDesktopEmbedRestore);
   const invokeDesktopEmbedDetach = useGlobalStore((s) => s.invokeDesktopEmbedDetach);
@@ -312,6 +308,16 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   const processNameRef = useRef(BUILTIN_DESKTOP_APPS[0].processName);
   /** Bumped on every per-app effect run; stale async results must not win. */
   const generationRef = useRef(0);
+  const ownsPane = useCallback((key: string) => !!pageRef.current?.isConnected &&
+    [processNameRef.current, slotBProcessRef.current].some(name => name.trim().toLowerCase() === key), []);
+  const invokeDesktopEmbedShow = useCallback((name: string, visible: boolean) =>
+    !visible || ownsPane(name.trim().toLowerCase()) ? nativeShow(name, visible) : Promise.resolve(), [nativeShow, ownsPane]);
+  const invokeDesktopEmbedFocus = useCallback((name: string) =>
+    ownsPane(name.trim().toLowerCase()) ? nativeFocus(name) : Promise.resolve(), [nativeFocus, ownsPane]);
+  const invokeDesktopEmbedRelayout = useCallback((args: Parameters<typeof invokeRelayout>[0]) =>
+    enqueueWindowOperation(relayoutQueues, args.processName, async (): Promise<DesktopRelayoutResult> =>
+      ownsPane(args.processName.trim().toLowerCase()) ? invokeRelayout(args) : { state: "ok", title: "", class: "", warning: "" }),
+    [invokeRelayout, ownsPane]);
   const pickerSearchRef = useRef<HTMLInputElement>(null);
   const pickerListRef = useRef<HTMLUListElement>(null);
   /** Focused element when the picker opened; restored if nothing is embedded. */
@@ -545,14 +551,16 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       .then((list) => {
         if (cancelled) return;
         for (const info of list) {
-          if (info.attached) hostedRef.current.add(info.processName.trim().toLowerCase());
+          if (!info.attached) continue;
+          hostedRef.current.add(info.processName.trim().toLowerCase());
+          hideUnusedPane(info.processName, nativeShow);
         }
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [invokeDesktopEmbedList]);
+  }, [invokeDesktopEmbedList, nativeShow]);
 
   // Keep the phase cache in step with the live state, so switching away always
   // leaves the true phase behind.
@@ -664,6 +672,27 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   const slotBProcess = slotBApp ? processOverrides[slotBApp.id] ?? slotBApp.processName : "";
   slotBProcessRef.current = slotBProcess;
 
+  useLayoutEffect(() => {
+    const unregister = registerDesktopPanes(ownsPane);
+    return () => {
+      unregister();
+      // Native children outlive the DOM. Hide the known frames immediately,
+      // then reconcile with the registry (also covers lost/replaced panes).
+      const seen = new Set<string>();
+      const hide = (name: string) => {
+        const key = name.trim().toLowerCase();
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        hideUnusedPane(name, nativeShow);
+      };
+      [processNameRef.current, slotBProcessRef.current, ...hostedRef.current].forEach(hide);
+      flushPendingHostedHides();
+      void invokeDesktopEmbedList().then(list => list.forEach(info => {
+        if (info.attached) hide(info.processName);
+      })).catch(() => undefined);
+    };
+  }, [invokeDesktopEmbedList, nativeShow, ownsPane]);
+
   // The secondary pane probes for an existing window and tracks its geometry
   // once hosted. Only the pane's attach button can take over a new window.
   useEffect(() => {
@@ -725,11 +754,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
         await invokeDesktopEmbedAttach({ processName: name, ...rect });
         if (alive) showHosted();
         else {
-          void enqueueShow(name, async () => {
-            if (processNameRef.current !== name && slotBProcessRef.current !== name) {
-              await invokeDesktopEmbedShow(name, false).catch(() => undefined);
-            }
-          });
+          hideUnusedPane(name, invokeDesktopEmbedShow);
         }
       } catch {
         const runningNow = await invokeIsAppRunning(name).catch(() => true);
@@ -759,9 +784,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       paneSyncRef.current.other = undefined;
       geometry.dispose();
       if (attached && processNameRef.current !== name) {
-        void enqueueShow(name, () =>
-          invokeDesktopEmbedShow(name, false).catch(() => undefined)
-        );
+        hideUnusedPane(name, invokeDesktopEmbedShow);
       }
     };
   }, [
@@ -855,11 +878,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
         if (!isCurrent()) {
           // Adopted after the user left this app: undo the visibility exactly
           // like the auto-attach path, so it cannot float over the workbench.
-          void enqueueShow(process, async () => {
-            if (processNameRef.current !== process && slotBProcessRef.current !== process) {
-              await invokeDesktopEmbedShow(process, false).catch(() => undefined);
-            }
-          });
+          hideUnusedPane(process, invokeDesktopEmbedShow);
           return;
         }
         hostedRef.current.add(process.trim().toLowerCase());
@@ -944,11 +963,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
           // app has already run, so nothing else would hide this window — it
           // would keep floating over the workbench. Undo the adoption's
           // visibility here, exactly like startAndAttach does.
-          void enqueueShow(processName, async () => {
-            if (processNameRef.current !== processName && slotBProcessRef.current !== processName) {
-              await invokeDesktopEmbedShow(processName, false).catch(() => undefined);
-            }
-          });
+          hideUnusedPane(processName, invokeDesktopEmbedShow);
           return true;
         }
         hostedRef.current.add(processName.trim().toLowerCase());
@@ -1039,9 +1054,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       previousHosted !== slotBProcessRef.current &&
       !pendingHostedHides.has(previousHosted)
     ) {
-      void enqueueShow(previousHosted, () =>
-        invokeDesktopEmbedShow(previousHosted, false).catch(() => undefined)
-      );
+      hideUnusedPane(previousHosted, invokeDesktopEmbedShow);
     }
     setWindowTitle("");
     setWindowClass("");
@@ -1250,24 +1263,12 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
         if (aliveRef.current && activeIdRef.current === previousActiveId) return;
         if (aliveRef.current && slotBProcessRef.current === processToHide) return;
         if (generationRef.current === genAtCleanup && aliveRef.current) return;
-        void enqueueShow(processToHide, () =>
-          invokeDesktopEmbedShow(processToHide, false).catch(() => undefined)
-        );
+        hideUnusedPane(processToHide, invokeDesktopEmbedShow);
       };
-      // Decide after React runs the next effect in this commit:
-      // - Still on 协同办公 (switched apps): park for the show handoff so
-      //   the slot does not flash empty between hide and show.
-      // - Left the page for another menu: hide NOW. The parked 250ms path
-      //   was for in-page tab switches; with no incoming show to flush it,
-      //   the native child floated over 工作待办 / Git / … for a quarter
-      //   second — that is the flash when switching the sidebar.
+      // Park only in-page tab switches. Route exit has already scheduled
+      // hides for the full registry in the layout effect's cleanup.
       queueMicrotask(() => {
-        if (!aliveRef.current) {
-          cancelPendingHostedHide(processToHide);
-          hide();
-          flushPendingHostedHides();
-          return;
-        }
+        if (!aliveRef.current) return;
         parkHostedHide(processToHide, hide);
       });
     };

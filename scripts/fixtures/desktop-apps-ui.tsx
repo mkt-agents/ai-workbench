@@ -41,6 +41,7 @@ const installed = [
 ];
 const info = (processName: string, attached = true) => ({processName,pid:42,title:`${processName} workspace`,class:'Chrome_WidgetWin_1',attached,warning:''});
 const hosted = new Set<string>();
+const visibleFrames = new Set<string>();
 const running = new Set(['EchoBird', 'Magpie']);
 const calls: Array<{op: string; name: string; visible?: boolean; reveal?: boolean}> = [];
 const waits: Array<{requestId:string; name:string; finish:()=>void}> = [];
@@ -54,14 +55,14 @@ useGlobalStore.setState({
   invokeScanDesktopApps:async () => installed,
   invokeScanInstalledApps:async () => [...installed, installed[1]],
   invokeExtractAppIcon:async () => '',
-  invokeDesktopEmbedList:async () => [],
+  invokeDesktopEmbedList:async () => [...hosted].map(name => info(name)),
   invokeDesktopEmbedRunningApps:async () => [...running].map(processName => ({processName,pid:42,title:processName,visible:true,exePath:`C:\\Apps\\${processName}.exe`})),
   invokeDesktopEmbedFind:async name => hosted.has(name) ? info(name) : running.has(name) && name !== trayOnly ? info(name,false) : null,
   invokeIsAppRunning:async name => running.has(name),
   invokeDesktopEmbedProcessForExe:async () => null,
   invokeDesktopEmbedSetVeilBgr:async () => {},
   invokeDesktopEmbedRelayout:async args => { calls.push({op:'layout',name:args.processName}); return {state:'ok',warning:''}; },
-  invokeDesktopEmbedShow:async (name,visible) => { calls.push({op:'show',name,visible}); },
+  invokeDesktopEmbedShow:async (name,visible) => { calls.push({op:'show',name,visible}); if (hosted.has(name)) { if (visible) visibleFrames.add(name); else visibleFrames.delete(name); } },
   invokeDesktopEmbedFocus:async name => { calls.push({op:'focus',name}); },
   invokeDesktopEmbedAttach:async args => { calls.push({op:'attach',name:args.processName}); if (args.processName === trayOnly) throw Error('[NO_MAIN_WINDOW] Only a tray window remains'); hosted.add(args.processName); return info(args.processName); },
   invokeLaunchApp:async () => { calls.push({op:'launch',name:'DeepSeek Harness'}); running.add('DeepSeek Harness'); },
@@ -109,6 +110,15 @@ async function run() {
   waits.shift()!.finish();
   await until(() => hosted.has('EchoBird') && query('.dapps-detach'), 'connect automatically once the user opens the main window');
   check(!calls.some(c => c.op === 'launch'), 'waiting for an existing main window never spawns a duplicate');
+  // A previously hosted tab can still have a visible HWND independent of the DOM.
+  hosted.add('Magpie'); visibleFrames.add('Magpie');
+  flushSync(() => root.render(<main>工作待办</main>));
+  await until(() => visibleFrames.size === 0, 'leaving Quick Apps hides every registered window, even a non-current tab');
+  check(hosted.has('EchoBird') && hosted.has('Magpie'), 'route change keeps both windows attached');
+  mount();
+  await until(() => selectedId() === 'bird' && visibleFrames.has('EchoBird'), 'return reveals the current pane again');
+  check(!visibleFrames.has('Magpie'), 'unselected pane stays hidden on return');
+  hosted.delete('Magpie');
   const beforeLibrary = calls.length;
   click('.dapps-library-button');
   await until(() => query('.dapps-library-panel.is-docked'), 'wide library docks');
