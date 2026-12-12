@@ -85,6 +85,9 @@ ignore = "0.4"
 # Build them with `cargo build --features dev-tools`.
 dev-tools = []
 
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+
 [[bin]]
 name = "cursor_switch_test"
 path = "src/bin/cursor_switch_test.rs"

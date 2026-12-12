@@ -5,7 +5,7 @@ use std::sync::Arc;
 use chrono::Local;
 use rusqlite::{params, Connection};
 use serde::Serialize;
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
 
 use crate::daily_schedule::{self, ScheduleState, date_key};
 
@@ -129,13 +129,12 @@ pub async fn auto_tick(app: &tauri::AppHandle) -> Result<(), String> {
                     backlog_count: backlog,
                 };
                 let _ = app.emit("work-todo-remind", &payload);
-                let visible = app
-                    .get_webview_window("main")
+                let visible = crate::tray::bubble::main_window(&app)
                     .and_then(|w| w.is_visible().ok())
                     .unwrap_or(false);
                 if !visible {
                     let _ = crate::tray::open_main_tab(app.clone(), "drafts".to_string());
-                } else if let Some(win) = app.get_webview_window("main") {
+                } else if let Some(win) = crate::tray::bubble::main_window(&app) {
                     let _ = win.request_user_attention(Some(tauri::UserAttentionType::Informational));
                 }
                 Ok(())

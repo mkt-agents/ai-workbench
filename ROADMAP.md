@@ -211,6 +211,7 @@ AI 能力不再列为不做。天玑已是多模型流式对话，并带当前�
 - [x] 新增 `hide_ai_hub` 命令：天玑窗 `Esc` / 关闭按钮改走该命令（原 `getCurrentWindow().hide()` 同样会被缓存问题吞掉）
 - [x] 将天玑配置集中到「设置 → 天玑设置」（`#settings/tianji`）。对话窗口标题栏的齿轮直达该页，原侧栏入口移除，旧 `#tianji-assistant` 链接自动跳转。
 - [x] 托盘点击 / 二次启动唤回主窗口同样加兜底；窗口 API 失败不再静默吞掉
+- [x] 主窗口添加 Harness 子 WebView 后仍可从托盘与快捷方式恢复（2026-12-12）：主窗生命周期改用 `Window` 查找，避免 `WebviewWindow` 单视图限制导致误判丢失与同名重建失败；同步修复关闭到托盘及托盘 DSH 启停的同源问题。
 - [x] 打包：`src-tauri/src/bin/` 内部工具改为 `dev-tools` 特性门控，不再进入安装包
 - [x] 版本号同步至 `0.1.1`，发布 GitHub Release `v0.1.1`（NSIS + MSI）
 

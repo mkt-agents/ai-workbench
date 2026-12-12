@@ -22,7 +22,7 @@ use tauri::{
 /// So read and drive the real window state instead of trusting tao's cache.
 #[cfg(windows)]
 pub(crate) mod vis {
-    use tauri::{Runtime, WebviewWindow};
+    use tauri::{Runtime, Window};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_MENU};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -31,25 +31,25 @@ pub(crate) mod vis {
         SWP_SHOWWINDOW,
     };
 
-    fn hwnd_of<R: Runtime>(win: &WebviewWindow<R>) -> Option<HWND> {
+    fn hwnd_of<R: Runtime>(win: &Window<R>) -> Option<HWND> {
         win.hwnd().ok().map(|h| HWND(h.0 as *mut _))
     }
 
     /// Whether the window currently owns the foreground (i.e. is not covered/inactive).
-    pub fn is_foreground<R: Runtime>(win: &WebviewWindow<R>) -> Option<bool> {
+    pub fn is_foreground<R: Runtime>(win: &Window<R>) -> Option<bool> {
         let hwnd = hwnd_of(win)?;
         Some(unsafe { GetForegroundWindow() } == hwnd)
     }
 
     /// True on-screen visibility, bypassing tao's cached flag.
-    pub fn really_visible<R: Runtime>(win: &WebviewWindow<R>) -> Option<bool> {
+    pub fn really_visible<R: Runtime>(win: &Window<R>) -> Option<bool> {
         let hwnd = hwnd_of(win)?;
         Some(unsafe { IsWindowVisible(hwnd).as_bool() })
     }
 
     /// Force real visibility with `SetWindowPos`, which still works where `ShowWindow`
     /// is silently ignored. Returns `false` when the window could not be updated.
-    pub fn force_visible<R: Runtime>(win: &WebviewWindow<R>, visible: bool) -> bool {
+    pub fn force_visible<R: Runtime>(win: &Window<R>, visible: bool) -> bool {
         let Some(hwnd) = hwnd_of(win) else {
             eprintln!("[tray] force_visible: window handle unavailable");
             return false;
@@ -76,7 +76,7 @@ pub(crate) mod vis {
     /// window stays buried. Lift it above that app, then give it the keyboard.
     /// `SWP_NOACTIVATE` must not be used here: that flag is what left the first
     /// bubble click after an app switch looking like a no-op.
-    pub fn bring_to_front<R: Runtime>(win: &WebviewWindow<R>) -> bool {
+    pub fn bring_to_front<R: Runtime>(win: &Window<R>) -> bool {
         let Some(hwnd) = hwnd_of(win) else {
             eprintln!("[tray] bring_to_front: window handle unavailable");
             return false;
@@ -108,21 +108,21 @@ pub(crate) mod vis {
 
 #[cfg(not(windows))]
 pub(crate) mod vis {
-    use tauri::{Runtime, WebviewWindow};
+    use tauri::{Runtime, Window};
 
-    pub fn really_visible<R: Runtime>(_win: &WebviewWindow<R>) -> Option<bool> {
+    pub fn really_visible<R: Runtime>(_win: &Window<R>) -> Option<bool> {
         None
     }
 
-    pub fn is_foreground<R: Runtime>(_win: &WebviewWindow<R>) -> Option<bool> {
+    pub fn is_foreground<R: Runtime>(_win: &Window<R>) -> Option<bool> {
         None
     }
 
-    pub fn force_visible<R: Runtime>(_win: &WebviewWindow<R>, _visible: bool) -> bool {
+    pub fn force_visible<R: Runtime>(_win: &Window<R>, _visible: bool) -> bool {
         false
     }
 
-    pub fn bring_to_front<R: Runtime>(_win: &WebviewWindow<R>) -> bool {
+    pub fn bring_to_front<R: Runtime>(_win: &Window<R>) -> bool {
         false
     }
 }
@@ -130,6 +130,13 @@ pub(crate) mod vis {
 pub const AI_HUB_LABEL: &str = "ai-hub";
 pub(crate) const AI_HUB_BUBBLE_LABEL: &str = "ai-hub-bubble";
 pub(crate) const MAIN_LABEL: &str = "main";
+
+/// Harness adds a child webview, so `get_webview_window` stops matching even
+/// though the native main window is still alive. Window lifecycle must use this.
+pub(crate) fn main_window<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::Window<R>> {
+    app.get_window(MAIN_LABEL)
+}
+
 /// Bounding window size (logical px). The orb disc is 40px (`.qa-bubble-orb`);
 /// pet skins anchor to the bottom; front-end keeps a permanent speech headroom
 /// above (`PET_SPEECH_HEADROOM`) so talk bubbles fade in/out without resizing
@@ -450,7 +457,7 @@ fn park_bubble_window<R: Runtime>(win: &WebviewWindow<R>) {
     let _ = win.set_always_on_top(false);
     let _ = win.hide();
     // `hide()` can be a silent no-op (see `vis`); park for real.
-    let _ = vis::force_visible(win, false);
+    let _ = vis::force_visible(&win.as_ref().window(), false);
     let _ = win.set_position(tauri::PhysicalPosition::new(BUBBLE_PARK_POS.0, BUBBLE_PARK_POS.1));
 }
 
@@ -467,7 +474,7 @@ fn reveal_bubble_window<R: Runtime>(
     let _ = win.set_always_on_top(true);
     let _ = win.show();
     // `show()` can be a silent no-op (see `vis`); show for real.
-    let _ = vis::force_visible(win, true);
+    let _ = vis::force_visible(&win.as_ref().window(), true);
     // Enable hit-testing only after the window is shown at a safe position.
     let _ = win.set_ignore_cursor_events(false);
     Ok(())
@@ -630,12 +637,12 @@ pub fn set_ai_hub_bubble_box(
 
 /// 主窗的「关闭 = 收进托盘」处理器。初始化挂一次，窗口被重建时再挂一次
 ///（重建出来的窗口没有这个处理器的话，点 X 会真的销毁它）。
-pub(crate) fn attach_main_close_handler<R: Runtime>(app: &AppHandle<R>, win: &WebviewWindow<R>) {
+pub(crate) fn attach_main_close_handler<R: Runtime>(app: &AppHandle<R>, win: &tauri::Window<R>) {
     let handle = app.clone();
     win.on_window_event(move |event| match event {
         tauri::WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            if let Some(w) = handle.get_webview_window(MAIN_LABEL) {
+            if let Some(w) = main_window(&handle) {
                 let _ = w.hide();
                 // 与天玑 hide 同款：tao 的 hide 可能被系统吞掉，不强制的话
                 // 缓存以为藏了、窗口其实还在，之后 show()/hide() 全变 no-op。
@@ -657,14 +664,14 @@ pub(crate) fn attach_main_close_handler<R: Runtime>(app: &AppHandle<R>, win: &We
 ///
 /// 和 `prebuild_ai_hub_window` 一样必须回主线程建窗——在命令线程上 `build()` 会永久阻塞。
 pub fn ensure_main_window<R: Runtime>(app: &AppHandle<R>) {
-    if app.get_webview_window(MAIN_LABEL).is_some() {
+    if main_window(app).is_some() {
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let inner = app.clone();
         if let Err(e) = app.run_on_main_thread(move || {
-            if inner.get_webview_window(MAIN_LABEL).is_some() {
+            if main_window(&inner).is_some() {
                 return;
             }
             match WebviewWindowBuilder::new(&inner, MAIN_LABEL, WebviewUrl::App("index.html".into()))
@@ -678,6 +685,7 @@ pub fn ensure_main_window<R: Runtime>(app: &AppHandle<R>) {
                 .build()
             {
                 Ok(win) => {
+                    let win = win.as_ref().window();
                     attach_main_close_handler(&inner, &win);
                     let _ = win.unminimize();
                     if !vis::bring_to_front(&win) {
@@ -694,9 +702,9 @@ pub fn ensure_main_window<R: Runtime>(app: &AppHandle<R>) {
 }
 
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
-    let Some(win) = app.get_webview_window(MAIN_LABEL) else {
+    let Some(win) = main_window(app) else {
         // 把当前还剩哪些窗口带出来：到底是"主窗被销毁了"还是"标签变了"，一眼可辨。
-        let labels: Vec<String> = app.webview_windows().keys().cloned().collect();
+        let labels: Vec<String> = app.windows().keys().cloned().collect();
         eprintln!("[tray] show main: window missing; windows={labels:?}; rebuilding");
         ensure_main_window(app);
         return;
@@ -744,19 +752,20 @@ pub fn toggle_ai_hub<R: Runtime>(app: &AppHandle<R>) {
         prebuild_ai_hub_window(app);
         return;
     };
+    let native = win.as_ref().window();
     // Judge from the real window, not from `is_visible()` — tao's cached flag desyncs
     // when `ShowWindow` is ignored, which made this toggle a permanent no-op.
-    let visible = vis::really_visible(&win).unwrap_or_else(|| win.is_visible().unwrap_or(false));
+    let visible = vis::really_visible(&native).unwrap_or_else(|| win.is_visible().unwrap_or(false));
     // Covered by another app: raise it. Hide only when this window itself is the
     // one the user is looking at. The bubble click steals the foreground before
     // this runs, so the bubble being in front must not count — that turned the
     // first click after an app switch into a hide, and the second click into a show.
-    let in_front = vis::is_foreground(&win).unwrap_or(false);
+    let in_front = vis::is_foreground(&native).unwrap_or(false);
     if visible && in_front {
         if let Err(e) = win.hide() {
             eprintln!("[tray] hide ai-hub failed: {e}");
         }
-        let _ = vis::force_visible(&win, false);
+        let _ = vis::force_visible(&native, false);
     } else {
         // Clear any zoom left behind by an older build before showing.
         let _ = win.set_zoom(1.0);
@@ -766,11 +775,11 @@ pub fn toggle_ai_hub<R: Runtime>(app: &AppHandle<R>) {
         if let Err(e) = win.unminimize() {
             eprintln!("[tray] unminimize ai-hub failed: {e}");
         }
-        if !vis::bring_to_front(&win) {
+        if !vis::bring_to_front(&native) {
             if let Err(e) = win.set_focus() {
                 eprintln!("[tray] focus ai-hub failed: {e}");
             }
-            if !vis::force_visible(&win, true) {
+            if !vis::force_visible(&native, true) {
                 eprintln!("[tray] ai-hub still hidden after force_visible");
             }
         }
@@ -784,6 +793,7 @@ pub fn show_ai_hub<R: Runtime>(app: &AppHandle<R>) {
         prebuild_ai_hub_window(app);
         return;
     };
+    let native = win.as_ref().window();
     // Clear any zoom left behind by an older build before showing.
     let _ = win.set_zoom(1.0);
     if let Err(e) = win.show() {
@@ -792,11 +802,11 @@ pub fn show_ai_hub<R: Runtime>(app: &AppHandle<R>) {
     if let Err(e) = win.unminimize() {
         eprintln!("[tray] unminimize ai-hub failed: {e}");
     }
-    if !vis::bring_to_front(&win) {
+    if !vis::bring_to_front(&native) {
         if let Err(e) = win.set_focus() {
             eprintln!("[tray] focus ai-hub failed: {e}");
         }
-        if !vis::force_visible(&win, true) {
+        if !vis::force_visible(&native, true) {
             eprintln!("[tray] ai-hub still hidden after force_visible");
         }
     }
@@ -819,7 +829,7 @@ pub fn hide_ai_hub<R: Runtime>(app: &AppHandle<R>) {
         if let Err(e) = win.hide() {
             eprintln!("[tray] hide ai-hub failed: {e}");
         }
-        vis::force_visible(&win, false);
+        vis::force_visible(&win.as_ref().window(), false);
     }
 }
 
@@ -835,6 +845,127 @@ mod bubble_box_tests {
     const SECONDARY: WorkArea = (1920, 0, 1920, 1040);
     /// 现有用例用整窗 insets（0）保持旧语义；贴边抵消由单独用例覆盖。
     const NO_INSETS: (i32, i32, i32, i32) = (0, 0, 0, 0);
+
+    #[test]
+    fn main_window_remains_available_after_harness_adds_a_child_webview() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+        let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+        let main = WebviewWindowBuilder::new(&app, super::MAIN_LABEL, WebviewUrl::default())
+            .build()
+            .unwrap();
+        assert!(super::main_window(app.handle()).is_some());
+
+        main.as_ref()
+            .window()
+            .add_child(
+                tauri::webview::WebviewBuilder::new("dsh-embed", WebviewUrl::default()),
+                tauri::LogicalPosition::new(0, 0),
+                tauri::LogicalSize::new(800, 600),
+            )
+            .unwrap();
+
+        // Tauri no longer considers this multi-webview host a WebviewWindow.
+        assert!(app.get_webview_window(super::MAIN_LABEL).is_none());
+        let resolved = super::main_window(app.handle())
+            .expect("tray restore must find the existing multi-webview main window");
+        assert_eq!(resolved.label(), super::MAIN_LABEL);
+        assert_eq!(app.windows().len(), 1, "restore must not duplicate the host");
+    }
+
+    /// Uses an isolated WebView2 profile and real HWNDs; run explicitly on Windows.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens a native window; run explicitly for tray lifecycle regression"]
+    fn native_main_window_restores_with_a_harness_child() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        use tauri::test::{mock_context, noop_assets};
+        use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+        fn wait_for(mut condition: impl FnMut() -> bool, message: &str) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !condition() {
+                assert!(Instant::now() < deadline, "{message}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        let mut context = mock_context(noop_assets());
+        context.config_mut().identifier = "com.ai-workbench.tray-regression".into();
+        let profile = std::env::temp_dir().join(format!("workbench-tray-{}", std::process::id()));
+        let app = tauri::Builder::<tauri::Wry>::default()
+            .any_thread()
+            .setup(move |app| {
+                let main = WebviewWindowBuilder::new(
+                    app,
+                    super::MAIN_LABEL,
+                    WebviewUrl::External("about:blank".parse().unwrap()),
+                )
+                .title("AI Workbench tray regression")
+                .data_directory(profile.clone())
+                .visible(false)
+                .build()?;
+                let window = main.as_ref().window();
+                super::attach_main_close_handler(app.handle(), &window);
+                window.add_child(
+                    tauri::webview::WebviewBuilder::new(
+                        "dsh-embed",
+                        WebviewUrl::External("about:blank".parse().unwrap()),
+                    )
+                    .data_directory(profile),
+                    tauri::LogicalPosition::new(0, 0),
+                    tauri::LogicalSize::new(200, 100),
+                )?;
+                Ok(())
+            })
+            .build(context)
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        app.run_return(move |app, event| {
+            if !matches!(event, tauri::RunEvent::Ready) {
+                return;
+            }
+            let app = app.clone();
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    assert!(app.get_webview_window(super::MAIN_LABEL).is_none());
+                    let window = super::main_window(&app).unwrap();
+                    for _ in 0..3 {
+                        super::show_main_window(&app);
+                        wait_for(
+                            || super::vis::really_visible(&window) == Some(true),
+                            "tray restore did not show the multi-webview host",
+                        );
+                        window.close().unwrap();
+                        wait_for(
+                            || super::vis::really_visible(&window) == Some(false),
+                            "native close must hide to tray",
+                        );
+                        assert!(super::main_window(&app).is_some(), "close destroyed the host");
+                    }
+                    super::show_main_window(&app);
+                    window.minimize().unwrap();
+                    wait_for(|| window.is_minimized().unwrap(), "minimize did not complete");
+                    super::show_main_window(&app);
+                    wait_for(
+                        || !window.is_minimized().unwrap()
+                            && super::vis::really_visible(&window) == Some(true),
+                        "tray restore did not unminimize the host",
+                    );
+                    super::ensure_main_window(&app);
+                    assert_eq!(app.windows().len(), 1, "restore duplicated the main window");
+                }));
+                tx.send(result).unwrap();
+                app.exit(0);
+            });
+        });
+        if let Err(error) = rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+            std::panic::resume_unwind(error);
+        }
+    }
 
     #[test]
     fn growing_for_the_menu_keeps_the_feet_on_the_ground() {

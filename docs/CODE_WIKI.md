@@ -819,6 +819,9 @@ TunnelSession { id, pid, mode, local_url, public_url?, profile_id?, child }
 ### 8.12 `tray/mod.rs` — 系统托盘
 
 **初始化** `tray::init_tray()`:
+
+主窗口生命周期统一通过 `tray::bubble::main_window()` 取得原生 `Window`，托盘点击、菜单、二次启动与关闭拦截共用此查找。Harness 添加子 WebView 后，主窗已不满足 Tauri `WebviewWindow` 的单视图条件，`get_webview_window("main")` 会返回空，不能用它判断主窗是否存在。Windows 可见性兜底同样接收 `Window`。
+
 - 注册 TrayIcon（silver logo）
 - 菜单:
   - 打开主窗口

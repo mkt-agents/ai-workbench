@@ -238,7 +238,7 @@ pub fn run() {
             // alt-tab. Compiled out in release builds — packaged installs
             // keep the plain "AI Workbench" title.
             if cfg!(debug_assertions) {
-                if let Some(main) = app.get_webview_window("main") {
+                if let Some(main) = tray::bubble::main_window(app.handle()) {
                     let _ = main.set_title("AI Workbench [DEV]");
                 }
             }
@@ -253,7 +253,7 @@ pub fn run() {
                     if MAIN_WINDOW_REVEALED.load(Ordering::SeqCst) {
                         return;
                     }
-                    if let Some(main) = handle.get_webview_window("main") {
+                    if let Some(main) = tray::bubble::main_window(&handle) {
                         if !MAIN_WINDOW_REVEALED.swap(true, Ordering::SeqCst) {
                             eprintln!("[boot] main window reveal timed out; forcing show");
                             let _ = main.show();

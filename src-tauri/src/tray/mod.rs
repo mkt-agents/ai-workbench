@@ -241,7 +241,7 @@ pub fn init_tray(app: &AppHandle) -> Result<(), String> {
         *last = tray_menu_fingerprint(&[], &[]);
     }
 
-    if let Some(main) = app.get_webview_window(bubble::MAIN_LABEL) {
+    if let Some(main) = bubble::main_window(app) {
         bubble::attach_main_close_handler(app, &main);
     } else {
         eprintln!("[tray] init: main window missing, close-to-tray disabled");
@@ -259,10 +259,9 @@ pub fn init_tray(app: &AppHandle) -> Result<(), String> {
 }
 
 fn handle_dsh_toggle(app: &AppHandle) {
-    let Some(win) = app.get_webview_window(bubble::MAIN_LABEL) else {
+    let Some(window) = bubble::main_window(app) else {
         return;
     };
-    let window = win.as_ref().window();
     let ports: Vec<u16> = {
         let state = app.state::<crate::DshState>();
         let ports = match state.instances.lock() {
