@@ -386,10 +386,11 @@ mod imp {
         process.trim().to_ascii_lowercase()
     }
 
-    // 360ChromeX needs native top-level activation for its browser controls.
-    // An owned window keeps that activation while following the host slot.
+    // Keep these frames top-level while following the host slot. 360ChromeX
+    // needs native activation; after minimize, Harness (Electron 44) can
+    // show only its background if its GPU-backed frame becomes a WS_CHILD.
     fn uses_owned_dock(process_key: &str) -> bool {
-        matches!(process_key, "360chromex" | "360chromex.exe")
+        matches!(process_key.strip_suffix(".exe").unwrap_or(process_key), "360chromex" | "deepseek harness")
     }
 
     fn dock_owner(hwnd: HWND) -> Option<HWND> {
@@ -1650,6 +1651,18 @@ mod imp {
             FOCUS_EPOCH.fetch_add(1, Ordering::Relaxed);
             click.set(None);
             let _ = KillTimer(Some(parent), data);
+            // A dock receives its own activation, not WM_PARENTNOTIFY. In
+            // split view, select the app the user actually clicked, just as
+            // for child panes, without taking keyboard focus back from it.
+            let next = as_hwnd(lparam.0);
+            if !next.is_invalid() && dock_owner(next) == Some(parent) {
+                let process = with_map(|entries| entries.iter().find(|(_, e)| {
+                    e.parent == parent.0 as isize && e.hwnd == lparam.0 && e.shown != 0
+                }).map(|(name, _)| name.clone()));
+                if let Some(process) = process {
+                    let _ = watch.app.emit("desktop-embed-focused", serde_json::json!({ "processName": process }));
+                }
+            }
         } else if msg == WM_LBUTTONDOWN
             || (msg == WM_PARENTNOTIFY && wparam.0 as u16 as u32 == WM_LBUTTONDOWN)
         {
@@ -3278,7 +3291,7 @@ mod imp {
                 GetWindowRect(frame.0, &mut original).unwrap();
                 for docked in [false, true] {
                     let _ = ShowWindow(frame.0, windows::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE);
-                    if !docked { let _ = ShowWindow(host.0, SW_SHOWNA); }
+                    let _ = ShowWindow(host.0, SW_SHOWNA);
                     let exposed = Cell::new(false);
                     assert!(SetWindowSubclass(frame.0, Some(observe_desktop_frame), 2, &exposed as *const Cell<bool> as usize).as_bool());
                     let style = GetWindowLongPtrW(frame.0, GWL_STYLE);
@@ -3291,11 +3304,13 @@ mod imp {
                         style, exstyle, parent: host.0.0 as isize, owner: 0, shown: 0, attached_thread, placement,
                         host_was_background: false, attached_at: std::time::Instant::now(),
                     }));
-                    if !docked {
-                        assert!(!IsWindowVisible(frame.0).as_bool(), "stage before revealing");
-                        set_visible("route-test", true).unwrap();
-                        assert!(IsWindowVisible(frame.0).as_bool() && !IsIconic(frame.0).as_bool());
-                        assert_eq!(window_size(frame.0), (600, 400));
+                    assert!(!IsWindowVisible(frame.0).as_bool(), "stage before revealing");
+                    set_visible("route-test", true).unwrap();
+                    assert!(IsWindowVisible(frame.0).as_bool() && !IsIconic(frame.0).as_bool());
+                    assert_eq!(window_size(frame.0), (600, 400));
+                    if docked {
+                        assert_eq!(dock_owner(frame.0), Some(host.0));
+                        assert!(!IsChild(host.0, frame.0).as_bool(), "keep GPU rendering top-level");
                     }
                     park("route-test").unwrap();
                     let flashed_on_exit = exposed.get();
@@ -3422,10 +3437,12 @@ mod imp {
         }
 
         #[test]
-        fn owned_dock_is_limited_to_360_chrome_x() {
+        fn owned_dock_is_limited_to_known_top_level_renderers() {
             assert!(uses_owned_dock(&map_key("360ChromeX")));
             assert!(uses_owned_dock(&map_key(" 360ChromeX.EXE ")));
-            for process in ["chrome", "msedge", "deepseek harness", "360ChromeX-helper"] {
+            assert!(uses_owned_dock(&map_key("DeepSeek Harness")));
+            assert!(uses_owned_dock(&map_key(" DeepSeek Harness.EXE ")));
+            for process in ["chrome", "msedge", "magpie", "deepseek harness-helper", "360ChromeX-helper"] {
                 assert!(!uses_owned_dock(process));
             }
         }
