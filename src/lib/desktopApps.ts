@@ -74,7 +74,7 @@ export function loadCustomApps(): DesktopAppDef[] {
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed
+    const apps = parsed
       .filter(
         (item): item is DesktopAppDef =>
           !!item &&
@@ -83,6 +83,20 @@ export function loadCustomApps(): DesktopAppDef[] {
           typeof (item as DesktopAppDef).id === "string"
       )
       .map((item) => ({ ...item, custom: true }));
+    // Legacy ASCII slugs could assign several different processes the same
+    // tab. Keep the first ID (and its saved settings); repair only shadows.
+    const taken = new Set(BUILTIN_DESKTOP_APPS.map(app => app.id));
+    const reserved = new Set(apps.map(app => app.id));
+    for (const app of apps) {
+      if (taken.has(app.id)) {
+        const base = appIdForProcess(app.processName);
+        let id = base, suffix = 1;
+        while (taken.has(id) || reserved.has(id)) id = `${base}:${suffix++}`;
+        app.id = id;
+      }
+      taken.add(app.id);
+    }
+    return apps;
   } catch {
     return [];
   }
@@ -344,12 +358,9 @@ export function pushRecentAppId(id: string): string[] {
  * twice (from the installed list, then from the running list) is one entry.
  */
 export function appIdForProcess(processName: string): string {
-  const slug = processName
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return `proc-${slug || "app"}`;
+  // IDs are stored as strings and used as React keys, not as path segments.
+  // A separate namespace also avoids collisions with pre-existing proc-* IDs.
+  return `process:${processName.trim().toLowerCase()}`;
 }
 
 /** True when `processName` is already one of `apps` (case-insensitive). */

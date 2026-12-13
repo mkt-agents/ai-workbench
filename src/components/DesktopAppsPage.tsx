@@ -41,7 +41,7 @@ import { clampSplitRatio, isWaiting, parkedPhase, type AppPhase } from "./deskto
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useRunningApps } from "./desktopApps/useRunningApps";
 import { observePaneGeometry, type SlotRect } from "./desktopApps/paneSession";
-import { enqueueWindowOperation, enqueueShow, attachmentQueues, relayoutQueues, pendingHostedHides, flushPendingHostedHides, cancelPendingHostedHide, parkHostedHide, registerDesktopPanes, hideUnusedPane } from "./desktopApps/windowOperations";
+import { enqueueWindowOperation, enqueueShow, attachmentQueues, relayoutQueues, pendingHostedHides, flushPendingHostedHides, cancelPendingHostedHide, parkHostedHide, registerDesktopPanes, hideUnusedPane, parkOnRouteExit } from "./desktopApps/windowOperations";
 import type {
   DesktopRelayoutResult,
   DesktopWindowCandidate,
@@ -116,8 +116,8 @@ function AppTabIcon({ app, installed, size }: { app: DesktopAppDef; installed: I
  *
  * Each app is a tab; the tab body is a slot the backend positions the app's own
  * window over (the app window is reparented into the workbench, so it is not in
- * the DOM at all). Leaving the page hides the window — the app keeps running and
- * its window is handed back to the desktop when the workbench exits.
+ * the DOM at all). Leaving the page parks it as a minimized desktop window;
+ * reopening it outside the workbench leaves it independent.
  */
 export default function DesktopAppsPage({ focused = false, onFocusChange }: { focused?: boolean; onFocusChange?: (value: boolean) => void }) {
   const { t } = useTranslation("desktopApps");
@@ -144,12 +144,16 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   const invokeDesktopEmbedAttachWait = useGlobalStore((s) => s.invokeDesktopEmbedAttachWait);
   const invokeRelayout = useGlobalStore((s) => s.invokeDesktopEmbedRelayout);
   const nativeShow = useGlobalStore((s) => s.invokeDesktopEmbedShow);
+  const nativePark = useGlobalStore(s => s.invokeDesktopEmbedPark);
+  const nativeResume = useGlobalStore(s => s.invokeDesktopEmbedResume);
   const nativeFocus = useGlobalStore((s) => s.invokeDesktopEmbedFocus);
   const invokeDesktopEmbedSetVeilBgr = useGlobalStore((s) => s.invokeDesktopEmbedSetVeilBgr);
   const invokeDesktopEmbedRestore = useGlobalStore((s) => s.invokeDesktopEmbedRestore);
   const invokeDesktopEmbedDetach = useGlobalStore((s) => s.invokeDesktopEmbedDetach);
   const invokeDesktopEmbedCandidates = useGlobalStore((s) => s.invokeDesktopEmbedCandidates);
-  const invokeDesktopEmbedAttachWindow = useGlobalStore((s) => s.invokeDesktopEmbedAttachWindow);
+  const nativePick = useGlobalStore((s) => s.invokeDesktopEmbedAttachWindow);
+  const invokeDesktopEmbedAttachWindow = useCallback((args: Parameters<typeof nativePick>[0]) =>
+    enqueueWindowOperation(attachmentQueues, args.processName, () => nativePick(args)), [nativePick]);
   const invokeDesktopEmbedList = useGlobalStore((s) => s.invokeDesktopEmbedList);
   const invokeDesktopEmbedProcessForExe = useGlobalStore(
     (s) => s.invokeDesktopEmbedProcessForExe
@@ -200,6 +204,8 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   const [splitRatio, setSplitRatio] = useState(loadSplitRatio);
   const [resizingSplit, setResizingSplit] = useState(false);
   const libraryButtonRef = useRef<HTMLButtonElement>(null);
+  const libraryOpenerRef = useRef<HTMLElement | null>(null);
+  const pickerDialogRef = useRef<HTMLDivElement>(null);
   const launchRequestRef = useRef("");
   const [waitSeconds, setWaitSeconds] = useState(0);
   /**
@@ -215,7 +221,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   const otherSide: DesktopPaneSide = activeSide === "left" ? "right" : "left";
   /** App parked in the inactive pane ("" = chooser), independent of its side. */
   const [slotBId, setSlotBId] = useState<string>(() => loadSlotBId());
-  const [slotBPhase, setSlotBPhase] = useState<Phase>("idle");
+  const [slotBPhase, setSlotBPhase] = useState<Phase>("checking");
   const [slotBBusy, setSlotBBusy] = useState(false);
   /** One-shot "settings could not be saved" chip (storage full / blocked). */
   const [storageWarn, setStorageWarn] = useState(false);
@@ -240,7 +246,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   const [locating, setLocating] = useState(false);
   /** The installed-app scan IPC died — the library must say why it is empty. */
   const [installedScanFailed, setInstalledScanFailed] = useState(false);
-  const [phase, setPhase] = useState<Phase>(() => phaseCacheRef.current.get(activeId) ?? "idle");
+  const [phase, setPhase] = useState<Phase>("checking");
   const [busy, setBusy] = useState(false);
   const [managementError, setManagementError] = useState("");
   const [windowTitle, setWindowTitle] = useState<string>("");
@@ -256,6 +262,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   const [picking, setPicking] = useState(false);
   const [pickerList, setPickerList] = useState<DesktopWindowCandidate[]>([]);
   const [pickerQuery, setPickerQuery] = useState("");
+  const [pickerError, setPickerError] = useState("");
   /** Row highlighted by the arrow keys (-1 = nothing, Enter is a no-op). */
   const [pickerActive, setPickerActive] = useState(-1);
 
@@ -314,6 +321,23 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     !visible || ownsPane(name.trim().toLowerCase()) ? nativeShow(name, visible) : Promise.resolve(), [nativeShow, ownsPane]);
   const invokeDesktopEmbedFocus = useCallback((name: string) =>
     ownsPane(name.trim().toLowerCase()) ? nativeFocus(name) : Promise.resolve(), [nativeFocus, ownsPane]);
+  const retireAdoption = useCallback((name: string) => {
+    if (pageRef.current?.isConnected) return hideUnusedPane(name, nativeShow);
+    return parkOnRouteExit(name, nativePark).catch(() => hideUnusedPane(name, nativeShow));
+  }, [nativePark, nativeShow]);
+  const findPane = useCallback(async (name: string, getRect: () => SlotRect | null, current: () => boolean) => {
+    let resumed: DesktopWindowInfo | null = null;
+    // Measure after the previous park and the first responsive layout, not
+    // before waiting (a saved split can replace the initial single slot).
+    await enqueueShow(name, async () => {
+      if (!current() || !ownsPane(name.trim().toLowerCase())) return;
+      const rect = getRect();
+      if (rect && rect.width >= 2 && rect.height >= 2) {
+        resumed = await nativeResume({ processName: name, ...rect }).catch(() => null);
+      }
+    });
+    return resumed ?? (current() ? invokeDesktopEmbedFind(name) : null);
+  }, [invokeDesktopEmbedFind, nativeResume, ownsPane]);
   const invokeDesktopEmbedRelayout = useCallback((args: Parameters<typeof invokeRelayout>[0]) =>
     enqueueWindowOperation(relayoutQueues, args.processName, async (): Promise<DesktopRelayoutResult> =>
       ownsPane(args.processName.trim().toLowerCase()) ? invokeRelayout(args) : { state: "ok", title: "", class: "", warning: "" }),
@@ -407,7 +431,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     overlayWaitersRef.current.splice(0).forEach(done => done());
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = pageRef.current;
     if (!el) return;
     const observer = new ResizeObserver(() => setPageWidth(el.clientWidth));
@@ -417,7 +441,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   }, []);
 
   useEffect(() => {
-    void setOverlay("library", libraryBlocking);
+    if (overlaysRef.current.library !== libraryBlocking) void setOverlay("library", libraryBlocking);
   }, [libraryBlocking, setOverlay]);
 
   useEffect(() => {
@@ -454,6 +478,22 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   const configuredExePath = loadExePath(active.id) ?? active.exePath;
   activeIdRef.current = activeId;
   processNameRef.current = processName;
+
+  // Losing an HWND doesn't imply the process exited (close-to-tray apps).
+  // Keep the launch button out of the way until we know which action is valid.
+  const checkAfterFrameLoss = useCallback(async (name: string, current: () => boolean, update: (p: Phase) => void) => {
+    update("checking");
+    const runningNow = await invokeIsAppRunning(name).catch(() => true);
+    if (current()) update(runningNow ? "running" : "idle");
+  }, [invokeIsAppRunning]);
+
+  const activeFrameLost = useCallback(() => {
+    const gen = generationRef.current, intent = cancelLaunchRef.current;
+    attachedRef.current = false;
+    hostedRef.current.delete(processName.trim().toLowerCase());
+    void checkAfterFrameLoss(processName, () => aliveRef.current && gen === generationRef.current
+      && intent === cancelLaunchRef.current && !attachedRef.current, setPhase);
+  }, [checkAfterFrameLoss, processName]);
 
   /** Everything the backend could host right now: status dots + library list. */
   const running = useRunningApps();
@@ -500,8 +540,8 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
 
   useEffect(() => {
     if (!picking) return;
-    pickerSearchRef.current?.focus();
-  }, [picking]);
+    (pickerSearchRef.current ?? pickerDialogRef.current)?.focus();
+  }, [picking, !!pickerList.length]);
 
   useEffect(() => {
     if (!picking || pickerActive < 0) return;
@@ -622,7 +662,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       }
       saveActiveId(id);
       setActiveId(id);
-      setPhase(phaseCacheRef.current.get(id) ?? "idle");
+      setPhase(phaseCacheRef.current.get(id) ?? "checking");
       setWarning("");
       setErrorText("");
     },
@@ -676,22 +716,22 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     const unregister = registerDesktopPanes(ownsPane);
     return () => {
       unregister();
-      // Native children outlive the DOM. Hide the known frames immediately,
-      // then reconcile with the registry (also covers lost/replaced panes).
+      // A desktop shortcut can reveal a hidden child. Unparent and minimize
+      // the known frames, then reconcile with the native registry.
       const seen = new Set<string>();
-      const hide = (name: string) => {
+      const park = (name: string) => {
         const key = name.trim().toLowerCase();
         if (!key || seen.has(key)) return;
         seen.add(key);
-        hideUnusedPane(name, nativeShow);
+        void parkOnRouteExit(name, nativePark).catch(() => hideUnusedPane(name, nativeShow));
       };
-      [processNameRef.current, slotBProcessRef.current, ...hostedRef.current].forEach(hide);
+      [processNameRef.current, slotBProcessRef.current, ...hostedRef.current].forEach(park);
       flushPendingHostedHides();
       void invokeDesktopEmbedList().then(list => list.forEach(info => {
-        if (info.attached) hide(info.processName);
+        if (info.attached) park(info.processName);
       })).catch(() => undefined);
     };
-  }, [invokeDesktopEmbedList, nativeShow, ownsPane]);
+  }, [invokeDesktopEmbedList, nativePark, nativeShow, ownsPane]);
 
   // The secondary pane probes for an existing window and tracks its geometry
   // once hosted. Only the pane's attach button can take over a new window.
@@ -725,7 +765,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
         if (result.state !== "lost") return;
         attached = false;
         hostedRef.current.delete(hostedKey);
-        setSlotBPhase("idle");
+        void checkAfterFrameLoss(name, () => alive && !attached, setSlotBPhase);
       },
     });
     paneSyncRef.current.other = geometry.sync;
@@ -754,7 +794,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
         await invokeDesktopEmbedAttach({ processName: name, ...rect });
         if (alive) showHosted();
         else {
-          hideUnusedPane(name, invokeDesktopEmbedShow);
+          void retireAdoption(name);
         }
       } catch {
         const runningNow = await invokeIsAppRunning(name).catch(() => true);
@@ -766,7 +806,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
 
     setSlotBBusy(true);
     void (async () => {
-      const found = await invokeDesktopEmbedFind(name).catch(() => null);
+      const found = await findPane(name, rectOf, () => alive).catch(() => null);
       if (!alive) return;
       if (found?.attached) showHosted();
       else {
@@ -790,11 +830,13 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   }, [
     anyOverlayOpen,
     invokeDesktopEmbedAttach,
-    invokeDesktopEmbedFind,
+    findPane,
+    retireAdoption,
     invokeDesktopEmbedRelayout,
     invokeDesktopEmbedShow,
     invokeIsAppRunning,
     slotBProcess,
+    checkAfterFrameLoss,
   ]);
 
   /** Open the picker: the candidates at this moment, adoptable by handle. */
@@ -813,6 +855,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     }
     setPickerActive(-1);
     setBusy(true);
+    setPickerError("");
     try {
       let list = await invokeDesktopEmbedCandidates(process).catch(() => []);
       if (!isCurrent()) return;
@@ -878,7 +921,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
         if (!isCurrent()) {
           // Adopted after the user left this app: undo the visibility exactly
           // like the auto-attach path, so it cannot float over the workbench.
-          hideUnusedPane(process, invokeDesktopEmbedShow);
+          void retireAdoption(process);
           return;
         }
         hostedRef.current.add(process.trim().toLowerCase());
@@ -893,8 +936,13 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
         closePicker();
       } catch (err) {
         if (isCurrent()) {
-          setErrorText(err instanceof Error ? err.message : String(err));
-          setPhase("error");
+          const message = err instanceof Error ? err.message : String(err);
+          setPickerError(message);
+          // A failed replacement leaves the existing hosted frame intact.
+          if (!attachedRef.current) {
+            setErrorText(message);
+            setPhase("error");
+          }
           // Stay in the picker and refresh the list — closing then reopening
           // is a worse recovery loop than correcting the pick in place.
           const list = await invokeDesktopEmbedCandidates(process).catch(() => []);
@@ -909,7 +957,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       closePicker,
       invokeDesktopEmbedAttachWindow,
       invokeDesktopEmbedCandidates,
-      invokeDesktopEmbedShow,
+      retireAdoption,
       nudgeGeometry,
       processName,
       slotRect,
@@ -919,6 +967,14 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   /** Arrow keys move the highlight, Enter adopts it; focus stays in search. */
   const onPickerKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'Tab') {
+        const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled')];
+        const first = controls[0], last = controls[controls.length - 1];
+        if (!first) event.preventDefault();
+        else if (event.shiftKey && (document.activeElement === first || document.activeElement === event.currentTarget)) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+        return;
+      }
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Enter") return;
       const adoptable = pickerRows.rows
         .map((candidate, index) => (candidate.current ? -1 : index))
@@ -963,7 +1019,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
           // app has already run, so nothing else would hide this window — it
           // would keep floating over the workbench. Undo the adoption's
           // visibility here, exactly like startAndAttach does.
-          hideUnusedPane(processName, invokeDesktopEmbedShow);
+          void retireAdoption(processName);
           return true;
         }
         hostedRef.current.add(processName.trim().toLowerCase());
@@ -1004,6 +1060,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       invokeDesktopEmbedFocus,
       invokeDesktopEmbedRelayout,
       invokeDesktopEmbedShow,
+      retireAdoption,
       nudgeGeometry,
       processName,
       setOverlay,
@@ -1013,6 +1070,8 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
 
   const reattach = useCallback(async () => {
     const gen = generationRef.current;
+    ++cancelLaunchRef.current;
+    setLocating(false);
     setBusy(true);
     try {
       if (await attach()) return;
@@ -1034,6 +1093,9 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     // flight. A generation token is what makes "this result is mine" decidable.
     const gen = ++generationRef.current;
     const isCurrent = () => aliveRef.current && generationRef.current === gen;
+    // A slow route-entry probe must not replace a newer explicit launch/attach.
+    const probeIntent = cancelLaunchRef.current;
+    const probeCurrent = () => isCurrent() && cancelLaunchRef.current === probeIntent;
     aliveRef.current = true;
     attachedRef.current = false;
     // This window is coming back on screen (or about to be adopted): its own
@@ -1085,9 +1147,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       // The backend repairs the link itself: take over a window the app
       // un-parented, or adopt the fresh frame that replaced a dead one.
       if (result.state === "lost") {
-        attachedRef.current = false;
-        hostedRef.current.delete(processName.trim().toLowerCase());
-        setPhase("idle");
+        activeFrameLost();
         return;
       }
       // Every result refreshes the triad — including plain "ok", so a
@@ -1172,8 +1232,8 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     void (async () => {
       setBusy(true);
       try {
-        const found = await invokeDesktopEmbedFind(processName).catch(() => null);
-        if (!isCurrent()) return;
+        const found = await findPane(processName, slotRect, probeCurrent).catch(() => null);
+        if (!probeCurrent()) return;
         if (!found) {
           hostedRef.current.delete(hostedKey);
           // Undo the optimistic state: the window is gone (app quit, or it was
@@ -1187,7 +1247,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
           const resolved = configuredExePath
             ? await invokeDesktopEmbedProcessForExe(configuredExePath).catch(() => null)
             : null;
-          if (!isCurrent()) return;
+          if (!probeCurrent()) return;
           setLocating(false);
           const real = resolved?.trim() ?? "";
           if (real && real.toLowerCase() !== hostedKey) {
@@ -1197,7 +1257,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
             return;
           }
           const runningNow = await invokeIsAppRunning(processName).catch(() => false);
-          if (!isCurrent()) return;
+          if (!probeCurrent()) return;
           const pending = pendingPaneActionRef.current;
           if (pending?.id === active.id) pendingPaneActionRef.current = null;
           flushPendingHostedHides();
@@ -1238,7 +1298,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
         setPhase("running");
         if (action) await reattach();
       } finally {
-        if (isCurrent()) setBusy(false);
+        if (probeCurrent()) setBusy(false);
       }
     })();
 
@@ -1276,9 +1336,10 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     active.id,
     anyOverlayOpen,
     configuredExePath,
+    activeFrameLost,
     invokeIsAppRunning,
     invokeCancelRequest,
-    invokeDesktopEmbedFind,
+    findPane,
     invokeDesktopEmbedFocus,
     invokeDesktopEmbedProcessForExe,
     invokeDesktopEmbedShow,
@@ -1302,6 +1363,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   // Launch only after explicit intent, then reveal the current request's result.
   const startAndAttach = useCallback(async (waitOnly = false) => {
     setBusy(true);
+    setLocating(false);
     setErrorText("");
     setWaitingForExisting(waitOnly);
     // Token-scoped: "取消" bumps the ref and this run unwinds silently.
@@ -1395,9 +1457,12 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
         } finally {
           if (launchRequestRef.current === requestId) launchRequestRef.current = "";
         }
-        // A cancelled wait may have finished its hidden adoption. Do not reveal
-        // or hide it here: a newer request or the other pane may now own it.
-        if (!current()) return;
+        if (!current()) {
+          // Within this route a newer request can own this hidden adoption.
+          // Once unmounted, it must not remain a child over the next page.
+          if (info && !pageRef.current?.isConnected) void retireAdoption(processName);
+          return;
+        }
         if (info) {
           attachedRef.current = true;
           lastActiveHostedRef.current = processName;
@@ -1470,6 +1535,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     invokeIsAppRunning,
     invokeLaunchApp,
     nudgeGeometry,
+    retireAdoption,
     processName,
     setOverlay,
     t,
@@ -1482,10 +1548,11 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
    * The hide is fired, not awaited: the queue may still be settling a previous
    * show, and the dialog can appear a frame later without being covered.
    */
-  const openLibrary = useCallback((target: PaneTarget = "active") => {
+  const openLibrary = useCallback((target: PaneTarget = "active", opener?: HTMLElement) => {
     // Flip the flag before anything async: an attach that lands between this
     // click and the next render must already know the dialog is coming.
     const blocking = pageWidth < 1120 || splitView;
+    libraryOpenerRef.current = opener ?? libraryButtonRef.current;
     overlaysRef.current.library = blocking;
     setLibraryTarget(target);
     void setOverlay("library", blocking);
@@ -1495,7 +1562,10 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   const closeLibrary = useCallback(() => {
     setLibraryTarget(null);
     void setOverlay("library", false).then(() => {
-      if (!libraryTargetRef.current) libraryButtonRef.current?.focus();
+      if (!libraryTargetRef.current && pageRef.current?.isConnected) {
+        const opener = libraryOpenerRef.current;
+        (opener?.isConnected && !opener.matches(':disabled') ? opener : libraryButtonRef.current)?.focus();
+      }
     });
   }, [setOverlay]);
 
@@ -1607,8 +1677,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       const result = await invokeDesktopEmbedRelayout({ processName, ...rect });
       if (!aliveRef.current || activeIdRef.current !== active.id) return;
       if (result.state === "lost") {
-        attachedRef.current = false;
-        setPhase("idle");
+        activeFrameLost();
         return;
       }
       if (result.title) setWindowTitle(result.title);
@@ -1623,6 +1692,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     active.id,
     invokeDesktopEmbedRelayout,
     invokeDesktopEmbedRestore,
+    activeFrameLost,
     processName,
     slotRect,
   ]);
@@ -1636,6 +1706,8 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
   );
 
   const killApp = useCallback(async () => {
+    const gen = generationRef.current;
+    const current = () => aliveRef.current && generationRef.current === gen && activeIdRef.current === active.id;
     // The hosted window is a native child placed above the webview, so it
     // would cover the confirm dialog: the dialog only "flashes" and its
     // buttons cannot be clicked. Hide it while the dialog is up, exactly like
@@ -1649,7 +1721,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       confirmText: t("kill.confirm"),
       icon: "danger",
     });
-    if (!ok) {
+    if (!ok || !current()) {
       // Backed out: restore exactly per the overlay set (nothing else open).
       void setOverlay("confirm", false);
       return;
@@ -1658,6 +1730,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     overlaysRef.current.confirm = false;
     void syncOtherVisibility();
     setBusy(true);
+    setManagementError("");
     setPhase("closing");
     try {
       // Kill FIRST, while the window is still our child: terminating the
@@ -1673,6 +1746,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       // frame parked over the whole workbench, which looks like a freeze.
       const stillRunning = await invokeIsAppRunning(processName).catch(() => true);
       if (stillRunning) {
+        if (!current()) return;
         if (attachedRef.current) {
           setPhase("attached");
           setWarning("kill-failed");
@@ -1680,6 +1754,9 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
           void enqueueShow(processName, () =>
             invokeDesktopEmbedShow(processName, true).catch(() => undefined)
           );
+        } else {
+          setPhase("running");
+          setManagementError(t("error.killExternal", { name: label(active) }));
         }
         return;
       }
@@ -1687,11 +1764,12 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       // clean even if the kill saw the window as "not running".
       await invokeDesktopEmbedDetach(processName).catch(() => undefined);
       hostedRef.current.delete(processName.trim().toLowerCase());
-      if (activeIdRef.current === active.id) {
+      if (current()) {
         attachedRef.current = false;
         setPhase("idle");
       }
     } catch (e) {
+      if (!current()) return;
       // The window is still embedded (its process survived); keep phase
       // attached so nothing floats over the workbench.
       if (attachedRef.current) {
@@ -1701,11 +1779,14 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
           invokeDesktopEmbedShow(processName, true).catch(() => undefined)
         );
       } else {
-        setErrorText(String(e));
-        setPhase("error");
+        const runningNow = await invokeIsAppRunning(processName).catch(() => true);
+        if (current()) {
+          setPhase(runningNow ? "running" : "idle");
+          setManagementError(t("error.killRequest", { name: label(active), message: String(e) }));
+        }
       }
     } finally {
-      if (aliveRef.current) setBusy(false);
+      if (current()) setBusy(false);
     }
   }, [
     active,
@@ -1836,6 +1917,8 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
     // instead of a bare "waiting…" that never explains what is happening.
     if (locating) return t("status.locating");
     switch (phase) {
+      case "checking":
+        return t("status.checking");
       case "attached":
         return t("status.attached");
       case "running":
@@ -1937,6 +2020,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
           disabled: true,
           onClick: () => undefined,
         };
+      case "checking":
       case "returning":
         return null;
       case "missing":
@@ -2119,7 +2203,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
             disabled={layoutBusy}
             aria-label={chooseLabel}
             title={chooseLabel}
-            onClick={() => void openLibrary(target)}
+            onClick={event => void openLibrary(target, event.currentTarget)}
           >
             {app ? <FolderSearch size={13} /> : <Plus size={14} />}
           </button>
@@ -2149,7 +2233,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
 
   const slotBPanel = (() => {
     const app = slotBApp;
-    if (app && slotBPhase === "attached") return null;
+    if (app && (slotBPhase === "attached" || slotBPhase === "checking")) return null;
     if (!app) {
       return (
         <div className="dapps-hint is-idle">
@@ -2158,7 +2242,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
               type="button"
               className="btn btn-secondary dapps-hint-primary"
               disabled={layoutBusy}
-              onClick={() => void openLibrary("other")}
+              onClick={event => void openLibrary("other", event.currentTarget)}
             >
               <Plus size={14} />
               {t("slot.choose")}
@@ -2287,11 +2371,11 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       <div className="dapps-workspace-layout">
       <div className="dapps-body" id="dapps-workspace" role="tabpanel" aria-label={label(active)}>
         <div className={`dapps-slot-area${splitView ? ` is-split active-${activeSide}` : ""}`} style={splitView ? { gridTemplateColumns: `minmax(0, ${splitRatio}fr) 10px minmax(0, ${1 - splitRatio}fr)` } : undefined}>
-          <section className="dapps-slot-wrap is-active-pane">
+          <section className="dapps-slot-wrap is-active-pane" aria-busy={phase === "checking"}>
           {splitView && renderPaneHeader("active")}
           <div className="dapps-slot-content">
             <div className="dapps-slot" ref={slotRef} />
-            {phase !== "attached" && (
+            {phase !== "attached" && phase !== "checking" && (
           isWaiting(phase) || phase === "closing" ? (
             <OrbitalLoadingStage
               variant={phase === "closing" ? "stopping" : "starting"}
@@ -2353,7 +2437,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
                   <button
                     type="button"
                     className="dapps-hint-link"
-                    onClick={() => void openLibrary()}
+                    onClick={event => void openLibrary("active", event.currentTarget)}
                   >
                     {t("hint.pickAnother")}
                   </button>
@@ -2410,6 +2494,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
       </div>
 
       {libraryTarget ? <AppLibraryPanel
+        occupiedId={splitView && libraryTarget === 'other' ? active.id : undefined}
         title={splitView ? t("slot.libraryTitle", { pane: t(libraryTarget === "active" ? `slot.${activeSide}` : `slot.${otherSide}`) }) : undefined}
         docked={libraryDocked} apps={apps} installed={installedShortcuts} installedAll={installedAll} running={running.apps}
         processOverrides={processOverrides} phaseFor={phaseFor} fullScanLoading={fullScanLoading || running.loading}
@@ -2422,6 +2507,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
         <div className="modal-overlay" onClick={() => { if (!busy) closePicker(); }}>
           <div
             className="modal modal-lg dapps-picker"
+            ref={pickerDialogRef} role="dialog" aria-modal="true" aria-label={t("picker.title", { name: label(active) })} tabIndex={-1}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={onPickerKeyDown}
           >
@@ -2438,6 +2524,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
             <p className="dapps-picker-hint">
               {phase === "error" ? t("picker.rescueHint") : t("picker.hint")}
             </p>
+            {pickerError && <p className="dapps-error" role="alert">{pickerError}</p>}
             {pickerList.length === 0 ? (
               <p className="dapps-picker-empty">{t("picker.empty", { process: processName })}</p>
             ) : (
@@ -2456,7 +2543,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
                     >
                       <div className="dapps-picker-main">
                         <span className="dapps-picker-title">
-                          {winName(c)}
+                          <span className="dapps-picker-name" title={winName(c)}>{winName(c)}</span>
                           {c.current ? (
                             <em className="dapps-picker-badge">{t("picker.current")}</em>
                           ) : c.recommended ? (
@@ -2509,6 +2596,7 @@ export default function DesktopAppsPage({ focused = false, onFocusChange }: { fo
                       className="dapps-picker-search"
                       type="text"
                       placeholder={t("picker.search")}
+                      aria-label={t("picker.search")}
                       value={pickerQuery}
                       onChange={(event) => setPickerQuery(event.target.value)}
                       spellCheck={false}

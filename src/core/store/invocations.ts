@@ -280,6 +280,8 @@ export interface Invocations {
   invokeScanStorePackages: () => Promise<string[]>;
   invokeExtractAppIcon: (path: string) => Promise<string>;
   invokeDesktopEmbedFind: (processName: string) => Promise<DesktopWindowInfo | null>;
+  invokeDesktopEmbedPark: (processName: string) => Promise<void>;
+  invokeDesktopEmbedResume: (params: { processName: string; x: number; y: number; width: number; height: number; dpr?: number }) => Promise<DesktopWindowInfo | null>;
   invokeDesktopEmbedAttach: (params: { processName: string; x: number; y: number; width: number; height: number; dpr?: number }) => Promise<DesktopWindowInfo>;
   invokeDesktopEmbedAttachWait: (params: { processName: string; x: number; y: number; width: number; height: number; waitMs: number; dpr?: number; requestId?: string }) => Promise<DesktopWindowInfo>;
   invokeDesktopEmbedRelayout: (params: { processName: string; x: number; y: number; width: number; height: number; dpr?: number }) => Promise<DesktopRelayoutResult>;
@@ -674,6 +676,8 @@ export const invocations: Invocations = {
     tauriInvoke<string>('extract_app_icon', { path }),
   invokeDesktopEmbedFind: (processName: string) =>
     tauriInvoke<DesktopWindowInfo | null>('desktop_embed_find', { processName }),
+  invokeDesktopEmbedPark: (processName: string) => tauriInvoke<void>('desktop_embed_park', { processName }),
+  invokeDesktopEmbedResume: params => tauriInvoke<DesktopWindowInfo | null>('desktop_embed_resume', params),
   invokeDesktopEmbedAttach: (params) =>
     tauriInvoke<DesktopWindowInfo>('desktop_embed_attach', params),
   invokeDesktopEmbedAttachWait: (params: {

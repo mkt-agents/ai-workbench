@@ -9,6 +9,7 @@ import type { DesktopRunningApp, InstalledAppInfo } from "../../core/types";
 
 export interface AppLibraryPanelProps {
   title?: string;
+  occupiedId?: string;
   docked: boolean;
   apps: DesktopAppDef[];
   installed: InstalledAppInfo[];
@@ -53,10 +54,17 @@ export default function AppLibraryPanel(props: AppLibraryPanelProps) {
   useEffect(() => { if (selected >= 0) panel.current?.querySelector(`[data-directory-index="${selected}"]`)?.scrollIntoView({ block: "nearest" }); }, [selected]);
   const name = (row: DirectoryRow) => row.app ? (row.app.labelKey ? t(row.app.labelKey) : row.app.label ?? row.processName) : row.installed?.display_name ?? row.processName;
   const definition = (row: DirectoryRow) => row.app ?? (row.installed ? appFromInstalled(row.installed) : appFromRunningApp(row.running!));
-  const activate = (row: DirectoryRow) => row.app ? props.onView(row.app) : props.onAdd(definition(row));
+  const occupied = (row: DirectoryRow) => !!row.app && row.app.id === props.occupiedId;
+  const activate = (row: DirectoryRow) => {
+    if (occupied(row)) return;
+    if (row.app) props.onView(row.app); else props.onAdd(definition(row));
+  };
   const keyboard = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229 || !shown.length) return;
-    if (event.key === "Enter" && selected >= 0 && shown[selected]) { event.preventDefault(); activate(shown[selected]); }
+    if (event.key === "Enter") {
+      const result = shown[selected] ?? (needle && shown.length === 1 ? shown[0] : undefined);
+      if (result) { event.preventDefault(); activate(result); }
+    }
     else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault(); setSelected(index => event.key === "ArrowDown" ? Math.min(index + 1, shown.length - 1) : index < 0 ? shown.length - 1 : Math.max(0, index - 1));
     }
@@ -74,7 +82,7 @@ export default function AppLibraryPanel(props: AppLibraryPanelProps) {
     }}>
     <ModalTitleRow title={props.title ?? t("library.title")} onClose={props.onClose} />
     <div className="dapps-library-views" role="tablist" aria-label={t("library.title")}>
-      {(["mine", "add"] as const).map(item => <button key={item} type="button" role="tab" aria-selected={view === item}
+      {(["mine", "add"] as const).map(item => <button key={item} type="button" role="tab" aria-selected={view === item} tabIndex={view === item ? 0 : -1}
         onKeyDown={event => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault();
@@ -98,13 +106,13 @@ export default function AppLibraryPanel(props: AppLibraryPanelProps) {
         const appName = name(row);
         const sourceIndex = app ? props.apps.findIndex(item => item.id === app.id) : -1;
         return <div key={row.key} className={`dapps-directory-row${selected === index ? " is-selected" : ""}`}>
-          <button type="button" data-directory-index={index} className="dapps-directory-main" onClick={() => activate(row)}
-            onFocus={() => setSelected(index)} aria-label={`${appName} · ${t(app ? "library.view" : "library.add")}`}>
+          <button type="button" data-directory-index={index} className="dapps-directory-main" disabled={occupied(row)} onClick={() => activate(row)}
+            onFocus={() => setSelected(index)} aria-label={`${appName} · ${t(occupied(row) ? "library.otherPane" : app ? "library.view" : "library.add")}`}>
             <AppIcon path={app ? matchExe(app, [...props.installed, ...props.installedAll]) : row.installed?.exe_path ?? row.running?.exePath} icon={row.installed?.icon} size={30} />
-            <span className="dapps-directory-copy"><strong>{appName}</strong><span title={row.running?.title ?? row.processName}>
-              <i className={`dapps-dot is-${phase}`} />{app || row.running ? t(`status.${phase}`) : row.installed?.publisher || row.processName}
+            <span className="dapps-directory-copy"><strong title={appName}>{appName}</strong><span title={row.running?.title ?? row.processName}>
+              <i className={`dapps-dot is-${phase}`} />{occupied(row) ? t('library.otherPane') : app || row.running ? t(`status.${phase}`) : row.installed?.publisher || row.processName}
             </span></span>
-            {app ? <span className="dapps-directory-view">{t("library.view")}</span> : <Plus size={15} />}
+            {!app && <Plus size={15} />}
           </button>
           <div className="dapps-directory-actions">
             {view === "mine" && app && <>
@@ -113,7 +121,7 @@ export default function AppLibraryPanel(props: AppLibraryPanelProps) {
               {app.custom && <button type="button" className="dapps-icon-button is-danger" aria-label={`${appName} · ${t("actions.remove")}`} title={t("actions.remove")} onClick={() => props.onRemove(app)}><Trash2 size={13} /></button>}
             </>}
             {view === "add" && app && <span className="dapps-directory-added"><Check size={12} />{t("library.added")}</span>}
-            {row.running && phase !== "attached" && !["launching", "polling", "closing"].includes(phase) && <button type="button" className="dapps-text-button" onClick={() => props.onView(definition(row), true)}>{t("actions.attach")}</button>}
+            {row.running && !occupied(row) && (phase === "running" || phase === "error" || phase === "idle") && <button type="button" className="dapps-text-button" aria-label={`${appName} · ${t("actions.attach")}`} onClick={() => props.onView(definition(row), true)}>{t("actions.attach")}</button>}
           </div>
         </div>;
       })}

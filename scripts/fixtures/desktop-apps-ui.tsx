@@ -37,10 +37,11 @@ const saved = [
 const installed = [
   {display_name:'DeepSeek Harness',exe_path:'C:\\Apps\\DeepSeek Harness.exe',publisher:'DeepSeek'},
   ...saved.map(app => ({display_name:app.label,exe_path:app.exePath,publisher:'Local apps'})),
-  {display_name:'Notepad',exe_path:'C:\\Apps\\Notepad.exe',publisher:'Microsoft'},
+  {display_name:'Notepad — International Workspace Editor Preview',exe_path:'C:\\Apps\\Notepad.exe',publisher:'Microsoft'},
 ];
 const info = (processName: string, attached = true) => ({processName,pid:42,title:`${processName} workspace`,class:'Chrome_WidgetWin_1',attached,warning:''});
 const hosted = new Set<string>();
+const minimizedDesktop = new Set<string>();
 const visibleFrames = new Set<string>();
 const running = new Set(['EchoBird', 'Magpie']);
 const calls: Array<{op: string; name: string; visible?: boolean; reveal?: boolean}> = [];
@@ -48,7 +49,11 @@ const waits: Array<{requestId:string; name:string; finish:()=>void}> = [];
 const cancelled: string[] = [];
 let detachFails = false;
 let trayOnly = '';
+let lostFrame = '';
+let pickHandle = '';
 let detachGate: Promise<void> | undefined;
+let resumeGate: Promise<void> | undefined;
+const resumeRects: Array<{processName:string; width:number}> = [];
 localStorage.clear();
 localStorage.setItem('desktop-embed-apps', JSON.stringify(saved));
 useGlobalStore.setState({
@@ -56,14 +61,19 @@ useGlobalStore.setState({
   invokeScanInstalledApps:async () => [...installed, installed[1]],
   invokeExtractAppIcon:async () => '',
   invokeDesktopEmbedList:async () => [...hosted].map(name => info(name)),
+  invokeDesktopEmbedPark:async name => { const actual = [...hosted].find(n => n.toLowerCase() === name.toLowerCase()); if (actual) { hosted.delete(actual); visibleFrames.delete(actual); minimizedDesktop.add(actual); } },
+  invokeDesktopEmbedResume:async ({processName,width}) => { resumeRects.push({processName,width}); if (resumeGate) await resumeGate; if (!minimizedDesktop.delete(processName)) return null; hosted.add(processName); return info(processName); },
   invokeDesktopEmbedRunningApps:async () => [...running].map(processName => ({processName,pid:42,title:processName,visible:true,exePath:`C:\\Apps\\${processName}.exe`})),
   invokeDesktopEmbedFind:async name => hosted.has(name) ? info(name) : running.has(name) && name !== trayOnly ? info(name,false) : null,
   invokeIsAppRunning:async name => running.has(name),
   invokeDesktopEmbedProcessForExe:async () => null,
   invokeDesktopEmbedSetVeilBgr:async () => {},
-  invokeDesktopEmbedRelayout:async args => { calls.push({op:'layout',name:args.processName}); return {state:'ok',warning:''}; },
+  invokeDesktopEmbedRelayout:async args => { calls.push({op:'layout',name:args.processName}); if (args.processName === lostFrame) { hosted.delete(lostFrame); visibleFrames.delete(lostFrame); return {state:'lost',warning:''}; } return {state:'ok',warning:''}; },
+  invokeKillApp:async name => { calls.push({op:'kill',name}); }, // A surviving process, not a real termination.
   invokeDesktopEmbedShow:async (name,visible) => { calls.push({op:'show',name,visible}); if (hosted.has(name)) { if (visible) visibleFrames.add(name); else visibleFrames.delete(name); } },
   invokeDesktopEmbedFocus:async name => { calls.push({op:'focus',name}); },
+  invokeDesktopEmbedCandidates:async name => pickHandle ? [{...info(name,false),hwnd:pickHandle,current:false,recommended:true,visible:true,width:640,height:480,area:307200}] : [],
+  invokeDesktopEmbedAttachWindow:async args => { calls.push({op:'pick',name:args.hwnd}); if (args.hwnd === '0x123') { pickHandle = '0x456'; throw Error('所选窗口已关闭'); } return info(args.processName); },
   invokeDesktopEmbedAttach:async args => { calls.push({op:'attach',name:args.processName}); if (args.processName === trayOnly) throw Error('[NO_MAIN_WINDOW] Only a tray window remains'); hosted.add(args.processName); return info(args.processName); },
   invokeLaunchApp:async () => { calls.push({op:'launch',name:'DeepSeek Harness'}); running.add('DeepSeek Harness'); },
   invokeDesktopEmbedAttachWait:args => new Promise(resolve => { waits.push({requestId:args.requestId!,name:args.processName,finish:() => { hosted.add(args.processName); resolve(info(args.processName)); }}); }),
@@ -75,7 +85,7 @@ function Fixture() {
   const [focused, setFocused] = useState(false);
   return <ConfirmDialogProvider><div className={`app-layout${focused ? ' is-desktop-focused' : ''}`} style={{height:'100vh'}}>
     <aside className="sidebar" style={{width:190,minWidth:190,padding:18}}>AI Workbench<br /><br />快捷应用</aside>
-    <main style={{display:'flex',flex:1,minWidth:0,padding:12}}><DesktopAppsPage focused={focused} onFocusChange={setFocused} /></main>
+  <div className="right-area"><div className="titlebar" aria-hidden="true" /><main style={{display:'flex',flex:1,minWidth:0,minHeight:0,padding:12}}><DesktopAppsPage focused={focused} onFocusChange={setFocused} /></main></div>
   </div></ConfirmDialogProvider>;
 }
 const root = createRoot(query('#fixture'));
@@ -104,21 +114,62 @@ async function run() {
   await until(() => text('.dapps-error').includes('Only a tray window remains'), 'reattach retains failure detail for a still-running tray app');
   check(!text('.dapps-hint-primary').includes('启动') && !calls.some(c => c.op === 'launch'), 'missing frame does not become a launch prompt');
   check(text('.dapps-hint-primary').includes('等待主窗口'), 'offer to wait for the tray app main window');
+  click('.dapps-hint-actions .btn-secondary');
+  await until(() => !!query('.dapps-picker') && document.activeElement === query('.dapps-picker'), 'empty picker receives keyboard focus');
+  query('.dapps-picker-foot button').focus(); key('.dapps-picker-foot button','Tab');
+  check(document.activeElement === query('.dapps-picker .modal-close'), 'Tab stays inside the empty window picker');
+  key('.dapps-picker .modal-close','Escape');
+  await until(() => !query('.dapps-picker'), 'Escape dismisses the picker');
   click('.dapps-hint-primary');
   await until(() => waits.length === 1 && text('.orbital-loading-text').includes('托盘'), 'tray recovery explains how to open the window');
   trayOnly = '';
   waits.shift()!.finish();
   await until(() => hosted.has('EchoBird') && query('.dapps-detach'), 'connect automatically once the user opens the main window');
   check(!calls.some(c => c.op === 'launch'), 'waiting for an existing main window never spawns a duplicate');
+  lostFrame = 'EchoBird'; trayOnly = lostFrame;
+  window.dispatchEvent(new Event('resize'));
+  await until(() => text('.dapps-hint-primary').trim() === '接入工作台', 'losing the frame to the tray must not offer to launch another copy');
+  lostFrame = ''; trayOnly = '';
+  click('.dapps-hint-primary');
+  await until(() => query('.dapps-detach:not(:disabled)'), 'same running process can attach after restoring its frame');
+  pickHandle = '0x123';
+  click('.dapps-app-actions button[aria-haspopup="menu"]');
+  click('[role="menuitem"]:nth-of-type(2)');
+  await until(() => !!query('.dapps-picker-row button'), 'multiple window picker opens');
+  click('.dapps-picker-row button');
+  await until(() => text('.dapps-picker [role="alert"]').includes('所选窗口已关闭') && !!query('.dapps-picker-row [title="0x456"]'), 'a stale pick shows its reason and refreshed candidates inside the dialog');
+  check(!!query('.dapps-detach'), 'failed replacement preserves the existing hosted pane');
+  click('.dapps-picker-row button');
+  await until(() => !query('.dapps-picker') && calls.some(c => c.op === 'pick' && c.name === '0x456'), 'retry adopts the exact replacement window');
+  pickHandle = '';
   // A previously hosted tab can still have a visible HWND independent of the DOM.
   hosted.add('Magpie'); visibleFrames.add('Magpie');
   flushSync(() => root.render(<main>工作待办</main>));
   await until(() => visibleFrames.size === 0, 'leaving Quick Apps hides every registered window, even a non-current tab');
-  check(hosted.has('EchoBird') && hosted.has('Magpie'), 'route change keeps both windows attached');
+  check(minimizedDesktop.has('EchoBird') && minimizedDesktop.has('Magpie') && hosted.size === 0, 'route exit returns both living windows to the desktop minimized');
+  minimizedDesktop.delete('Magpie'); // User restores Magpie via its desktop shortcut.
+  let finishResume!: () => void;
+  resumeGate = new Promise(resolve => { finishResume = resolve; });
+  const beforeResume = calls.length;
   mount();
+  await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  check(!query('.dapps-hint.is-idle') && !query('.orbital-loading-text'), 'return does not paint a launch prompt or animation while the previous window is being recovered');
+  finishResume(); resumeGate = undefined;
   await until(() => selectedId() === 'bird' && visibleFrames.has('EchoBird'), 'return reveals the current pane again');
-  check(!visibleFrames.has('Magpie'), 'unselected pane stays hidden on return');
-  hosted.delete('Magpie');
+  await delay(100);
+  check(calls.slice(beforeResume).filter(c => c.name === 'EchoBird' && c.op === 'show' && c.visible).length === 1, 'return reveals a parked window only once');
+  click(tab('magpie'));
+  await until(() => text('.dapps-hint-primary').trim() === '接入工作台', 'externally restored app offers manual attach');
+  check(!hosted.has('Magpie'), 'return to the pane does not steal an independently opened window');
+  click('.dapps-app-actions button[aria-haspopup="menu"]');
+  await until(() => query('[role="menuitem"].is-danger'), 'external app actions open');
+  click('[role="menuitem"].is-danger');
+  await until(() => query('.confirm-modal .btn-danger'), 'external app kill confirmation');
+  click('.confirm-modal .btn-danger');
+  await until(() => text('.dapps-notices').includes('Magpie') && text('.dapps-hint-primary').trim() === '接入工作台', 'surviving external app leaves closing state with feedback');
+  check(!hosted.has('Magpie') && running.has('Magpie'), 'failed termination does not take over the desktop window');
+  click(tab('bird'));
+  await until(() => selectedId() === 'bird' && query('.dapps-detach'), 'previously minimized pane remains usable');
   const beforeLibrary = calls.length;
   click('.dapps-library-button');
   await until(() => query('.dapps-library-panel.is-docked'), 'wide library docks');
@@ -128,7 +179,9 @@ async function run() {
   click('.dapps-library-views button:last-child');
   await search('notepad');
   check(document.querySelectorAll('.dapps-directory-row').length === 1, 'search renders one shared result');
-  key('.dapps-library-search input','ArrowDown');
+  await search(''); key('.dapps-library-search input','ArrowDown');
+  check(query('.dapps-directory-row.is-selected') === query('.dapps-directory-row'), 'arrow keys highlight the next result');
+  await search('notepad');
   key('.dapps-library-search input','Enter',true);
   check(document.querySelectorAll('.dapps-tab').length === 3, 'IME enter does not add');
   key('.dapps-library-search input','Enter');
@@ -200,6 +253,10 @@ async function run() {
   await until(() => query('.dapps-divider'), 'split view');
   click('.dapps-slot-wrap:not(.is-active-pane) .dapps-pane-actions button');
   await until(() => query('.dapps-library-panel.is-cover'), 'split library covers');
+  check(query<HTMLButtonElement>('.dapps-directory-main[aria-label^="Magpie"]').disabled && text('.dapps-library-list').includes('已在另一侧显示'), 'the current pane cannot be offered to the second pane');
+  key('.dapps-library-search input','Escape');
+  await until(() => document.activeElement === query('.dapps-slot-wrap:not(.is-active-pane) .dapps-pane-actions button'), 'Escape returns to the pane chooser that opened the library');
+  click('.dapps-slot-wrap:not(.is-active-pane) .dapps-pane-actions button');
   click('.dapps-directory-main[aria-label^="EchoBird"]');
   await until(() => document.querySelectorAll('.dapps-pane-name').length === 2 && selectedId() === 'bird', 'assign other pane');
   await emit('desktop-embed-focused',{processName:'Magpie'});
@@ -209,6 +266,17 @@ async function run() {
   check(query('.dapps-divider').getAttribute('aria-valuenow') === '70', 'split width clamps at 70 percent');
   key('.dapps-divider','Home');
   check(query('.dapps-divider').getAttribute('aria-valuenow') === '50', 'split reset');
+  flushSync(() => root.render(<main>工作待办</main>));
+  await until(() => minimizedDesktop.has('Magpie') && minimizedDesktop.has('EchoBird'), 'both split panes park on exit');
+  const splitEntry = resumeRects.length;
+  resumeGate = new Promise(resolve => { finishResume = resolve; });
+  mount();
+  await until(() => resumeRects.length >= splitEntry + 2, 'both split panes requested resume');
+  const paneWidth = query('.is-active-pane .dapps-slot').getBoundingClientRect().width;
+  check(!!query('.dapps-divider') && !query('.dapps-compact-note') && !query('.dapps-hint.is-idle'), 'saved split is ready without painting launch or narrow-window hints');
+  check(resumeRects.slice(splitEntry).every(r => Math.abs(r.width - paneWidth) <= 1), 'both windows resume at their final half widths on the first request');
+  finishResume(); resumeGate = undefined;
+  await until(() => visibleFrames.has('Magpie') && visibleFrames.has('EchoBird'), 'both panes return in their saved slots');
   click('.dapps-library-button');
   await delay(100);
   const hidden = calls.filter(call => call.op === 'show' && call.visible === false).map(call => call.name);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, AlertCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import AppIcon from "./AppIcon";
@@ -13,27 +13,46 @@ export default function AppTabs({ apps, installed, activeId, label, phaseFor, di
 }) {
   const { t } = useTranslation("desktopApps");
   const ref = useRef<HTMLDivElement>(null);
+  const strip = useRef<HTMLDivElement>(null);
   const dragged = useRef("");
   const [dragId, setDragId] = useState("");
   const [edges, setEdges] = useState({ left: false, right: false });
+  const [overflow, setOverflow] = useState(false);
   const measure = () => {
     const el = ref.current;
-    if (el) setEdges({ left: el.scrollLeft > 2, right: el.scrollWidth - el.clientWidth - el.scrollLeft > 2 });
-  };
-  useEffect(() => {
-    const el = ref.current;
     if (!el) return;
-    const observer = new ResizeObserver(measure);
+    const left = el.scrollLeft > 1, right = el.scrollWidth - el.clientWidth - el.scrollLeft > 1;
+    setEdges(prev => prev.left === left && prev.right === right ? prev : { left, right });
+  };
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const outer = strip.current;
+    if (!el || !outer) return;
+    const tabs = [...el.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const sync = () => {
+      if (!tabs.length) return;
+      const width = tabs[tabs.length - 1].getBoundingClientRect().right - tabs[0].getBoundingClientRect().left;
+      setOverflow(width > outer.clientWidth + 1);
+      // Only scroll this strip, never the page. Honour a keyboard user moving
+      // between tabs before pressing Enter to activate one.
+      const target = tabs.find(tab => tab === document.activeElement) ?? tabs.find(tab => tab.getAttribute('aria-selected') === 'true');
+      if (target) {
+        const box = el.getBoundingClientRect(), tab = target.getBoundingClientRect();
+        if (tab.left < box.left) el.scrollLeft += tab.left - box.left;
+        else if (tab.right > box.right) el.scrollLeft += tab.right - box.right;
+      }
+      measure();
+    };
+    const observer = new ResizeObserver(sync);
+    observer.observe(outer);
     observer.observe(el);
-    measure();
+    tabs.forEach(tab => observer.observe(tab));
+    sync();
     return () => observer.disconnect();
-  }, [apps]);
-  useEffect(() => {
-    ref.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    measure();
   }, [activeId, apps]);
-  return <div className="dapps-tab-strip">
-    {edges.left && <button type="button" className="dapps-scroll-button" aria-label={t("tabs.previous")} onClick={() => ref.current?.scrollBy({ left: -220, behavior: "smooth" })}><ChevronLeft size={14} /></button>}
+  const scroll = (direction: number) => ref.current?.scrollBy({ left: direction * ref.current.clientWidth * 0.8, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  return <div className="dapps-tab-strip" ref={strip}>
+    {overflow && <button type="button" className="dapps-scroll-button" disabled={!edges.left} aria-label={t("tabs.previous")} onClick={() => scroll(-1)}><ChevronLeft size={14} /></button>}
     <div ref={ref} className="dapps-tabs" role="tablist" aria-label={t("title")} onScroll={measure}
       onWheel={event => {
         if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && ref.current && ref.current.scrollWidth > ref.current.clientWidth) ref.current.scrollLeft += event.deltaY;
@@ -68,6 +87,6 @@ export default function AppTabs({ apps, installed, activeId, label, phaseFor, di
         </button>;
       })}
     </div>
-    {edges.right && <button type="button" className="dapps-scroll-button" aria-label={t("tabs.next")} onClick={() => ref.current?.scrollBy({ left: 220, behavior: "smooth" })}><ChevronRight size={14} /></button>}
+    {overflow && <button type="button" className="dapps-scroll-button" disabled={!edges.right} aria-label={t("tabs.next")} onClick={() => scroll(1)}><ChevronRight size={14} /></button>}
   </div>;
 }

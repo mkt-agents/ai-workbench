@@ -8,6 +8,7 @@
     "running": "{{name}} · running"
   },
   "status": {
+    "checking": "Checking window status",
     "idle": "Not started",
     "running": "Running · Not attached",
     "attached": "In use",
@@ -41,7 +42,7 @@
     "error": "Could not attach the window. Check the details below or choose a window manually.",
     "noMain": "No main window is available to attach yet.",
     "openMain": "Open the app’s full window from the taskbar or system tray. While waiting, Workbench will attach it as soon as it appears.",
-    "note": "Leaving this page tucks the window away (the app keeps running). Closing the workbench returns it to the desktop.",
+    "note": "Switching menus minimizes connected windows to the taskbar. Come back to resume them, or open one from the desktop to use it there.",
     "pickAnother": "Pick another app",
     "startingLabel": "Starting",
     "waitingLabel": "Waiting for window",
@@ -82,12 +83,15 @@
     "button": "Apps",
     "mine": "My apps",
     "view": "View",
+    "otherPane": "Already in the other pane",
     "moveUp": "Move up",
     "moveDown": "Move down",
     "mineHint": "View an app. Drag tabs or use arrows to reorder.",
     "addHint": "Keep adding apps, or bring a running window here."
   },
   "error": {
+    "killExternal": "The request to end {{name}} was sent, but its exit could not be confirmed. Check the desktop or system tray.",
+    "killRequest": "Could not end {{name}}: {{message}}",
     "title": "Could not attach the app",
     "plain": "Retry or choose its main window. If it is in the system tray, open it first.",
     "details": "Details",

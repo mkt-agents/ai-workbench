@@ -84,6 +84,8 @@ try {
   await delay(250);
   const narrow=await evaluate(`({cover:!!document.querySelector('.dapps-library-panel.is-cover'),overflow:document.body.scrollWidth>innerWidth,search:document.activeElement===document.querySelector('.dapps-library-search input')})`);
   assert(narrow.cover && !narrow.overflow,'narrow library covers without page overflow');
+  const selectedTabFits = `(() => { const tab = document.querySelector('.dapps-tab[aria-selected=true]').getBoundingClientRect(), bar = document.querySelector('.dapps-tabs').getBoundingClientRect(); return tab.left >= bar.left - 1 && tab.right <= bar.right + 1; })()`;
+  assert(await evaluate(selectedTabFits), 'current app stays visible when narrowing the toolbar');
   assert(await evaluate(`document.querySelector('.dapps-detach span')?.getBoundingClientRect().width > 0`),'return to desktop keeps its label at narrow widths');
   const narrowShot=await command('Page.captureScreenshot',{format:'png'});
   await writeFile(resolve(scratch,'narrow-library.png'),Buffer.from(narrowShot.data,'base64'));
@@ -110,6 +112,9 @@ try {
   assert(await evaluate(`!!document.querySelector('.dapps-divider')`),'widening restores saved split');
   await evaluate(`desktopFixture.i18n.changeLanguage('en-US'); desktopFixture.click('.dapps-library-button'); desktopFixture.delay(100)`);
   assert(await evaluate(`document.body.innerText.includes('My apps') && document.body.scrollWidth<=innerWidth`),'English library fits');
+  await command('Emulation.setDeviceMetricsOverride',{width:800,height:560,deviceScaleFactor:1,mobile:false});
+  await delay(150);
+  assert(await evaluate(selectedTabFits), 'current tab still visible with English actions at minimum width');
   await evaluate(`desktopFixture.key('.dapps-library-search input','Escape'); desktopFixture.i18n.changeLanguage('zh-CN')`);
   console.log(state.title);
   console.log('Five themes, both languages, 800x560 layout, split recovery and focus entry/exit passed');

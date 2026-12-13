@@ -54,6 +54,17 @@ export function hideUnusedPane(process: string, show: (name: string, visible: bo
   });
 }
 
+// A DOM hide is enough for tabs within this page. On route exit the guest
+// must stop being a child: a second-instance launch can call ShowWindow itself.
+export function parkOnRouteExit(process: string, park: (name: string) => Promise<void>) {
+  const key = process.trim().toLowerCase();
+  if (!key || currentPanes?.(key)) return Promise.resolve();
+  return enqueueShow(process, async () => {
+    await Promise.allSettled([attachmentQueues.get(key), relayoutQueues.get(key)]);
+    if (!currentPanes?.(key)) await park(process);
+  });
+}
+
 /**
  * Outgoing tab windows waiting to leave. The hide must not race the incoming
  * window's show: hiding first exposed the slot background as a white flash

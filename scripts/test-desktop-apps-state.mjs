@@ -22,7 +22,15 @@ globalThis.removeEventListener = () => {};
 const storage = new Map();
 globalThis.localStorage = {getItem:key => storage.get(key) ?? null,setItem:(key,value) => storage.set(key,value)};
 const {clampSplitRatio,parkedPhase,buildDirectory} = load('components/desktopApps/workspaceState.ts');
-const {saveSplitRatio,loadSplitRatio} = load('lib/desktopApps.ts');
+const {saveSplitRatio,loadSplitRatio,appIdForProcess,loadCustomApps} = load('lib/desktopApps.ts');
+const names = ['记事本', '计算器', '工具 A', '工具-A', 'foo_bar', 'foo-bar'];
+assert.equal(new Set(names.map(appIdForProcess)).size,names.length,'distinct executable names must have independently selectable tabs');
+assert.equal(appIdForProcess(' Foo '),appIdForProcess('FOO'));
+storage.set('desktop-embed-apps',JSON.stringify(names.slice(0,2).map(processName => ({id:'proc-app',processName,matchNames:[]}))));
+const repaired = loadCustomApps();
+assert.equal(repaired[0].id,'proc-app','keep references to the first previously selectable app');
+assert.notEqual(repaired[0].id,repaired[1].id,'a previously shadowed saved tab becomes selectable');
+assert.deepEqual(loadCustomApps(),repaired,'stable after reopening');
 assert.deepEqual([-1,.4,2,NaN,Infinity].map(clampSplitRatio),[.3,.4,.7,.5,.5]);
 assert.equal(parkedPhase('polling'),'idle');
 assert.equal(parkedPhase('attached'),'attached');
@@ -37,7 +45,7 @@ assert.equal(directory.length,1);
 assert.equal(directory[0].running.pid,1);
 assert.equal(directory[0].installed.display_name,'One');
 
-const {enqueueWindowOperation,parkHostedHide,cancelPendingHostedHide,flushPendingHostedHides,pendingHostedHides,relayoutQueues,registerDesktopPanes,hideUnusedPane}=load('components/desktopApps/windowOperations.ts');
+const {enqueueWindowOperation,parkHostedHide,cancelPendingHostedHide,flushPendingHostedHides,pendingHostedHides,relayoutQueues,attachmentQueues,registerDesktopPanes,hideUnusedPane,parkOnRouteExit}=load('components/desktopApps/windowOperations.ts');
 const deferred=() => { let resolve; const promise=new Promise(done => {resolve=done;}); return {resolve,promise}; };
 const gate=deferred();
 const sequence=[];
@@ -68,6 +76,18 @@ for (const returnImmediately of [false, true]) {
   placement.resolve(); await hide;
   assert.deepEqual(events, returnImmediately ? ['placed'] : ['placed','hidden'], 'route changes win over a delayed native placement');
   leaveAgain();
+}
+
+for (const returnImmediately of [false, true]) {
+  const adoption = deferred();
+  const events = [];
+  enqueueWindowOperation(attachmentQueues, 'Harness', async () => { await adoption.promise; events.push('attached'); });
+  const parked = parkOnRouteExit('HARNESS', async () => events.push('on desktop'));
+  await Promise.resolve();
+  const leave = returnImmediately ? registerDesktopPanes(key => key === 'harness') : () => {};
+  adoption.resolve(); await parked;
+  assert.deepEqual(events, returnImmediately ? ['attached'] : ['attached','on desktop'], 'a late adoption belongs to the current route');
+  leave();
 }
 
 const {observePaneGeometry}=load('components/desktopApps/paneSession.ts');

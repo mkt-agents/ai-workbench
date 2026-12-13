@@ -1,7 +1,7 @@
 import type { DesktopRunningApp, InstalledAppInfo } from "../../core/types";
 import { processNameFromExe, type DesktopAppDef } from "../../lib/desktopApps";
 
-export type AppPhase = "idle" | "running" | "attached" | "launching" | "polling" | "returning" | "closing" | "missing" | "error";
+export type AppPhase = "checking" | "idle" | "running" | "attached" | "launching" | "polling" | "returning" | "closing" | "missing" | "error";
 export const processKey = (name: string) => name.trim().toLowerCase();
 export const isWaiting = (phase: AppPhase) => phase === "launching" || phase === "polling";
 
