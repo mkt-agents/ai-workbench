@@ -27,6 +27,7 @@
   },
   "trayMinimizedHint": "已最小化到系统托盘，应用仍在后台运行",
   "errors": {
+    "REVERSE_DOC_SETTINGS_CHANGED": "项目设置已发生变化，请关闭并重新打开设置后重试。",
     "INVALID_ACCOUNT_ID": "无效的账号 ID",
     "CURSOR_NOT_FOUND": "找不到 Grok Build 安装路径",
     "CURSOR_DB_TOO_LARGE": "Grok Build 数据库过大，跳过读取",

@@ -633,6 +633,7 @@ export default function ReverseDocPage() {
             <ReverseDocSettings
               key={config.id}
               initial={config}
+              configFingerprint={project.configFingerprint}
               initialSection={settingsSection}
               busy={busy}
               onClose={closePanel}
@@ -642,7 +643,6 @@ export default function ReverseDocPage() {
                 setProjects((current) => current?.map((item) => item.config.id === saved.config.id ? saved : item) ?? [saved]);
                 closePanel();
                 setNotice(t("notice.saved"));
-                void refresh();
               }}
             />
           )}

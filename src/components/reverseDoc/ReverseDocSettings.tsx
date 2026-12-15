@@ -23,6 +23,34 @@ import { openCapabilityCenter } from "../../lib/capabilities/navigation";
 import { useConfirm } from "../ConfirmModal";
 
 type WebhookEdits = Partial<Record<WebhookService, string>>;
+
+// Compare exactly what will be saved, before secret encryption adds random ciphertext.
+function settingsPayload(config: ReverseDocConfig, defaults: ReverseDocPromptDefaults | undefined,
+  scheduleTime: string, promptEdits: Partial<ReverseDocPromptDefaults> = {}, webhookEdits: WebhookEdits = {}): ReverseDocConfig {
+  const prompt = (key: keyof ReverseDocPromptDefaults) => {
+    const value = normalizeDocgenPrompt(promptEdits[key] ?? config[key]);
+    return value === normalizeDocgenPrompt(defaults?.[key]) ? "" : value;
+  };
+  return {
+    ...config,
+    name: config.name.trim(),
+    docDir: config.docDir.trim(),
+    cron: config.cron.trim(),
+    scheduleTime: config.scheduleTime || scheduleTime,
+    sources: config.sources.map((source) => ({ ...source, branch: source.branch.trim() })),
+    dshModel: config.dshModel.trim(),
+    dshEffort: config.dshEffort.trim(),
+    docSkill: config.docSkill || "reverse-doc",
+    mcpEnabled: config.mcpEnabled !== false,
+    gitTools: config.gitTools !== false,
+    autoPush: Boolean(config.autoPush),
+    systemPrompt: prompt("systemPrompt"),
+    qualityPrompt: prompt("qualityPrompt"),
+    webhooks: Object.fromEntries(WEBHOOK_SERVICES.map((service) =>
+      [service, webhookEdits[service]?.trim() ?? config.webhooks[service] ?? ""])) as ReverseDocConfig["webhooks"],
+  };
+}
+
 const SECTIONS = [
   { id: "repositories", icon: GitBranch },
   { id: "engine", icon: Cpu },
@@ -81,8 +109,9 @@ function BranchField({ path, label, accessibleLabel, value, onChange, placeholde
   );
 }
 
-export default function ReverseDocSettings({ initial, initialSection, busy, onClose, onSaving, onSaved }: {
+export default function ReverseDocSettings({ initial: loadedInitial, configFingerprint, initialSection, busy: externalBusy, onClose, onSaving, onSaved }: {
   initial: ReverseDocConfig;
+  configFingerprint: string;
   initialSection: ReverseDocSettingsSection;
   busy: boolean;
   onClose: () => void;
@@ -95,12 +124,21 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
   const models = useGlobalStore((state) => state.aiModels);
   const bindings = useGlobalStore((state) => state.settings.aiSceneModels);
   const pickDirectory = useGlobalStore((state) => state.invokePickDirectory);
+  // Polling may replace the parent config while this editor holds an unsaved draft.
+  const [{ initial, expectedFingerprint }] = useState(() => ({
+    initial: loadedInitial, expectedFingerprint: configFingerprint,
+  }));
   const [section, setSection] = useState(initialSection);
   const [draft, setDraft] = useState(initial);
   const [webhookEdits, setWebhookEdits] = useState<WebhookEdits>({});
   const [picking, setPicking] = useState(false);
   const [confirmingClose, setConfirmingClose] = useState(false);
   const closePending = useRef(false);
+  const savePending = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [saveSlow, setSaveSlow] = useState(false);
+  const saveTimer = useRef<ReturnType<typeof setTimeout>>();
+  const busy = externalBusy || saving;
   const [repoPicker, setRepoPicker] = useState<{ root: string; repos: GitScannedRepo[] } | null>(null);
   const [error, setError] = useState("");
   const [dshCatalog, setDshCatalog] = useState<DshModelCatalog>();
@@ -121,6 +159,8 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
   const autoModel = resolveSceneModel("aiHub", models, bindings);
   const dsh = draft.engine === "dsh";
   const reposSection = section === "repositories";
+
+  useEffect(() => () => { clearTimeout(saveTimer.current); }, []);
 
   useEffect(() => {
     activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -177,16 +217,17 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
     return promptEdits[key] ?? (draft[key].trim() ? draft[key] : promptDefaults?.[key] ?? "");
   }
 
-  function promptOverride(key: keyof ReverseDocPromptDefaults) {
-    const value = normalizeDocgenPrompt(promptEdits[key] ?? draft[key]);
-    return value === promptDefaults?.[key] ? "" : value;
-  }
-
-  const promptChanged = (["systemPrompt", "qualityPrompt"] as const).some(key => promptEdits[key] !== undefined && promptOverride(key) !== normalizeDocgenPrompt(initial[key]));
-  const credentialsChanged = Object.values(webhookEdits).some(value => value !== undefined);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(initial) || promptChanged || credentialsChanged;
+  const payload = settingsPayload(draft, promptDefaults, initial.scheduleTime, promptEdits, webhookEdits);
+  // The payload restores an empty time and caps prompts. Keep invalid edits visible until corrected.
+  const missingTime = draft.scheduleEnabled && !payload.cron && !draft.scheduleTime;
+  const oversizedPrompt = (["systemPrompt", "qualityPrompt"] as const).find((key) => {
+    const value = promptValue(key);
+    return value.length > DOCGEN_PROMPT_CHAR_CAP && Array.from(value).length > DOCGEN_PROMPT_CHAR_CAP;
+  });
+  const dirty = missingTime || !!oversizedPrompt ||
+    JSON.stringify(payload) !== JSON.stringify(settingsPayload(initial, promptDefaults, initial.scheduleTime));
   const close = async () => {
-    if (busy || picking || closePending.current) return;
+    if (busy || savePending.current || picking || closePending.current) return;
     closePending.current = true;
     setConfirmingClose(true);
     try {
@@ -197,7 +238,7 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
     }
   };
   const allowManage = async () => {
-    if (busy || picking || closePending.current) return false;
+    if (busy || savePending.current || picking || closePending.current) return false;
     if (!dirty) return true;
     closePending.current = true;
     setConfirmingClose(true);
@@ -244,56 +285,52 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
   };
 
   const save = async () => {
-    if (busy || picking || closePending.current) return;
-    const name = draft.name.trim();
-    const docDir = draft.docDir.trim();
+    if (busy || savePending.current || picking || closePending.current || !dirty) return;
+    const { name, docDir } = payload;
     if (!name || !docDir || !draft.sources.length) {
       setSection("repositories");
       setError(t("settings.required"));
       return;
     }
-    const cron = draft.cron.trim();
-    if (!draft.scheduleTime && (draft.scheduleEnabled && !cron)) {
+    if (missingTime) {
       setSection("schedule");
       setError(t("settings.scheduleRequired"));
       return;
     }
-    const oversizedPrompt = (["systemPrompt", "qualityPrompt"] as const).find((key) =>
-      Array.from(promptValue(key)).length > DOCGEN_PROMPT_CHAR_CAP);
     if (oversizedPrompt) {
       setSection("engine");
       setPromptTab(oversizedPrompt === "systemPrompt" ? "system" : "quality");
       setError(t("settings.promptTooLong", { count: DOCGEN_PROMPT_CHAR_CAP }));
       return;
     }
+    savePending.current = true;
+    setSaving(true);
+    setSaveSlow(false);
+    saveTimer.current = setTimeout(() => setSaveSlow(true), 800);
     onSaving(true);
     setError("");
     try {
-      const webhooks = { ...initial.webhooks };
+      const webhooks = { ...payload.webhooks };
       await Promise.all(WEBHOOK_SERVICES.map(async (service) => {
-        const replacement = webhookEdits[service];
-        if (replacement !== undefined) webhooks[service] = replacement ? await protectSecret(replacement) : "";
+        const replacement = payload.webhooks[service];
+        if (replacement !== initial.webhooks[service]) webhooks[service] = replacement ? await protectSecret(replacement) : "";
       }));
-      onSaved(await reverseDoc.save({
-        ...draft,
-        name, docDir, cron, webhooks,
-        scheduleTime: draft.scheduleTime || initial.scheduleTime,
-        sources: draft.sources.map((source) => ({ ...source, branch: source.branch.trim() })),
-        dshModel: draft.dshModel.trim(),
-        dshEffort: draft.dshEffort.trim(),
-        systemPrompt: promptOverride("systemPrompt"),
-        qualityPrompt: promptOverride("qualityPrompt"),
-      }));
+      onSaved(await reverseDoc.save({ ...payload, webhooks }, expectedFingerprint));
     } catch (raw) {
       setError(describeError(raw) || t("error.action"));
     } finally {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = undefined;
+      savePending.current = false;
+      setSaving(false);
+      setSaveSlow(false);
       onSaving(false);
     }
   };
 
   return <>{createPortal(
     <div className="modal-overlay rd-settings-overlay" onClick={() => void close()}>
-      <div className="modal modal-lg rd-modal rd-settings-modal" role="dialog" aria-modal="true" aria-label={t("action.settings")} onClick={(event) => event.stopPropagation()}>
+      <div className="modal modal-lg rd-modal rd-settings-modal" role="dialog" aria-modal="true" aria-busy={saving} aria-label={t("action.settings")} onClick={(event) => event.stopPropagation()}>
         <ModalTitleRow title={t("action.settings")} badge={<span className="rd-modal-workspace" title={initial.workspacePath || initial.repoPath}>{initial.name}</span>} onClose={() => void close()} disabled={busy || picking || confirmingClose} />
         <div className="rd-settings-layout">
         <div className="rd-settings-nav" role="group" aria-label={t("settings.sections")}>
@@ -492,10 +529,10 @@ export default function ReverseDocSettings({ initial, initialSection, busy, onCl
         </div>
         {error && <p className="rd-error" role="alert">{error}</p>}
         <div className="modal-actions">
-          <span className="rd-settings-save-hint" role="status">{t(dirty ? "settings.unsaved" : "settings.saveHint")}</span>
+          <span className="rd-settings-save-hint" role="status">{t(saveSlow ? "settings.savingHint" : dirty ? "settings.unsaved" : "settings.saveHint")}</span>
           <button type="button" className="btn btn-secondary" onClick={() => void close()} disabled={busy || picking || confirmingClose}>{t("action.close")}</button>
-          <button type="button" className="btn btn-primary" disabled={busy || picking || confirmingClose} onClick={() => void save()}>
-            {busy ? <Loader2 size={14} className="spin" /> : <Save size={14} />}{t("action.save")}
+          <button type="button" className="btn btn-primary" disabled={busy || picking || confirmingClose || !dirty} aria-busy={saving} onClick={() => void save()}>
+            {busy ? <Loader2 size={14} className="spin" /> : <Save size={14} />}{t(saving ? "settings.saving" : "action.save")}
           </button>
         </div>
       </div>

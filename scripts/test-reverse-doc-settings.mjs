@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+
+// Run the real component with a tiny hook/JSX host; no DOM or Tauri process needed.
+const source = readFileSync(new URL("../src/components/reverseDoc/ReverseDocSettings.tsx", import.meta.url), "utf8");
+const compiled = ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+}).outputText + "\nexports.testPayload = settingsPayload;";
+// Exercise the production character cap, including its Unicode counting and truncation.
+const channel = {};
+const channelSource = readFileSync(new URL("../src/lib/wecomChannel.ts", import.meta.url), "utf8");
+vm.runInNewContext(ts.transpileModule(channelSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, { exports: channel, require: () => ({}) });
+const initial = {
+  id: "project", name: "Docs", repoPath: "D:/repo", docDir: "doc", sources: [{ path: "D:/repo", branch: "main" }],
+  engine: "tianji", modelId: "", dshModel: "", dshEffort: "", systemPrompt: "", qualityPrompt: "",
+  qualityCheck: false, scheduleEnabled: true, scheduleTime: "18:00", cron: "",
+  webhooks: { wecom: "encrypted:existing", feishu: "", dingtalk: "" },
+};
+
+function harness() {
+  const slots = [], effects = [], timers = new Map(), saves = [], encrypted = [], events = [];
+  let cursor = 0, timerId = 0, tree, saving, rejectSave, resolveSave, closed = 0, saved = 0;
+  const react = {
+    useState(value) {
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = typeof value === "function" ? value() : value;
+      return [slots[index], next => { slots[index] = typeof next === "function" ? next(slots[index]) : next; }];
+    },
+    useRef(value) { const index = cursor++; return slots[index] ??= { current: value }; },
+    useId() { return `id-${cursor++}`; },
+    useEffect(effect, deps) {
+      const index = cursor++;
+      if (!(index in slots)) { slots[index] = true; effects.push(effect); }
+    },
+  };
+  const jsx = (type, props) => ({ type, props });
+  const store = { aiModels: [], settings: { aiSceneModels: {} } };
+  const mocks = {
+    react, "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
+    "react-dom": { createPortal: value => value },
+    "react-i18next": { useTranslation: () => ({ t: key => key }) },
+    "../../core/store": { useGlobalStore: selector => selector(store) },
+    "../../hooks/useInvokeError": { useInvokeErrorTranslator: () => error => error.message },
+    "../../lib/aiSceneModels": { resolveSceneModel: () => null },
+    "../../lib/wecomChannel": {
+      DOCGEN_PROMPT_CHAR_CAP: channel.DOCGEN_PROMPT_CHAR_CAP, normalizeDocgenPrompt: channel.normalizeDocgenPrompt,
+      protectSecret: async value => { encrypted.push(value); return `encrypted:${value}`; },
+    },
+    "../../lib/reverseDoc": {
+      WEBHOOK_SERVICES: ["wecom", "feishu", "dingtalk"],
+      reverseDoc: {
+        promptDefaults: async () => ({ systemPrompt: "Built-in system", qualityPrompt: "Built-in quality" }),
+        save: (config, expectedFingerprint) => {
+          saves.push({ config, expectedFingerprint });
+          return new Promise((resolve, reject) => { resolveSave = resolve; rejectSave = reject; });
+        },
+      },
+    },
+    "../ConfirmModal": { useConfirm: () => async () => { events.push("confirm"); return false; } },
+  };
+  const module = { exports: {} };
+  vm.runInNewContext(compiled, {
+    exports: module.exports, module, require: name => mocks[name] ?? new Proxy({}, { get: (_, key) => key }),
+    document: { body: {} },
+    setTimeout: (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id; },
+    clearTimeout: id => timers.delete(id),
+  });
+  function render(extra = {}) {
+    cursor = 0;
+    tree = module.exports.default({ initial, configFingerprint: "opened", initialSection: "schedule", busy: false,
+      onClose: () => closed++, onSaving: value => { saving = value; }, onSaved: () => saved++, ...extra });
+    return tree;
+  }
+  function nodes(node) {
+    if (!node || typeof node !== "object") return [];
+    if (Array.isArray(node)) return node.flatMap(nodes);
+    return [node, ...nodes(node.props?.children)];
+  }
+  const find = predicate => nodes(tree).find(predicate);
+  const saveButton = () => find(node => node.type === "button" && node.props.className === "btn btn-primary");
+  const status = () => find(node => node.props?.className === "rd-settings-save-hint").props.children;
+  const editCron = value => find(node => node.type === "input" && node.props.placeholder === "0 18 * * 1-5").props.onChange({ target: { value } });
+  return { render, effects, timers, saves, encrypted, events, saveButton, status, editCron, find,
+    payload: module.exports.testPayload,
+    fail: () => rejectSave(new Error("save failed")), succeed: () => resolveSave({ config: initial }),
+    state: () => ({ saving, saved, closed }),
+  };
+}
+
+const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+const app = harness();
+const defaults = { systemPrompt: "Built-in system", qualityPrompt: "Built-in quality" };
+const baseline = app.payload(initial, defaults, initial.scheduleTime);
+const same = app.payload({ ...initial, name: " Docs ", docDir: " doc ", dshModel: "  ", dshEffort: " ",
+  sources: [{ ...initial.sources[0], branch: " main " }], docSkill: "reverse-doc", mcpEnabled: true,
+  gitTools: true, autoPush: false, scheduleTime: "" }, defaults, initial.scheduleTime,
+  { systemPrompt: "  Built-in system  " }, { feishu: "  " });
+assert.equal(JSON.stringify(same), JSON.stringify(baseline), "all normalized no-op edits match the baseline");
+assert.equal(app.payload(initial, defaults, initial.scheduleTime, { systemPrompt: " custom " }).systemPrompt, "custom");
+assert.equal(app.payload(initial, defaults, initial.scheduleTime, {}, { wecom: "" }).webhooks.wecom, "", "removing a saved webhook is a real edit");
+assert.equal(app.payload(initial, defaults, initial.scheduleTime, {}, { feishu: " https://example.test/hook " }).webhooks.feishu,
+  "https://example.test/hook", "replacement URLs are trimmed before encryption");
+app.render();
+assert.equal(app.saveButton().props.disabled, true, "unchanged draft disables save");
+app.editCron("   "); app.render();
+assert.equal(app.saveButton().props.disabled, true, "trim-only edit is not dirty");
+app.editCron("0 18 * * 1-5"); app.render();
+assert.equal(app.saveButton().props.disabled, false);
+app.render({ initial: { ...initial, cron: "0 18 * * 1-5", webhooks: { ...initial.webhooks, wecom: "encrypted:rotated" } },
+  configFingerprint: "polled" });
+assert.equal(app.saveButton().props.disabled, false, "parent polling does not replace editor baseline");
+// Invoke the same pre-render event twice to reproduce React's state-update gap.
+const click = app.saveButton().props.onClick;
+click(); click();
+app.render();
+assert.equal(app.saveButton().props["aria-busy"], true);
+assert.ok(app.saveButton().props.children.includes("settings.saving"));
+assert.equal(app.find(node => node.props?.role === "dialog").props["aria-busy"], true);
+assert.equal(app.status(), "settings.unsaved", "slow hint does not flash immediately");
+assert.equal([...app.timers.values()][0].delay, 800);
+for (const timer of app.timers.values()) timer.callback();
+app.render();
+assert.equal(app.status(), "settings.savingHint");
+await flush();
+assert.equal(app.saves.length, 1, "double click issues one save");
+assert.equal(app.saves[0].expectedFingerprint, "opened", "save checks the version from when the editor opened");
+assert.equal(app.encrypted.length, 0, "untouched encrypted webhooks are preserved");
+app.fail(); await flush(); app.render();
+assert.equal(app.state().saved, 0);
+assert.equal(app.state().closed, 0);
+assert.equal(app.state().saving, false);
+assert.equal(app.timers.size, 0);
+assert.equal(app.saveButton().props.disabled, false, "failed save keeps draft retryable");
+assert.ok(app.find(node => node.props?.role === "alert" && node.props.children === "save failed"));
+app.saveButton().props.onClick(); await flush();
+app.succeed(); await flush();
+assert.equal(app.state().saved, 1, "success alone notifies parent");
+assert.equal(app.timers.size, 0);
+
+const closeApp = harness();
+closeApp.render(); closeApp.editCron("changed"); closeApp.render();
+await closeApp.find(node => node.type === "button" && node.props.children === "action.close").props.onClick();
+await flush();
+assert.deepEqual(closeApp.events, ["confirm"], "dirty close still requests confirmation");
+assert.equal(closeApp.state().closed, 0);
+
+const missingTime = harness();
+missingTime.render();
+missingTime.find(node => node.props?.type === "time").props.onChange({ target: { value: "" } });
+missingTime.render();
+assert.equal(missingTime.status(), "settings.unsaved", "clearing required time keeps a draft");
+assert.equal(missingTime.saveButton().props.disabled, false);
+missingTime.saveButton().props.onClick();
+missingTime.render();
+assert.ok(missingTime.find(node => node.props?.role === "alert" && node.props.children === "settings.scheduleRequired"));
+assert.equal(missingTime.saves.length, 0);
+missingTime.find(node => node.props?.children === "action.close").props.onClick();
+await flush();
+assert.deepEqual(missingTime.events, ["confirm"]);
+assert.equal(missingTime.state().closed, 0);
+
+const promptApp = harness();
+const fullPrompt = "字".repeat(channel.DOCGEN_PROMPT_CHAR_CAP - 1) + "🌐";
+promptApp.render({ initial: { ...initial, systemPrompt: fullPrompt }, initialSection: "engine" });
+for (const effect of promptApp.effects) effect();
+await flush();
+promptApp.render();
+assert.equal(promptApp.saveButton().props.disabled, true);
+const systemPrompt = () => promptApp.find(node => node.type === "textarea" && node.props["aria-label"] === "field.systemPrompt");
+assert.equal(systemPrompt().props.disabled, false);
+systemPrompt().props.onChange({ target: { value: fullPrompt + "!" } });
+promptApp.render();
+assert.equal(promptApp.status(), "settings.unsaved", "appending beyond the cap keeps a draft");
+assert.equal(promptApp.saveButton().props.disabled, false);
+promptApp.saveButton().props.onClick();
+promptApp.render();
+assert.ok(promptApp.find(node => node.props?.role === "alert" && node.props.children === "settings.promptTooLong"));
+assert.equal(promptApp.saves.length, 0);
+promptApp.find(node => node.props?.children === "action.close").props.onClick();
+await flush();
+assert.deepEqual(promptApp.events, ["confirm"]);
+assert.equal(promptApp.state().closed, 0);
+systemPrompt().props.onChange({ target: { value: fullPrompt } });
+promptApp.render();
+assert.equal(promptApp.saveButton().props.disabled, true, "restoring the original clears the draft");
+
+const unmountApp = harness();
+unmountApp.render(); unmountApp.editCron("changed"); unmountApp.render();
+unmountApp.saveButton().props.onClick();
+assert.equal(unmountApp.timers.size, 1);
+// The first registered effect owns the delayed save hint's unmount cleanup.
+unmountApp.effects[0]()();
+assert.equal(unmountApp.timers.size, 0, "unmount clears delayed hint timer");
+await flush(); unmountApp.fail(); await flush();
+
+const page = readFileSync(new URL("../src/components/ReverseDocPage.tsx", import.meta.url), "utf8");
+const onSaved = page.match(/onSaved=\{\(saved\) => \{([\s\S]*?)\}\}/)[1];
+assert.ok(onSaved.includes("++activeFetch.current"), "save invalidates stale requests");
+assert.ok(!onSaved.includes("refresh()"), "save result avoids redundant full refresh");
+for (const language of ["zh-CN", "en-US"]) {
+  const locale = JSON.parse(readFileSync(new URL(`../src/locales/${language}/reverseDoc.json`, import.meta.url), "utf8"));
+  assert.ok(locale.settings.saving && locale.settings.savingHint);
+}
+console.log("ReverseDocSettings: normalized dirty, immediate busy state, double click, delayed hint, failure/retry, close confirmation, refresh guard and locales passed.");

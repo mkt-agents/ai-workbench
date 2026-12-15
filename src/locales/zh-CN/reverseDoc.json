@@ -87,6 +87,8 @@
     "discard": "放弃修改",
     "unsaved": "有未保存的修改",
     "saveHint": "修改后点击「保存设置」生效",
+    "saving": "正在保存…",
+    "savingHint": "正在校验并保存项目设置…",
     "manageDraftTitle": "先处理未保存的项目设置",
     "manageDraftMessage": "前往能力中心会关闭当前编辑器。放弃本次未保存的设置后继续，返回时打开已保存的项目设置。",
     "manageDiscard": "放弃设置并前往",

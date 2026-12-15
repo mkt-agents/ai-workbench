@@ -154,6 +154,28 @@ pub(crate) fn repo_root(path: &str) -> Result<String, String> {
         .map_err(|_| "Git 仓库路径包含无效 UTF-8".into())
 }
 
+/// The saved root is already canonical. Resolving it again for comparison would
+/// silently follow a replacement junction, just like Git follows a parent repo.
+pub(crate) fn check_repo_root(expected: &str, actual: &str) -> Result<(), String> {
+    let matches = if cfg!(windows) {
+        Path::new(&expected.to_lowercase()) == Path::new(&actual.to_lowercase())
+    } else {
+        Path::new(expected) == Path::new(actual)
+    };
+    if !matches {
+        return Err(format!(
+            "Git 仓库根目录已变化，请重新选择仓库（原路径 {expected}，当前根目录 {actual}）"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn checked_repo_root(path: &str) -> Result<String, String> {
+    let root = repo_root(path)?;
+    check_repo_root(path, &root)?;
+    Ok(root)
+}
+
 fn canonical_path(path: &Path) -> Result<PathBuf, String> {
     let resolved = path
         .canonicalize()
@@ -270,6 +292,7 @@ fn fast_forward_worktree(repo: &str, tip: &str) -> Result<(), String> {
 /// fetch then `--ff-only` into the worktree so engines read the same tip as `snapshot.sha`.
 pub(crate) fn resolve_source(source: &Source) -> Result<SourceSnapshot, String> {
     let (root, head_branch) = inspect(&source.path)?;
+    check_repo_root(&source.path, &root)?;
     let label = source_label(&root);
     if head_branch != source.branch {
         return Err(format!(
@@ -335,6 +358,7 @@ pub(crate) fn pin_source(
     run_id: &str,
     index: usize,
 ) -> Result<(), String> {
+    checked_repo_root(&snapshot.path)?;
     commit_exists(&snapshot.path, &snapshot.sha)?;
     let reference = pin_ref(run_id, index)?;
     let missing = "0".repeat(snapshot.sha.len());
@@ -364,6 +388,7 @@ pub(crate) fn unpin_source(
     if !oid(&snapshot.sha) {
         return Err("Git 源快照 SHA 无效".into());
     }
+    checked_repo_root(&snapshot.path)?;
     let reference = pin_ref(run_id, index)?;
     if ref_tip(&snapshot.path, &reference)?.is_none() {
         return Ok(());
@@ -385,6 +410,7 @@ pub(crate) fn maintain_source_cursor(
     if !ref_component(project_id) {
         return Err("Git 源游标的项目 ID 无效".into());
     }
+    checked_repo_root(&snapshot.path)?;
     commit_exists(&snapshot.path, &snapshot.sha)?;
     let reference = format!("refs/ai-workbench/reverse-doc-cursors/{project_id}");
     checked(
@@ -1304,7 +1330,7 @@ pub(crate) fn commit_doc_dir(
     doc_dir: &str,
     message: &str,
 ) -> Result<Option<String>, String> {
-    let root = repo_root(repo)?;
+    let root = checked_repo_root(repo)?;
     let dir = normalize_doc_dir_arg(doc_dir)?;
     crate::git_merge::ensure_repo_clear(&root, "提交文档").map_err(|e| e.to_string())?;
     let add = run(&root, &["add", "--", &dir])?;
@@ -1335,7 +1361,7 @@ pub(crate) fn commit_doc_dir(
 
 /// Push the current branch to origin (sets upstream when missing).
 pub(crate) fn push_current_branch(repo: &str) -> Result<(), String> {
-    let root = repo_root(repo)?;
+    let root = checked_repo_root(repo)?;
     crate::git_merge::ensure_repo_clear(&root, "推送文档").map_err(|e| e.to_string())?;
     let remotes = line(checked(run(&root, &["remote"])?, "无法读取远程仓库")?)?;
     if remotes.trim().is_empty() {
@@ -1822,6 +1848,22 @@ mod tests {
     }
 
     #[test]
+    fn resolve_source_rejects_a_former_nested_repo_before_fetching_parent() {
+        let upstream = Repo::new();
+        upstream.write("nested/lib.rs", "old");
+        let old = upstream.commit("old", None);
+        let (parent, mut source) = tracked_clone(&upstream);
+        source.path = parent.0.join("nested").to_str().unwrap().to_owned();
+        upstream.write("nested/lib.rs", "new");
+        upstream.commit("new", None);
+
+        let error = resolve_source(&source).unwrap_err();
+        assert!(error.contains("根目录"), "{error}");
+        assert_eq!(parent.git(&["rev-parse", "other/main"]), old);
+        assert_eq!(parent.git(&["rev-parse", "HEAD"]), old);
+    }
+
+    #[test]
     fn resolve_source_rejects_dirty_worktree() {
         let upstream = Repo::new();
         upstream.write("src/lib.rs", "old");
@@ -2047,6 +2089,20 @@ mod tests {
         publish_ref(repo.path(), "docs", Some(&old), &new).unwrap();
         push_ref(repo.path(), "docs", &new).unwrap();
         assert_eq!(target_tip(remote.path(), "docs").unwrap(), Some(new));
+    }
+
+    #[test]
+    fn stale_document_repo_cannot_commit_changes_in_its_parent() {
+        let parent = Repo::new();
+        parent.write("nested/README.md", "service");
+        parent.write("doc/index.md", "original");
+        let old = parent.commit("original", None);
+        parent.write("doc/index.md", "local edits");
+        let nested = parent.0.join("nested");
+        let result = commit_doc_dir(nested.to_str().unwrap(), "doc", "docs");
+        assert!(result.unwrap_err().contains("根目录"));
+        assert_eq!(parent.git(&["rev-parse", "HEAD"]), old);
+        assert_eq!(parent.git(&["diff", "--cached", "--name-only"]), "");
     }
 
     #[test]

@@ -27,6 +27,7 @@
   },
   "trayMinimizedHint": "Minimized to system tray — the app is still running",
   "errors": {
+    "REVERSE_DOC_SETTINGS_CHANGED": "Project settings have changed. Close and reopen settings before trying again.",
     "INVALID_ACCOUNT_ID": "Invalid account ID",
     "CURSOR_NOT_FOUND": "Grok Build installation not found",
     "CURSOR_DB_TOO_LARGE": "Grok Build database too large, skipping read",

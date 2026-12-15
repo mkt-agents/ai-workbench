@@ -141,6 +141,14 @@ pub(crate) struct ProjectConfig {
     webhooks: Webhooks,
 }
 
+impl ProjectConfig {
+    fn fingerprint(&self) -> String {
+        // Hash only the serialized settings so run progress never invalidates an open editor.
+        let bytes = serde_json::to_vec(self).expect("ProjectConfig contains only JSON values");
+        format!("{:x}", Sha256::digest(bytes))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Kind {
@@ -334,6 +342,7 @@ struct Project {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProjectView {
+    config_fingerprint: String,
     config: ProjectConfig,
     baseline_ready: bool,
     cursors: BTreeMap<String, String>,
@@ -390,6 +399,7 @@ impl Project {
             .flatten()
             .map(|time| time.format("%Y-%m-%d %H:%M").to_string());
         ProjectView {
+            config_fingerprint: self.config.fingerprint(),
             config: self.config,
             baseline_ready: self.baseline_ready,
             cursors: self.cursors,
@@ -667,11 +677,70 @@ fn normalize_doc_dir(repo: &str, value: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
-fn normalize_config(mut config: ProjectConfig) -> Result<ProjectConfig, String> {
-    let root = git::repo_root(&config.repo_path)?;
+fn normalize_config(config: ProjectConfig) -> Result<ProjectConfig, String> {
+    normalize_config_for_save(config, None, &mut LiveConfigRepositories)
+}
+
+/// Narrow IO seam: saves of ordinary settings must not start Git processes.
+trait ConfigRepositories {
+    fn root(&mut self, path: &str) -> Result<String, String>;
+    fn branch(&mut self, path: &str) -> Result<String, String>;
+    fn validate_branch(&mut self, path: &str, branch: &str) -> Result<(), String>;
+}
+
+struct LiveConfigRepositories;
+
+impl ConfigRepositories for LiveConfigRepositories {
+    fn root(&mut self, path: &str) -> Result<String, String> {
+        git::repo_root(path)
+    }
+
+    fn branch(&mut self, path: &str) -> Result<String, String> {
+        let (root, branch) = git::inspect(path)?;
+        git::check_repo_root(path, &root)?;
+        Ok(branch)
+    }
+
+    fn validate_branch(&mut self, path: &str, branch: &str) -> Result<(), String> {
+        git_stdout(path, &["check-ref-format", "--branch", branch])?;
+        if git::target_tip(path, branch)?.is_none() {
+            return Err(format!("找不到来源分支 {branch}（{path}）"));
+        }
+        Ok(())
+    }
+}
+
+fn normalize_config_for_save(
+    mut config: ProjectConfig,
+    previous: Option<&ProjectConfig>,
+    repos: &mut impl ConfigRepositories,
+) -> Result<ProjectConfig, String> {
+    // Reuse unchanged settings, but only cache live lookups for changed entries.
+    // A saved document root can also be a source whose branch has just changed.
+    let previous = previous.filter(|old| old.workspace_path == config.workspace_path);
+    let mut roots = HashMap::<String, String>::new();
+    let mut resolve = |path: &str, repos: &mut dyn ConfigRepositories| -> Result<String, String> {
+        if let Some(root) = roots.get(path) {
+            return Ok(root.clone());
+        }
+        let root = repos.root(path)?;
+        if previous.is_some() {
+            git::check_repo_root(path, &root)?;
+        }
+        roots.insert(path.to_owned(), root.clone());
+        roots.insert(root.clone(), root.clone());
+        Ok(root)
+    };
+    let root = if previous.is_some_and(|old| old.repo_path == config.repo_path) {
+        config.repo_path.clone()
+    } else {
+        resolve(&config.repo_path, repos)?
+    };
     config.repo_path = root.clone();
     if !config.workspace_path.is_empty() {
-        config.workspace_path = directory_root(&config.workspace_path)?;
+        if previous.is_none() {
+            config.workspace_path = directory_root(&config.workspace_path)?;
+        }
         if !workspace_contains(&config.workspace_path, &root) {
             return Err("文档仓必须位于所选工作区内".into());
         }
@@ -689,33 +758,36 @@ fn normalize_config(mut config: ProjectConfig) -> Result<ProjectConfig, String> 
     config.doc_dir = normalize_doc_dir(&root, &config.doc_dir)?;
     config.target_branch.clear();
     if config.sources.is_empty() {
-        let (_, branch) = git::inspect(&root)?;
-        config.sources.push(Source { path: root, branch });
+        config.sources.push(Source {
+            path: root,
+            branch: String::new(),
+        });
     }
     let mut seen = HashSet::new();
     for source in &mut config.sources {
-        let path = git::repo_root(&source.path)?;
-        if !config.workspace_path.is_empty() && !workspace_contains(&config.workspace_path, &path) {
-            return Err(format!("来源仓必须位于所选工作区内：{path}"));
+        source.branch = source.branch.trim().to_owned();
+        let unchanged = !source.branch.is_empty()
+            && previous.is_some_and(|old| {
+                old.sources.iter().any(|item| {
+                    item.path == source.path && item.branch == source.branch
+                })
+            });
+        if !unchanged {
+            source.path = resolve(&source.path, repos)?;
         }
-        if !seen.insert(for_id(&path)) {
-            return Err(format!("同一来源仓只能选择一次：{path}"));
+        if !config.workspace_path.is_empty()
+            && !workspace_contains(&config.workspace_path, &source.path)
+        {
+            return Err(format!("来源仓必须位于所选工作区内：{}", source.path));
         }
-        source.path = path;
-        source.branch = if source.branch.trim().is_empty() {
-            git::inspect(&source.path)?.1
-        } else {
-            source.branch.trim().into()
-        };
-        git_stdout(
-            &source.path,
-            &["check-ref-format", "--branch", &source.branch],
-        )?;
-        if git::target_tip(&source.path, &source.branch)?.is_none() {
-            return Err(format!(
-                "找不到来源分支 {}（{}）",
-                source.branch, source.path
-            ));
+        if !seen.insert(for_id(&source.path)) {
+            return Err(format!("同一来源仓只能选择一次：{}", source.path));
+        }
+        if !unchanged {
+            if source.branch.is_empty() {
+                source.branch = repos.branch(&source.path)?;
+            }
+            repos.validate_branch(&source.path, &source.branch)?;
         }
     }
     if !matches!(config.engine.as_str(), "tianji" | "dsh") {
@@ -1128,59 +1200,92 @@ pub(crate) async fn reverse_doc_reset_cursors(
     })
 }
 
+/// A missing fingerprint is valid only for a new project.
+fn load_for_save(
+    conn: &Connection,
+    id: &str,
+    expected: Option<&str>,
+) -> Result<Option<Project>, String> {
+    let project = load(conn, id)?;
+    if project.as_ref().is_some_and(|project| project.removed) {
+        return Err("工作区已移除，请重新添加后再修改设置".into());
+    }
+    let actual = project.as_ref().map(|project| project.config.fingerprint());
+    if actual.as_deref() != expected {
+        return Err(
+            "[REVERSE_DOC_SETTINGS_CHANGED] 项目设置已发生变化，请关闭并重新打开设置后重试".into(),
+        );
+    }
+    Ok(project)
+}
+
 #[tauri::command]
 pub(crate) async fn reverse_doc_save(
     app: AppHandle,
     config: ProjectConfig,
+    expected_fingerprint: Option<String>,
 ) -> Result<ProjectView, String> {
-    let config = tokio::task::spawn_blocking(move || normalize_config(config))
-        .await
-        .map_err(|e| e.to_string())??;
-    let id = config.id.clone();
-    let view = with_db(&app, |conn| {
-        let mut current = load(conn, &id)?.unwrap_or_else(|| Project::new(config.clone()));
-        if current.removed {
-            return Err("工作区已移除，请重新添加后再修改设置".into());
-        }
-        let destination_changed = current.config.repo_path != config.repo_path
-            || current.config.doc_dir != config.doc_dir;
-        let sources_changed = current.config.sources.len() != config.sources.len()
-            || current
-                .config
-                .sources
-                .iter()
-                .zip(&config.sources)
-                .any(|(old, new)| old.path != new.path || old.branch != new.branch);
-        if (destination_changed || sources_changed) && current.runs.iter().any(Run::unfinished) {
-            return Err("请先处理当前运行，再更改来源仓、文档仓或目录".into());
-        }
-        if destination_changed {
-            current.baseline_ready = false;
-            current.cursors.clear();
-            current.cursor_branches.clear();
-        }
-        for source in &current.config.sources {
-            if !config
-                .sources
-                .iter()
-                .any(|next| next.path == source.path && next.branch == source.branch)
-            {
-                current.cursors.remove(&source.path);
-                current.cursor_branches.remove(&source.path);
-            }
-        }
-        if (!current.config.schedule_enabled && config.schedule_enabled)
-            || current.config.schedule_time != config.schedule_time
-            || current.config.cron != config.cron
-        {
-            current.last_slot = Some(Local::now().naive_local());
-        }
-        current.config = config;
-        save(conn, &current)?;
-        Ok(current.view())
+    let expected = expected_fingerprint.as_deref();
+    let previous = with_db(&app, |conn| {
+        Ok(load_for_save(conn, &config.id, expected)?.map(|project| project.config))
     })?;
+    let config = tokio::task::spawn_blocking(move || {
+        normalize_config_for_save(config, previous.as_ref(), &mut LiveConfigRepositories)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let id = config.id.clone();
+    let view = with_db(&app, |conn| commit_config(conn, config, expected))?;
     let _ = app.emit(EVENT, id);
     Ok(view)
+}
+
+/// Called under the DB mutex only after all repository IO has completed.
+fn commit_config(
+    conn: &Connection,
+    config: ProjectConfig,
+    expected: Option<&str>,
+) -> Result<ProjectView, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let latest = load_for_save(&tx, &config.id, expected)?;
+    let mut current = latest.unwrap_or_else(|| Project::new(config.clone()));
+    let destination_changed = current.config.repo_path != config.repo_path
+        || current.config.doc_dir != config.doc_dir;
+    let sources_changed = current.config.sources.len() != config.sources.len()
+        || current
+            .config
+            .sources
+            .iter()
+            .zip(&config.sources)
+            .any(|(old, new)| old.path != new.path || old.branch != new.branch);
+    if (destination_changed || sources_changed) && current.runs.iter().any(Run::unfinished) {
+        return Err("请先处理当前运行，再更改来源仓、文档仓或目录".into());
+    }
+    if destination_changed {
+        current.baseline_ready = false;
+        current.cursors.clear();
+        current.cursor_branches.clear();
+    }
+    for source in &current.config.sources {
+        if !config
+            .sources
+            .iter()
+            .any(|next| next.path == source.path && next.branch == source.branch)
+        {
+            current.cursors.remove(&source.path);
+            current.cursor_branches.remove(&source.path);
+        }
+    }
+    if (!current.config.schedule_enabled && config.schedule_enabled)
+        || current.config.schedule_time != config.schedule_time
+        || current.config.cron != config.cron
+    {
+        current.last_slot = Some(Local::now().naive_local());
+    }
+    current.config = config;
+    save(&tx, &current)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(current.view())
 }
 
 #[tauri::command]
@@ -1725,9 +1830,12 @@ async fn ensure_direct_documents(guard: &JobGuard, run_id: &str) -> Result<Run, 
     let (app, id) = (&guard.app, &guard.id);
     let mut run = project(app, id)?.run(run_id)?.clone();
     let cfg = run.config.clone();
-    tokio::task::spawn_blocking(move || conflict_guard(&cfg.repo_path))
-        .await
-        .map_err(|e| e.to_string())??;
+    tokio::task::spawn_blocking(move || {
+        git::checked_repo_root(&cfg.repo_path)?;
+        conflict_guard(&cfg.repo_path)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let initial = run.before_documents.is_none();
     if run.view.direct_write && !initial {
         let cfg = run.config.clone();
@@ -2229,6 +2337,7 @@ fn prepare(project: &Project, run: &Run, flag: &AtomicBool) -> Result<Preparatio
         result.snapshots.push(snapshot);
     }
     if result.base.is_empty() {
+        git::checked_repo_root(&cfg.repo_path)?;
         result.base = git_stdout(&cfg.repo_path, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     }
     if request.kind == Kind::Baseline {
@@ -3329,6 +3438,217 @@ mod tests {
             "cron": "", "autoPush": false, "webhooks": {}
         }))
         .unwrap()
+    }
+
+    #[derive(Default)]
+    struct CountingRepositories {
+        roots: usize,
+        resolved_root: Option<String>,
+        branches: usize,
+        validations: Vec<(String, String)>,
+    }
+
+    impl ConfigRepositories for CountingRepositories {
+        fn root(&mut self, path: &str) -> Result<String, String> {
+            self.roots += 1;
+            Ok(self.resolved_root.clone().unwrap_or_else(|| path.into()))
+        }
+        fn branch(&mut self, _: &str) -> Result<String, String> {
+            self.branches += 1;
+            Ok("main".into())
+        }
+        fn validate_branch(&mut self, path: &str, branch: &str) -> Result<(), String> {
+            self.validations.push((path.into(), branch.into()));
+            if branch == "missing" { Err("missing branch".into()) } else { Ok(()) }
+        }
+    }
+
+    fn saved_settings_fixture() -> ProjectConfig {
+        let mut config = fixture_config("D:/qa/repo");
+        config.id = for_id(&config.repo_path);
+        config.sources = vec![Source { path: config.repo_path.clone(), branch: "main".into() }];
+        config
+    }
+
+    #[test]
+    fn settings_save_skips_git_for_non_repository_edits() {
+        let old = saved_settings_fixture();
+        let mut draft = old.clone();
+        draft.name = " new name ".into();
+        draft.model_id = "new-model".into();
+        draft.system_prompt = "custom instructions".into();
+        draft.schedule_time = "12:30".into();
+        draft.webhooks.feishu = "https://example.invalid/hook".into();
+        let mut repos = CountingRepositories::default();
+        let saved = normalize_config_for_save(draft, Some(&old), &mut repos).unwrap();
+        assert_eq!(saved.name, "new name");
+        assert_eq!(repos.roots + repos.branches + repos.validations.len(), 0);
+        assert!(saved.webhooks.feishu.starts_with("enc:v1:") || !cfg!(windows));
+    }
+
+    #[test]
+    fn settings_save_validates_only_changed_sources() {
+        let old = saved_settings_fixture();
+        let mut draft = old.clone();
+        draft.sources.push(Source { path: "D:/qa/other".into(), branch: "develop".into() });
+        let mut repos = CountingRepositories::default();
+        normalize_config_for_save(draft, Some(&old), &mut repos).unwrap();
+        assert_eq!(repos.roots, 1);
+        assert_eq!(repos.validations, vec![("D:/qa/other".into(), "develop".into())]);
+
+        let mut draft = old.clone();
+        draft.sources[0].branch = "missing".into();
+        assert!(normalize_config_for_save(draft, Some(&old), &mut repos).is_err());
+    }
+
+    #[test]
+    fn settings_save_rechecks_shared_root_before_changing_branch() {
+        let old = saved_settings_fixture();
+        for branch in ["other", ""] {
+            let mut draft = old.clone();
+            draft.sources[0].branch = branch.into();
+            let mut repos = CountingRepositories {
+                resolved_root: Some("D:/qa".into()),
+                ..Default::default()
+            };
+            let error = normalize_config_for_save(draft, Some(&old), &mut repos).err().unwrap();
+            assert!(error.contains("根目录"), "{error}");
+            assert_eq!(repos.roots, 1);
+            assert_eq!(repos.branches + repos.validations.len(), 0);
+        }
+    }
+
+    #[test]
+    fn settings_save_resolves_blank_branch_and_reuses_duplicate_root() {
+        let mut draft = saved_settings_fixture();
+        draft.sources[0].branch.clear();
+        let mut repos = CountingRepositories::default();
+        normalize_config_for_save(draft, None, &mut repos).unwrap();
+        assert_eq!(repos.roots, 1, "document and source root must share one lookup");
+        assert_eq!(repos.branches, 1);
+        assert_eq!(repos.validations.len(), 1);
+    }
+
+    #[test]
+    fn settings_save_keeps_directory_and_duplicate_checks_on_fast_path() {
+        let old = saved_settings_fixture();
+        let mut draft = old.clone();
+        draft.doc_dir = "../outside".into();
+        let mut repos = CountingRepositories::default();
+        assert!(normalize_config_for_save(draft, Some(&old), &mut repos).is_err());
+        let mut draft = old.clone();
+        draft.sources.push(draft.sources[0].clone());
+        assert!(normalize_config_for_save(draft, Some(&old), &mut repos).is_err());
+        assert_eq!(repos.roots, 0);
+    }
+
+    #[test]
+    fn settings_save_live_fast_path_does_not_require_repository_to_exist() {
+        // An ordinary preference change must remain editable after a source is
+        // moved/deleted. Any accidental live Git call makes this test fail.
+        let mut old = saved_settings_fixture();
+        old.repo_path = std::env::temp_dir()
+            .join(format!("reverse-doc-missing-{:x}", rand::random::<u128>()))
+            .to_string_lossy().into_owned();
+        old.id = for_id(&old.repo_path);
+        old.sources[0].path = old.repo_path.clone();
+        let mut draft = old.clone();
+        draft.name = "Updated preferences".into();
+        let started = std::time::Instant::now();
+        for _ in 0..100 {
+            normalize_config_for_save(draft.clone(), Some(&old), &mut LiveConfigRepositories)
+                .unwrap();
+        }
+        eprintln!("ordinary settings normalization: {:?} / 100 saves (no Git)", started.elapsed());
+    }
+
+    #[test]
+    fn settings_save_keeps_workspace_and_schedule_validation() {
+        let mut old = saved_settings_fixture();
+        old.workspace_path = "D:/qa".into();
+        let mut draft = old.clone();
+        draft.sources.push(Source { path: "D:/outside/repo".into(), branch: "main".into() });
+        let mut repos = CountingRepositories::default();
+        assert!(normalize_config_for_save(draft, Some(&old), &mut repos)
+            .err().unwrap().contains("来源仓必须位于"));
+        let mut draft = old.clone();
+        draft.schedule_time = "25:99".into();
+        assert!(normalize_config_for_save(draft, Some(&old), &mut repos).is_err());
+    }
+
+    #[test]
+    fn settings_save_rejects_webhook_rotation_before_save_starts() {
+        let conn = Connection::open_in_memory().unwrap();
+        db_schema(&conn).unwrap();
+        let old = saved_settings_fixture();
+        let opened = Project::new(old.clone()).view();
+        let mut changed = old.clone();
+        changed.webhooks.wecom = "enc:v1:rotated".into();
+        save(&conn, &Project::new(changed)).unwrap();
+
+        let expected = Some(opened.config_fingerprint.as_str());
+        assert!(load_for_save(&conn, &old.id, expected).is_err());
+        let mut draft = old.clone();
+        draft.schedule_time = "12:30".into();
+        assert!(commit_config(&conn, draft, expected).is_err());
+        let saved = load(&conn, &old.id).unwrap().unwrap();
+        assert_eq!(saved.config.webhooks.wecom, "enc:v1:rotated");
+        assert_eq!(saved.config.schedule_time, old.schedule_time);
+    }
+
+    #[test]
+    fn settings_save_commit_checks_concurrency_and_keeps_latest_run_state() {
+        let conn = Connection::open_in_memory().unwrap();
+        db_schema(&conn).unwrap();
+        let old = saved_settings_fixture();
+        let fingerprint = old.fingerprint();
+        let expected = Some(fingerprint.as_str());
+        let mut project = Project::new(old.clone());
+        project.baseline_ready = true;
+        project.cursors.insert(old.repo_path.clone(), "latest-sha".into());
+        project.runs.push(new_run(old.clone(), Request {
+            kind: Kind::Baseline, baseline_mode: BaselineMode::Atlas,
+            start_date: None, end_date: None,
+        }));
+        save(&conn, &project).unwrap();
+        let mut draft = old.clone();
+        draft.name = "updated".into();
+        let view = commit_config(&conn, draft.clone(), expected).unwrap();
+        assert_eq!(view.config_fingerprint, draft.fingerprint());
+        assert_eq!(view.runs.len(), 1);
+        assert_eq!(view.cursors.get(&old.repo_path).unwrap(), "latest-sha");
+        assert!(view.baseline_ready);
+        assert!(commit_config(&conn, old.clone(), expected).is_err(),
+            "another save during validation must conflict");
+
+        project.removed = true;
+        save(&conn, &project).unwrap();
+        assert!(commit_config(&conn, draft, expected).is_err());
+    }
+
+    #[test]
+    fn settings_save_commit_keeps_running_restrictions_and_cursor_resets() {
+        let conn = Connection::open_in_memory().unwrap();
+        db_schema(&conn).unwrap();
+        let old = saved_settings_fixture();
+        let fingerprint = old.fingerprint();
+        let expected = Some(fingerprint.as_str());
+        let mut project = Project::new(old.clone());
+        project.baseline_ready = true;
+        project.cursors.insert(old.repo_path.clone(), "sha".into());
+        project.runs.push(new_run(old.clone(), Request {
+            kind: Kind::Baseline, baseline_mode: BaselineMode::Atlas,
+            start_date: None, end_date: None,
+        }));
+        save(&conn, &project).unwrap();
+        let mut draft = old.clone();
+        draft.doc_dir = "manual".into();
+        assert!(commit_config(&conn, draft.clone(), expected).is_err());
+        project.runs.clear();
+        save(&conn, &project).unwrap();
+        let saved = commit_config(&conn, draft, expected).unwrap();
+        assert!(!saved.baseline_ready);
+        assert!(saved.cursors.is_empty());
     }
 
     #[test]

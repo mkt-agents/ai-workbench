@@ -93,6 +93,7 @@ export interface ReverseDocRun {
 
 export interface ReverseDocProject {
   config: ReverseDocConfig;
+  configFingerprint: string;
   baselineReady: boolean;
   cursors: Record<string, string>;
   nextRunAt?: string | null;
@@ -112,7 +113,8 @@ export const reverseDoc = {
   remove: (projectId: string) => tauriInvoke<void>("reverse_doc_remove", { projectId }),
   resetCursors: (projectId: string) =>
     tauriInvoke<ReverseDocProject>("reverse_doc_reset_cursors", { projectId }),
-  save: (config: ReverseDocConfig) => tauriInvoke<ReverseDocProject>("reverse_doc_save", { config }),
+  save: (config: ReverseDocConfig, expectedFingerprint: string) =>
+    tauriInvoke<ReverseDocProject>("reverse_doc_save", { config, expectedFingerprint }),
   start: (projectId: string, request: ReverseDocRunRequest) =>
     tauriInvoke<string>("reverse_doc_start", { projectId, request }),
   retry: (projectId: string, runId: string) => tauriInvoke<void>("reverse_doc_retry", { projectId, runId }),
