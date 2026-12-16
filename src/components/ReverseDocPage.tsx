@@ -4,18 +4,20 @@ import { listen } from "@tauri-apps/api/event";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
-  BookOpen, CalendarDays, Check, ChevronRight, Clock3, Cpu, FileText, History,
+  BookOpen, CalendarDays, Check, ChevronDown, ChevronRight, Clock3, Cpu, RefreshCw, History, X,
   FolderGit2, FolderOpen, Layers, Loader2, MoreHorizontal, Play, Plus, RotateCcw, Settings2, Trash2, TriangleAlert,
 } from "lucide-react";
 import { useGlobalStore } from "../core/store";
-import { projectNameFromPath } from "../core/pathUtils";
-import type { GitScannedRepo } from "../core/types";
+import { normalizePath, projectNameFromPath } from "../core/pathUtils";
+import type { DshModelCatalog, GitScannedRepo } from "../core/types";
+import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useInvokeErrorTranslator } from "../hooks/useInvokeError";
 import { resolveSceneModel } from "../lib/aiSceneModels";
+import { dshModelAvailable } from "../lib/im/engineModels";
 import {
   REVERSE_DOC_SCAN_DEPTH, REVERSE_DOC_UPDATED, formatReverseDocDate, formatReverseDocDshModel, formatReverseDocDuration, isUnfinishedRun,
-  reverseDoc, reverseDocPathKey, reverseDocRunDurationMs, reverseDocRunKindKey, scanReverseDocParent,
-  type ReverseDocProject, type ReverseDocRun, type ReverseDocRunAction, type ReverseDocRunRequest,
+  mergeRunProgress, reverseDoc, reverseDocEngineWorkspace, reverseDocPathKey, reverseDocRunDurationMs, reverseDocRunKindKey, scanReverseDocParent,
+  type ReverseDocProgress, type ReverseDocProject, type ReverseDocRun, type ReverseDocRunAction, type ReverseDocRunRequest,
 } from "../lib/reverseDoc";
 import { useConfirm } from "./ConfirmModal";
 import ModalTitleRow from "./ModalTitleRow";
@@ -30,40 +32,40 @@ const BACKFILL_QUICK_DAYS = [1, 3, 7, 14, 30] as const;
 const HISTORY_FILTERS = ["all", "completed", "failed", "unfinished"] as const;
 type HistoryFilter = (typeof HISTORY_FILTERS)[number];
 
+function matchesHistory(run: ReverseDocRun, filter: HistoryFilter) {
+  if (filter === "all") return true;
+  return filter === "unfinished" ? isUnfinishedRun(run) : run.status === filter;
+}
+
 function RunStatus({ run }: { run: ReverseDocRun }) {
   const { t } = useTranslation("reverseDoc");
   return <span className="rd-status" data-status={run.status}>{t(`status.${run.status}`)}</span>;
 }
 
-function WorkspaceOverviewItem({ icon, label, value, detail, title, disabled, onOpen }: {
+function WorkspaceOverviewItem({ icon, label, value, title, disabled, onOpen }: {
   icon: ReactNode;
   label: string;
   value: ReactNode;
-  detail?: string;
   title?: string;
   disabled?: boolean;
-  onOpen?: MouseEventHandler<HTMLButtonElement>;
+  onOpen: MouseEventHandler<HTMLButtonElement>;
 }) {
-  const content = <>
-    <span className="rd-overview-label">{icon}{label}</span>
-    <span className="rd-overview-value">{value}</span>
-    {detail && <span className="rd-overview-detail">{detail}</span>}
-  </>;
-  return onOpen ? (
+  return (
     <button type="button" className="rd-overview-item" title={title} aria-haspopup="dialog" disabled={disabled} onClick={onOpen}>
-      {content}<ChevronRight size={14} className="rd-overview-chevron" aria-hidden="true" />
+      {icon}
+      <span className="rd-overview-label">{label}</span>
+      <b className="rd-overview-value">{value}</b>
+      <ChevronRight size={14} className="rd-overview-chevron" aria-hidden="true" />
     </button>
-  ) : <div className="rd-overview-item">{content}</div>;
+  );
 }
 
-function RunDetails({ run, projectId, busy, actionsBlocked, error, onClose, onAction }: {
+function RunDetails({ run, busy, error, onClose, children }: {
   run: ReverseDocRun;
-  projectId: string;
   busy: boolean;
-  actionsBlocked: boolean;
   error: string;
   onClose: () => void;
-  onAction: (action: ReverseDocRunAction) => void;
+  children: ReactNode;
 }) {
   const { t } = useTranslation("reverseDoc");
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -81,7 +83,7 @@ function RunDetails({ run, projectId, busy, actionsBlocked, error, onClose, onAc
         aria-label={t("review.runTitle")} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => {
           if (event.key !== "Tab") return;
           const dialog = event.currentTarget;
-          const controls = Array.from(dialog.querySelectorAll<HTMLElement>("button, summary, [tabindex='0']"))
+          const controls = Array.from(dialog.querySelectorAll<HTMLElement>("button, input, summary, [tabindex='0']"))
             .filter((element) => !element.matches(":disabled") && element.getClientRects().length > 0);
           const first = controls[0];
           const last = controls[controls.length - 1];
@@ -98,7 +100,7 @@ function RunDetails({ run, projectId, busy, actionsBlocked, error, onClose, onAc
         <ModalTitleRow title={t("review.runTitle")} badge={<RunStatus run={run} />} onClose={onClose} disabled={busy} />
         <div className="rd-review-dialog-body">
           {error && <p className="rd-error" role="alert">{error}</p>}
-          <ReverseDocRunReview projectId={projectId} run={run} busy={busy} actionsBlocked={actionsBlocked} onAction={onAction} />
+          {children}
         </div>
       </div>
     </div>, document.body,
@@ -175,7 +177,25 @@ export default function ReverseDocPage() {
   const sceneBindings = useGlobalStore((state) => state.settings.aiSceneModels);
   const [projects, setProjects] = useState<ReverseDocProject[] | null>(null);
   const [view, setView] = useState<View>(() => new URLSearchParams(window.location.hash.split("?")[1]).has("settings") ? "settings" : "workbench");
-  const [settingsSection, setSettingsSection] = useState<ReverseDocSettingsSection>(() => new URLSearchParams(window.location.hash.split("?")[1]).get("settings") === "engine" ? "engine" : "repositories");
+  const [settingsSection, setSettingsSection] = useState<ReverseDocSettingsSection>(() => {
+    const section = new URLSearchParams(window.location.hash.split("?")[1]).get("settings");
+    return section === "agent" || section === "engine" ? section : "repositories";
+  });
+  const [resumeId, setResumeId] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [progressByProject, setProgress] = useState<Record<string, ReverseDocProgress>>({});
+  useTauriEvent<ReverseDocProgress>("reverse-doc-progress", ({ payload }) => {
+    const time = new Date().toTimeString().slice(0, 8);
+    setProgress(previous => ({
+      ...previous,
+      [payload.projectId]: mergeRunProgress(previous[payload.projectId], payload, time),
+    }));
+  });
+  const clearProgress = (id: string) => setProgress(previous => {
+    const next = { ...previous };
+    delete next[id];
+    return next;
+  });
   const [reviewId, setReviewId] = useState("");
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
   const [busy, setBusy] = useState(false);
@@ -183,16 +203,28 @@ export default function ReverseDocPage() {
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 3500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [repoPicker, setRepoPicker] = useState<{ root: string; repos: GitScannedRepo[] } | null>(null);
+  const [dshCatalog, setDshCatalog] = useState<DshModelCatalog | null>(null);
+  const [catalogMessage, setCatalogMessage] = useState("");
+  const [refreshingCatalog, setRefreshingCatalog] = useState(false);
+  const catalogRequest = useRef(0);
   const activeFetch = useRef(0);
   const mounted = useRef(false);
   const actionPending = useRef(false);
   const confirmPending = useRef(false);
   const panelTrigger = useRef<HTMLButtonElement | null>(null);
   const historyHeading = useRef<HTMLHeadingElement>(null);
+  const linkedProject = useRef(new URLSearchParams(window.location.hash.split("?")[1]).get("project"));
   useEffect(() => {
-    const id = new URLSearchParams(window.location.hash.split("?")[1]).get("project");
-    if (id && projects?.some(project => project.config.id === id) && id !== selectedId) setSettings({ reverseDocProjectId: id });
+    if (!projects || !linkedProject.current) return;
+    const id = linkedProject.current;
+    linkedProject.current = null;
+    if (projects.some(project => project.config.id === id) && id !== selectedId) setSettings({ reverseDocProjectId: id });
   }, [projects, selectedId, setSettings]);
 
   const refresh = useCallback(async () => {
@@ -236,16 +268,14 @@ export default function ReverseDocPage() {
     };
   }, [refresh]);
 
-  const project = projects?.find(({ config }) => config.id === selectedId) ?? projects?.[0];
+  const project = projects?.find(({ config }) => config.id === (linkedProject.current || selectedId)) ?? projects?.[0];
   const activeRun = project?.runs.find(isUnfinishedRun);
-  // The active run has its own progress card; the overview shows a different run.
-  const lastRun = project?.runs.find((run) => run.id !== activeRun?.id);
-  const latestCompleted = project?.runs.find((run) => run.status === "completed");
+  const latestCompleted = project?.runs.find((run) => run.notifyStatus === "pending")
+    || project?.runs.find((run) => run.status === "completed");
   const reviewingRun = project?.runs.find((run) => run.id === reviewId);
-  const filteredRuns = (project?.runs ?? []).filter((run) => historyFilter === "all"
-    || (historyFilter === "unfinished" ? isUnfinishedRun(run) : run.status === historyFilter));
+  const filteredRuns = (project?.runs ?? []).filter(run => matchesHistory(run, historyFilter));
   const deliveryPending = latestCompleted?.notifyStatus === "pending";
-  const workspaceBusy = busy || confirming;
+  const workspaceBusy = busy || saving || confirming;
   const blocked = workspaceBusy || deliveryPending;
   const tasksBusy = blocked || !!activeRun;
   const cannotRemove = blocked || activeRun?.status === "running";
@@ -253,6 +283,7 @@ export default function ReverseDocPage() {
   const selectWorkspace = (id: string | undefined) => {
     setSettings({ reverseDocProjectId: id });
     setReviewId("");
+    setResumeId("");
     setHistoryFilter("all");
     setView("workbench");
     setActionError("");
@@ -338,7 +369,7 @@ export default function ReverseDocPage() {
     try {
       const accepted = await confirm({
         title: t("confirm.resetCursors.title"),
-        message: t("confirm.resetCursors.body"),
+        message: t("desk.resetHint"),
         confirmText: t("action.resetCursors"),
         icon: "warning",
         size: "md",
@@ -385,6 +416,7 @@ export default function ReverseDocPage() {
       }
     }
     await perform(async () => {
+      if (action === "retry") clearProgress(id);
       await reverseDoc[action](id, run.id);
       if (action === "discard" && view === "review") closePanel();
     }, action === "discard" ? t("notice.discarded") : undefined);
@@ -398,7 +430,10 @@ export default function ReverseDocPage() {
     setNotice("");
   };
 
-  const openSettings = (section: ReverseDocSettingsSection, trigger: HTMLButtonElement) => {
+  const openSettings = (section: ReverseDocSettingsSection, trigger: HTMLButtonElement, retryId = "") => {
+    setNotice("");
+    setResumeId(retryId);
+    setReviewId("");
     panelTrigger.current = trigger;
     setSettingsSection(section);
     setActionError("");
@@ -408,8 +443,9 @@ export default function ReverseDocPage() {
   const closePanel = () => {
     setView("workbench");
     setActionError("");
-    if (view === "review") setReviewId("");
-    if (view === "review" || view === "settings") {
+    setReviewId("");
+    setResumeId("");
+    if (view === "review" || view === "settings" || view === "backfill") {
       const trigger = panelTrigger.current;
       panelTrigger.current = null;
       requestAnimationFrame(() => (trigger?.isConnected ? trigger : historyHeading.current)?.focus({ preventScroll: true }));
@@ -419,14 +455,64 @@ export default function ReverseDocPage() {
   const shownError = actionError || loadError;
   const showErrorInDialog = (view === "backfill" || (view === "review" && reviewingRun)) && !!actionError && !loadError;
   const config = project?.config;
+  const progress = config && progressByProject[config.id];
   const cursorCount = Object.keys(project?.cursors ?? {}).length;
+  const enginePath = config?.engine === "dsh" ? reverseDocEngineWorkspace(config).trim() : "";
+  const loadCatalog = useCallback(async (force: boolean) => {
+    const request = ++catalogRequest.current;
+    setCatalogMessage("");
+    setRefreshingCatalog(force);
+    if (!force) setDshCatalog(null);
+    if (!enginePath) return;
+    try {
+      const catalog = await reverseDoc.dshModels(enginePath, force);
+      if (request !== catalogRequest.current) return;
+      setDshCatalog(catalog);
+      if (force) setCatalogMessage(t(!catalog.groups.some(group => group.options.length)
+        ? "settings.dshCatalogEmpty" : dshModelAvailable(catalog, config?.dshModel || "")
+          ? "desk.refreshed" : "settings.dshMissingModel"));
+    } catch {
+      if (request === catalogRequest.current) {
+        setDshCatalog(null);
+        setCatalogMessage(t("settings.dshCatalogFailed"));
+      }
+    } finally {
+      if (request === catalogRequest.current) setRefreshingCatalog(false);
+    }
+  }, [enginePath, config?.dshModel, t]);
+  useEffect(() => {
+    void loadCatalog(false);
+    return () => { ++catalogRequest.current; };
+  }, [loadCatalog, config?.id]);
   const tianjiModel = config?.modelId
     ? aiModels.find((model) => model.id === config.modelId)
     : resolveSceneModel("aiHub", aiModels, sceneBindings);
+  const dshLabel = config ? formatReverseDocDshModel(config.dshModel) : "";
   const modelName = config?.engine === "dsh"
-    ? formatReverseDocDshModel(config.dshModel) || t("settings.engineDefault")
+    ? (!config.dshModel.trim()
+      ? t("settings.engineDefault")
+      : dshCatalog && !dshModelAvailable(dshCatalog, config.dshModel)
+        ? t("settings.modelUnavailable", { id: dshLabel || config.dshModel })
+        : dshLabel || t("settings.dshModelUnverified"))
     : tianjiModel?.name || tianjiModel?.model || (config?.modelId
       ? t("settings.modelUnavailable", { id: config.modelId }) : t("defaults.autoModel"));
+
+  const firstRun = !project?.baselineReady;
+  const seed = !firstRun && cursorCount === 0;
+  const workspacePath = config?.workspacePath || config?.repoPath;
+  const modelMissing = config?.engine === "dsh"
+    ? !!dshCatalog && (!dshCatalog.groups.some(group => group.options.length) || !dshModelAvailable(dshCatalog, config.dshModel))
+    : !tianjiModel;
+  const review = (run: ReverseDocRun, compact = false) => config && (
+    <ReverseDocRunReview key={run.id} projectId={config.id} run={run} compact={compact} busy={workspaceBusy}
+      progress={run.status === "running" && progress?.runId === run.id ? progress : null}
+      actionsBlocked={deliveryPending || (!!activeRun && run.id !== activeRun.id)}
+      onDetails={compact ? (trigger) => openRun(run, trigger) : undefined}
+      onChangeModel={(trigger) => openSettings("engine", trigger, run.id)}
+      onRefreshModels={enginePath ? () => void loadCatalog(true) : undefined}
+      refreshingCatalog={refreshingCatalog} catalogMessage={catalogMessage}
+      onAction={(action) => void changeRun(action, run)} />
+  );
 
   return (
     <div className="page-scrollable rd-page">
@@ -436,7 +522,10 @@ export default function ReverseDocPage() {
           {loadError && <button type="button" className="btn btn-secondary btn-small" onClick={() => void refresh()}>{t("action.refresh")}</button>}
         </div>
       )}
-      {notice && <div className="rd-notice" role="status"><Check size={15} />{notice}</div>}
+      {notice && createPortal(<div className="rd-notice" role="status">
+        <Check size={16} />{notice}
+        <button type="button" className="btn btn-icon btn-ghost" aria-label={t("action.close")} onClick={() => setNotice("")}><X size={14} /></button>
+      </div>, document.body)}
       {repoPicker && <ReverseDocRepoPicker
         root={repoPicker.root} repos={repoPicker.repos}
         mode="workspace" onCreate={async (paths, target) => {
@@ -476,124 +565,98 @@ export default function ReverseDocPage() {
           <section className="card rd-project" aria-label={t("project.label")}>
             <div className="rd-workspace-toolbar">
               <div className="rd-workspace-selection">
-              <label className="rd-workspace-picker">
-                <span>{t("project.switch")}</span>
-                <Select className="input-field rd-project-select" aria-label={t("project.switch")} value={config.id} disabled={workspaceBusy} onValueChange={value => selectWorkspace(value)}>
-                  {projects.map(({ config: item }) => <option key={item.id} value={item.id}>
-                    {projects.some(({ config: other }) => other.id !== item.id && other.name === item.name)
-                      ? `${item.name} · ${item.workspacePath || item.repoPath}` : item.name}
-                  </option>)}
-                </Select>
-                <span className="rd-workspace-count">{t("project.workspaceCount", { count: projects.length })}</span>
-              </label>
-                <button type="button" className="btn btn-ghost btn-small rd-workspace-add" disabled={workspaceBusy} onClick={() => void chooseProject()}><Plus size={14} />{t("action.addWorkspace")}</button>
+                <span className="rd-mark"><FolderGit2 size={21} /></span>
+                <div className="rd-workspace-info">
+                  <div className="rd-workspace-picker">
+                    <Select className="input-field rd-project-select" aria-label={t("project.switch")} value={config.id} disabled={workspaceBusy} onValueChange={value => selectWorkspace(value)}>
+                      {projects.map(({ config: item }) => <option key={item.id} value={item.id}>
+                        {projects.some(({ config: other }) => other.id !== item.id && other.name === item.name)
+                          ? `${item.name} · ${item.workspacePath || item.repoPath}` : item.name}
+                      </option>)}
+                    </Select>
+                    <span className="rd-status" data-status={project.baselineReady ? "ready" : "uninitialized"}>
+                      {t(project.baselineReady ? "metric.baselineReady" : "status.uninitialized")}
+                    </span>
+                  </div>
+                  <div className="rd-workspace-meta">
+                    <code className="rd-path" title={workspacePath}>{workspacePath}</code>
+                    <span>{t("project.repoCount", { count: config.sources.length })}</span>
+                    {project.baselineReady && <span>{t("metric.checkpoints", { done: cursorCount, total: config.sources.length })}</span>}
+                  </div>
+                </div>
               </div>
               <div className="rd-actions rd-project-controls">
+                <button type="button" className="btn btn-ghost btn-small rd-workspace-add" disabled={workspaceBusy} onClick={() => void chooseProject()}><Plus size={14} />{t("action.addWorkspace")}</button>
                 <button type="button" className="btn btn-secondary btn-small rd-project-settings" aria-haspopup="dialog" disabled={workspaceBusy} onClick={(event) => openSettings("repositories", event.currentTarget)}><Settings2 size={14} />{t("action.settings")}</button>
                 <DropdownMenu label={t("action.workspaceActions")} triggerClassName="btn btn-ghost btn-icon rd-workspace-more" disabled={workspaceBusy} portal items={[
+                  { label: t("action.resetCursors"), icon: <RotateCcw size={14} />, disabled: !project.baselineReady || cursorCount === 0 || tasksBusy, onClick: () => void resetCursors() },
                   { label: t("action.removeWorkspace"), icon: <Trash2 size={14} />, danger: true, disabled: cannotRemove, onClick: () => void removeWorkspace() },
                 ]}><MoreHorizontal size={17} /></DropdownMenu>
               </div>
             </div>
-            <div className="rd-project-top">
-              <span className="rd-mark"><FolderGit2 size={22} /></span>
-              <div className="rd-project-identity">
-                <h2>{config.name}</h2>
-                <code className="rd-path" title={config.workspacePath || config.repoPath}>{config.workspacePath || config.repoPath}</code>
-              </div>
-              <div className="rd-baseline-summary">
-                <div className="rd-baseline-status">
-                  <span className="rd-status" data-status={project.baselineReady ? "ready" : "uninitialized"}>
-                    {t(project.baselineReady ? "metric.baselineReady" : "status.uninitialized")}
-                  </span>
-                  <button type="button" className="btn btn-ghost btn-small rd-reset-cursors" aria-haspopup="dialog"
-                    disabled={!project.baselineReady || cursorCount === 0 || blocked || !!activeRun} onClick={() => void resetCursors()}>
-                    <RotateCcw size={13} />{t("action.resetCursors")}
-                  </button>
-                </div>
-                <p className="rd-baseline-detail">
-                  <span>{t("project.repoCount", { count: config.sources.length })}</span>
-                  {project.baselineReady && <span>{cursorCount ? t("metric.cursorCount", { count: cursorCount }) : t("metric.noCheckpoints")}</span>}
-                </p>
-              </div>
-            </div>
             <div className="rd-overview">
-              <WorkspaceOverviewItem icon={<FolderOpen size={14} />} label={t("field.targetRepo")}
-                value={<b>{projectNameFromPath(config.repoPath)}</b>} detail={`${config.docDir.replace(/\/+$/, "")}/`}
-                title={config.repoPath} disabled={workspaceBusy} onOpen={(event) => openSettings("repositories", event.currentTarget)} />
-              <WorkspaceOverviewItem icon={<Cpu size={14} />} label={t("field.model")} value={<b>{modelName}</b>}
-                detail={t(`engine.${config.engine}`)} title={modelName} disabled={workspaceBusy} onOpen={(event) => openSettings("engine", event.currentTarget)} />
-              <WorkspaceOverviewItem icon={<FileText size={14} />} label={t(activeRun ? "metric.previous" : "metric.latest")}
-                value={lastRun ? <><b>{t(reverseDocRunKindKey(lastRun))}</b><RunStatus run={lastRun} /></> : <b>{t(activeRun ? "metric.noPreviousRuns" : "metric.noRuns")}</b>}
-                detail={lastRun && formatReverseDocDate(lastRun.finishedAt || lastRun.startedAt, language)}
-                onOpen={lastRun && ((event) => openRun(lastRun, event.currentTarget))} />
-              <WorkspaceOverviewItem icon={<Clock3 size={14} />} label={t("metric.next")}
-                value={<b>{!config.scheduleEnabled ? t("metric.off") : project.nextRunAt ? formatReverseDocDate(project.nextRunAt, language) : t("metric.waiting")}</b>}
-                detail={!config.scheduleEnabled ? t("metric.configureSchedule")
-                  : project.baselineReady ? t("metric.scheduledWrite") : t("metric.scheduleNeedsBaseline")}
+              <WorkspaceOverviewItem icon={<FolderOpen size={17} />} label={t("field.docDir")}
+                value={<span className="rd-directory"><span>{projectNameFromPath(config.repoPath)}</span><span>/{normalizePath(config.docDir)}/</span></span>}
+                title={`${normalizePath(config.repoPath)}/${normalizePath(config.docDir)}/`}
+                disabled={workspaceBusy} onOpen={(event) => openSettings("repositories", event.currentTarget)} />
+              <WorkspaceOverviewItem icon={<Cpu size={17} />} label={`${t("field.model")} · ${t(`engine.${config.engine}`)}`} value={modelName} title={modelName}
+                disabled={workspaceBusy} onOpen={(event) => openSettings("engine", event.currentTarget)} />
+              <WorkspaceOverviewItem icon={<Clock3 size={17} />} label={t("metric.next")}
+                value={!config.scheduleEnabled ? t("metric.off") : project.nextRunAt ? formatReverseDocDate(project.nextRunAt, language) : t("metric.waiting")}
+                title={!config.scheduleEnabled ? t("metric.configureSchedule") : project.baselineReady ? t("metric.scheduledWrite") : t("metric.scheduleNeedsBaseline")}
                 disabled={workspaceBusy} onOpen={(event) => openSettings("schedule", event.currentTarget)} />
             </div>
+            {!activeRun && !deliveryPending && (
+              <section className="rd-run-section" aria-labelledby="rd-run-title">
+                <div className="rd-section-heading">
+                  <div className="rd-task-copy">
+                    <h3 id="rd-run-title">{t(firstRun ? "run.baselineGroup" : "run.updateGroup")}</h3>
+                    <p>{t(firstRun ? "run.baselineHint" : seed ? "desk.seedHint" : "run.incrementalHint")}</p>
+                  </div>
+                  <div className="rd-actions">
+                    <button type="button" className="btn btn-primary" disabled={tasksBusy}
+                      onClick={() => void start(firstRun ? { kind: "baseline", baselineMode: "atlas" } : { kind: "incremental" })}>
+                      {firstRun ? <BookOpen size={15} /> : <Play size={14} />}
+                      {t(firstRun ? "action.baseline" : seed ? "desk.seed" : "action.incremental")}
+                    </button>
+                    {!firstRun && <button type="button" className="btn btn-secondary" disabled={tasksBusy} aria-haspopup="dialog"
+                      onClick={(event) => {
+                        panelTrigger.current = event.currentTarget;
+                        setNotice("");
+                        setActionError("");
+                        setView("backfill");
+                      }}>
+                      <CalendarDays size={14} />{t("action.backfill")}
+                    </button>}
+                    {firstRun ? (
+                      <button type="button" className="btn btn-secondary" disabled={tasksBusy} title={t("run.baselineExhaustiveHint")}
+                        onClick={() => void start({ kind: "baseline", baselineMode: "exhaustive" })}>
+                        <Layers size={15} />{t("action.baselineExhaustive")}
+                      </button>
+                    ) : (
+                      <DropdownMenu label={t("desk.rebuild")} triggerClassName="btn btn-ghost" disabled={tasksBusy} portal items={[
+                        { label: t("action.baseline"), icon: <BookOpen size={14} />, onClick: () => void start({ kind: "baseline", baselineMode: "atlas" }) },
+                        { label: t("action.baselineExhaustive"), icon: <Layers size={14} />, onClick: () => void start({ kind: "baseline", baselineMode: "exhaustive" }) },
+                      ]}>{t("desk.rebuild")}<ChevronDown size={13} /></DropdownMenu>
+                    )}
+                  </div>
+                </div>
+                {(modelMissing || catalogMessage) && <div className="rd-actions rd-model-check" role="status">
+                  <span>{catalogMessage || t("desk.modelCheck")}</span>
+                  <button type="button" className="btn btn-secondary btn-small" onClick={(event) => openSettings("engine", event.currentTarget)}>
+                    <Cpu size={13} />{t("desk.selectModel")}
+                  </button>
+                </div>}
+              </section>
+            )}
           </section>
-
-          {activeRun && (
-            <ReverseDocRunReview
-              key={`summary:${activeRun.id}`}
-              projectId={config.id}
-              run={activeRun}
-              busy={blocked}
-              compact
-              onDetails={(trigger) => openRun(activeRun, trigger)}
-              onAction={(action) => void changeRun(action, activeRun)}
-            />
-          )}
+          {activeRun && review(activeRun, true)}
+          {latestCompleted && (!activeRun || deliveryPending || latestCompleted.notifyStatus === "fail") && review(latestCompleted, true)}
           {view === "review" && reviewingRun && (
-            <RunDetails
-              key={`details:${reviewingRun.id}`}
-              projectId={config.id}
-              run={reviewingRun}
-              busy={workspaceBusy}
-              actionsBlocked={deliveryPending || (!!activeRun && reviewingRun.id !== activeRun.id)}
-              error={actionError}
-              onAction={(action) => void changeRun(action, reviewingRun)}
-              onClose={closePanel}
-            />
+            <RunDetails key={"details:" + reviewingRun.id} run={reviewingRun} busy={workspaceBusy} error={actionError} onClose={closePanel}>
+              {review(reviewingRun)}
+            </RunDetails>
           )}
-
-          <section className="card rd-run-section" aria-labelledby="rd-run-title">
-            <div className="rd-section-heading">
-              <h3 id="rd-run-title">{t("run.title")}</h3>
-              {activeRun ? (activeRun.status !== "running" && <p>{t("run.blocked")}</p>)
-                : deliveryPending ? <p>{t("run.delivering")}</p> : null}
-            </div>
-            <div className="rd-task-groups">
-              <section className="rd-task-group" aria-labelledby="rd-baseline-tasks">
-                <h4 id="rd-baseline-tasks">{t("run.baselineGroup")}</h4>
-                <button type="button" className="rd-task" data-featured={!project.baselineReady} aria-label={t("action.baseline")} disabled={tasksBusy} onClick={() => void start({ kind: "baseline", baselineMode: "atlas" })}>
-                  <span className="rd-task-icon"><BookOpen size={17} /></span>
-                  <span className="rd-task-copy"><b>{t("action.baseline")}</b><span className="rd-task-description">{t("run.baselineHint")}</span></span>
-                  <ChevronRight size={15} className="rd-task-chevron" />
-                </button>
-                <button type="button" className="rd-task" aria-label={t("action.baselineExhaustive")} disabled={tasksBusy} onClick={() => void start({ kind: "baseline", baselineMode: "exhaustive" })}>
-                  <span className="rd-task-icon"><Layers size={17} /></span>
-                  <span className="rd-task-copy"><b>{t("action.baselineExhaustive")}</b><span className="rd-task-description">{t("run.baselineExhaustiveHint")}</span></span>
-                  <ChevronRight size={15} className="rd-task-chevron" />
-                </button>
-              </section>
-              <section className="rd-task-group" aria-labelledby="rd-update-tasks">
-                <h4 id="rd-update-tasks">{t("run.updateGroup")}</h4>
-                <button type="button" className="rd-task" data-featured={project.baselineReady} aria-label={t("action.incremental")} title={project.baselineReady ? undefined : t("metric.baselineNeeded")} disabled={tasksBusy || !project.baselineReady} onClick={() => void start({ kind: "incremental" })}>
-                  <span className="rd-task-icon"><Play size={17} /></span>
-                  <span className="rd-task-copy"><b>{t("action.incremental")}</b><span className="rd-task-description">{t("run.incrementalHint")}</span></span>
-                  <ChevronRight size={15} className="rd-task-chevron" />
-                </button>
-                <button type="button" className="rd-task" aria-haspopup="dialog" aria-label={t("action.backfill")} title={project.baselineReady ? undefined : t("metric.baselineNeeded")} disabled={tasksBusy || !project.baselineReady} onClick={() => { setActionError(""); setView("backfill"); }}>
-                  <span className="rd-task-icon"><CalendarDays size={17} /></span>
-                  <span className="rd-task-copy"><b>{t("action.backfill")}</b><span className="rd-task-description">{t("run.backfillHint")}</span></span>
-                  <ChevronRight size={15} className="rd-task-chevron" />
-                </button>
-              </section>
-            </div>
-          </section>
 
           <section className="card rd-history" aria-labelledby="rd-history-title">
             <div className="rd-section-heading">
@@ -601,32 +664,41 @@ export default function ReverseDocPage() {
               {project.runs.length > 0 && <div className="rd-history-filters" role="group" aria-label={t("history.filterLabel")}>
                 {HISTORY_FILTERS.map((filter) => <button key={filter} type="button" className="rd-history-filter"
                   aria-pressed={historyFilter === filter} onClick={() => setHistoryFilter(filter)}>
-                  {t(`history.filters.${filter}`)}
+                  {t(`history.filters.${filter}`)} <span>{project.runs.filter(run => matchesHistory(run, filter)).length}</span>
                 </button>)}
               </div>}
             </div>
             {filteredRuns.length ? (
-              <ul key={`${config.id}:${historyFilter}`} className="rd-history-list">
-                {filteredRuns.map((run) => {
-                  const durationMs = run.finishedAt ? reverseDocRunDurationMs(run) : null;
-                  const duration = durationMs != null ? formatReverseDocDuration(durationMs) : "";
-                  const kind = t(reverseDocRunKindKey(run));
-                  const timestamp = run.finishedAt || run.startedAt;
-                  return (
-                    <li key={run.id}>
-                      <button type="button" className="rd-history-row" aria-haspopup="dialog" onClick={(event) => openRun(run, event.currentTarget)}>
-                        <span className="rd-history-kind"><FileText size={15} /><b>{kind}</b></span>
-                        <RunStatus run={run} />
-                        <time dateTime={timestamp}>{formatReverseDocDate(timestamp, language)}</time>
-                        <span className="rd-history-duration">{duration && t("review.duration", { duration })}</span>
-                        <span className="rd-history-count">{run.status === "completed" && run.files.length === 0
-                          ? t("history.noChanges") : t("review.fileCount", { count: run.files.length })}</span>
-                        <ChevronRight size={15} className="rd-history-chevron" aria-hidden="true" />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+              <div className="rd-history-table">
+                <div className="rd-history-columns" aria-hidden="true">
+                  <span>{t("history.task")}</span><span>{t("history.status")}</span>
+                  <span>{t("history.time")}</span><span>{t("history.duration")}</span>
+                  <span className="rd-history-count">{t("history.changes")}</span>
+                </div>
+                <ul key={`${config.id}:${historyFilter}`} className="rd-history-list">
+                  {filteredRuns.map((run) => {
+                    const durationMs = run.finishedAt ? reverseDocRunDurationMs(run) : null;
+                    const duration = durationMs != null ? formatReverseDocDuration(durationMs) : "";
+                    const kind = t(reverseDocRunKindKey(run));
+                    const KindIcon = run.kind === "backfill" ? CalendarDays : run.kind === "incremental" ? RefreshCw : Layers;
+                    const timestamp = run.finishedAt || run.startedAt;
+                    return (
+                      <li key={run.id}>
+                        <button type="button" className="rd-history-row" aria-haspopup="dialog" onClick={(event) => openRun(run, event.currentTarget)}>
+                          <span className="rd-history-kind"><KindIcon size={14} /><b>{kind}</b></span>
+                          <RunStatus run={run} />
+                          <time dateTime={timestamp}>{formatReverseDocDate(timestamp, language)}</time>
+                          <span className="rd-history-duration">{duration || "—"}</span>
+                          <span className="rd-history-count">{run.files.length > 0
+                            ? t("review.fileCount", { count: run.files.length })
+                            : run.status === "completed" ? t(run.startedWithoutCursors ? "history.seededCursors" : "history.noChanges") : "—"}</span>
+                          <ChevronRight size={15} className="rd-history-chevron" aria-hidden="true" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
             ) : <div className="rd-history-empty"><History size={22} /><p>{t(project.runs.length ? "history.filterEmpty" : "history.empty")}</p></div>}
           </section>
           {view === "settings" && (
@@ -635,14 +707,23 @@ export default function ReverseDocPage() {
               initial={config}
               configFingerprint={project.configFingerprint}
               initialSection={settingsSection}
+              resume={!!resumeId}
+              cursors={project.cursors}
+              baselineReady={project.baselineReady}
+              blockedReason={activeRun ? t("desk.lockedSources") : undefined}
               busy={busy}
               onClose={closePanel}
-              onSaving={setBusy}
+              onSaving={setSaving}
               onSaved={(saved) => {
                 ++activeFetch.current;
                 setProjects((current) => current?.map((item) => item.config.id === saved.config.id ? saved : item) ?? [saved]);
                 closePanel();
-                setNotice(t("notice.saved"));
+                if (resumeId) {
+                  clearProgress(saved.config.id);
+                  void perform(() => reverseDoc.retry(saved.config.id, resumeId));
+                } else {
+                  setNotice(t("notice.saved"));
+                }
               }}
             />
           )}

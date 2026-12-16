@@ -96,6 +96,7 @@ mod wecom_bot_lease;
 mod wecom_diagnostic_commands;
 mod tianji_api;
 mod mcp;
+pub use mcp::run_docgen_stdio_bridge;
 mod harness_config;
 mod agent_sys;
 mod secret_protect;
@@ -846,6 +847,10 @@ pub fn run() {
             reverse_doc::reverse_doc_prompt_defaults,
             reverse_doc::reverse_doc_test_webhook,
             reverse_doc::reverse_doc_projects,
+            reverse_doc::reverse_doc_details,
+            reverse_doc::reverse_doc_preflight,
+            reverse_doc::reverse_doc_schedule_preview,
+            reverse_doc::reverse_doc_tools,
             reverse_doc::reverse_doc_dsh_models,
             reverse_doc::reverse_doc_add,
             reverse_doc::reverse_doc_add_group,

@@ -43,6 +43,7 @@ function harness() {
     react, "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     "react-dom": { createPortal: value => value },
     "react-i18next": { useTranslation: () => ({ t: key => key }) },
+    "../../core/pathUtils": { normalizePath: value => value, projectNameFromPath: value => value.split("/").at(-1) },
     "../../core/store": { useGlobalStore: selector => selector(store) },
     "../../hooks/useInvokeError": { useInvokeErrorTranslator: () => error => error.message },
     "../../lib/aiSceneModels": { resolveSceneModel: () => null },
@@ -83,7 +84,14 @@ function harness() {
   const find = predicate => nodes(tree).find(predicate);
   const saveButton = () => find(node => node.type === "button" && node.props.className === "btn btn-primary");
   const status = () => find(node => node.props?.className === "rd-settings-save-hint").props.children;
-  const editCron = value => find(node => node.type === "input" && node.props.placeholder === "0 18 * * 1-5").props.onChange({ target: { value } });
+  const editCron = value => {
+    const cron = () => find(node => node.type === "input" && node.props.placeholder === "0 18 * * 1-5");
+    if (!cron()) {
+      find(node => node.props?.children === "settings.customCron").props.onClick();
+      render();
+    }
+    cron().props.onChange({ target: { value } });
+  };
   return { render, effects, timers, saves, encrypted, events, saveButton, status, editCron, find,
     payload: module.exports.testPayload,
     fail: () => rejectSave(new Error("save failed")), succeed: () => resolveSave({ config: initial }),
@@ -107,7 +115,9 @@ assert.equal(app.payload(initial, defaults, initial.scheduleTime, {}, { feishu: 
 app.render();
 assert.equal(app.saveButton().props.disabled, true, "unchanged draft disables save");
 app.editCron("   "); app.render();
-assert.equal(app.saveButton().props.disabled, true, "trim-only edit is not dirty");
+assert.equal(app.status(), "settings.unsaved", "an empty custom schedule cannot silently run daily");
+app.find(node => node.props?.children === "settings.daily").props.onClick(); app.render();
+assert.equal(app.saveButton().props.disabled, true, "restoring daily mode clears the invalid custom schedule");
 app.editCron("0 18 * * 1-5"); app.render();
 assert.equal(app.saveButton().props.disabled, false);
 app.render({ initial: { ...initial, cron: "0 18 * * 1-5", webhooks: { ...initial.webhooks, wecom: "encrypted:rotated" } },
@@ -165,7 +175,7 @@ assert.equal(missingTime.state().closed, 0);
 
 const promptApp = harness();
 const fullPrompt = "字".repeat(channel.DOCGEN_PROMPT_CHAR_CAP - 1) + "🌐";
-promptApp.render({ initial: { ...initial, systemPrompt: fullPrompt }, initialSection: "engine" });
+promptApp.render({ initial: { ...initial, systemPrompt: fullPrompt }, initialSection: "prompts" });
 for (const effect of promptApp.effects) effect();
 await flush();
 promptApp.render();
@@ -197,6 +207,32 @@ unmountApp.effects[0]()();
 assert.equal(unmountApp.timers.size, 0, "unmount clears delayed hint timer");
 await flush(); unmountApp.fail(); await flush();
 
+const repoApp = harness();
+const repos = { initial: { ...initial, sources: [...initial.sources, { path: "D:/api", branch: "dev" }] },
+  initialSection: "repositories", cursors: { "D:/api": "0123456789abcdef" } };
+repoApp.render(repos);
+for (const [key, value] of [["settings.filter", "API"], ["settings.batch", "release"]]) {
+  repoApp.find(node => node.props?.["aria-label"] === key).props.onChange({ target: { value } });
+  repoApp.render(repos);
+}
+repoApp.find(node => node.props?.children === "settings.applyBatch").props.onClick();
+repoApp.render(repos);
+assert.ok(repoApp.find(node => node.props?.children === "settings.resetCursor"));
+repoApp.saveButton().props.onClick(); await flush();
+assert.equal(repoApp.saves[0].config.sources[0].branch, "main", "bulk edits skip hidden sources");
+assert.equal(repoApp.saves[0].config.sources[1].branch, "release");
+repoApp.succeed(); await flush();
+
+const agentApp = harness();
+agentApp.render({initialSection: "agent"});
+agentApp.find(node => node.props?.kind === "mcp").props.onChange(["docs"]);
+agentApp.find(node => node.props?.label === "settings.parallel").props.onChange(false);
+agentApp.render(); agentApp.saveButton().props.onClick(); await flush();
+assert.deepEqual(agentApp.saves[0].config.mcpServerIds, ["docs"]);
+assert.equal(agentApp.saves[0].config.parallelAnalysis, false);
+assert.equal(agentApp.saves[0].config.autoRepair, true);
+agentApp.succeed(); await flush();
+
 const page = readFileSync(new URL("../src/components/ReverseDocPage.tsx", import.meta.url), "utf8");
 const onSaved = page.match(/onSaved=\{\(saved\) => \{([\s\S]*?)\}\}/)[1];
 assert.ok(onSaved.includes("++activeFetch.current"), "save invalidates stale requests");
@@ -204,5 +240,31 @@ assert.ok(!onSaved.includes("refresh()"), "save result avoids redundant full ref
 for (const language of ["zh-CN", "en-US"]) {
   const locale = JSON.parse(readFileSync(new URL(`../src/locales/${language}/reverseDoc.json`, import.meta.url), "utf8"));
   assert.ok(locale.settings.saving && locale.settings.savingHint);
+  for (const section of ["repositories", "engine", "agent", "prompts", "schedule", "delivery"]) {
+    assert.ok(locale.settings.section[section]);
+  }
 }
-console.log("ReverseDocSettings: normalized dirty, immediate busy state, double click, delayed hint, failure/retry, close confirmation, refresh guard and locales passed.");
+// Parallel workspace events must keep independent counts and reset when a new run starts.
+const progressApi = {};
+const progressSource = readFileSync(new URL("../src/lib/reverseDoc.ts", import.meta.url), "utf8");
+vm.runInNewContext(ts.transpileModule(progressSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, { exports: progressApi, require: () => ({}) });
+const progress = {};
+function emit(projectId, detail, overrides = {}) {
+  const event = { projectId, runId: "a", phase: "analyze", detail, done: 0, total: 0, ...overrides };
+  progress[projectId] = progressApi.mergeRunProgress(progress[projectId], event, "12:00:00");
+}
+emit("one", "analyze", { done: 9, total: 28 });
+emit("two", "collect", { done: 1, total: 2, phase: "collect" });
+for (const detail of ["read", "read", "search", "history"]) emit("one", detail);
+assert.equal(progress.one.done, 9);
+assert.equal(progress.one.total, 28);
+assert.equal(progress.two.done, 1);
+assert.deepEqual(Array.from(progress.one.recent, item => item.detail), ["history", "search", "read"]);
+emit("one", "writing", { phase: "generate" });
+assert.equal(progress.one.total, 0);
+emit("one", "another run", { runId: "b" });
+assert.equal(progress.one.recent.length, 1);
+assert.equal(progressApi.mergeRunProgress(undefined, progress.two, "12:00:05").recent.length, 1);
+console.log("ReverseDocSettings: save, retry, confirmation, refresh guard, locales and interleaved progress passed.");

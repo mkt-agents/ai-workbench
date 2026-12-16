@@ -59,8 +59,69 @@ pub(crate) const DEFAULT_REVERSE_DOC_SKILL: &str = r#"# reverse-doc
 - 提高覆盖：在已有文档上补洞。
 - 增量 / 回填：围绕给定 SHA 区间与变更线索更新受影响章节。
 "#;
-const CHANGE_HINT_CAP: usize = 120;
 static DSH_JOB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Host-side path kind for the scene index. The engine still decides what to open via git.
+pub(crate) fn classify_change_kind(paths: &[String]) -> String {
+    if paths.is_empty() {
+        return "none".into();
+    }
+    let mut code = false;
+    let mut build = false;
+    for path in paths {
+        if is_build_path(path) {
+            build = true;
+        } else {
+            code = true;
+        }
+        if code && build {
+            return "mixed".into();
+        }
+    }
+    if code {
+        "code".into()
+    } else {
+        "build".into()
+    }
+}
+
+fn is_build_path(path: &str) -> bool {
+    let file = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    matches!(
+        file.as_str(),
+        "pom.xml"
+            | "build.gradle"
+            | "build.gradle.kts"
+            | "settings.gradle"
+            | "settings.gradle.kts"
+            | "package.json"
+            | "package-lock.json"
+            | "pnpm-lock.yaml"
+            | "yarn.lock"
+            | "cargo.toml"
+            | "cargo.lock"
+            | "go.mod"
+            | "go.sum"
+            | "composer.json"
+            | "composer.lock"
+            | "gemfile"
+            | "gemfile.lock"
+            | "requirements.txt"
+            | "pyproject.toml"
+            | "poetry.lock"
+            | "dockerfile"
+            | "makefile"
+            | "cmakelists.txt"
+    ) || file.ends_with(".pom")
+        || file.ends_with(".csproj")
+        || file.ends_with(".fsproj")
+        || file.ends_with(".vbproj")
+        || file.ends_with(".sln")
+}
 
 /// Empty overrides follow the current built-in, including after restoring defaults.
 pub(crate) fn normalize_prompt_override(prompt: &str, default: &str) -> String {
@@ -112,6 +173,12 @@ pub(crate) struct SceneSource {
     pub change_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<String>,
+    /// Short commit subjects for the scene prompt index (not a whitelist).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commit_subjects: Vec<String>,
+    /// `code` | `build` | `mixed` | `none` — host-side path classification for the index.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub change_kind: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -123,7 +190,7 @@ pub(crate) struct SceneBrief {
     /// Root passed to the engine (workspace parent when multi-repo).
     pub workspace: String,
     pub sources: Vec<SceneSource>,
-    /// Truncated change-path hints for the prompt (not a whitelist).
+    /// Legacy path-hint field; engine-driven prompts use per-source indexes instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub change_hints: Vec<String>,
     /// False when incremental/backfill found no source changes.
@@ -133,14 +200,19 @@ pub(crate) struct SceneBrief {
 /// The ACP process and its patch files belong to one job. Every turn still
 /// resets its channel session before submitting fresh evidence.
 pub(crate) struct ModelSession {
+    pub(crate) reader: bool,
+    pub(crate) report: Option<TurnReport>,
     dsh: Option<tokio::sync::OnceCell<DshJobSession>>,
     evidence_name: String,
 }
 
 struct DshJobSession {
     engine: crate::wecom_dsh::DshEngine,
-    _lease: tokio::sync::MutexGuard<'static, ()>,
+    _lease: Option<tokio::sync::MutexGuard<'static, ()>>,
 }
+
+pub(crate) type TurnReport = Arc<dyn Fn(&str, &str) + Send + Sync>;
+static READ_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
 
 impl Drop for DshJobSession {
     fn drop(&mut self) {
@@ -152,6 +224,8 @@ impl ModelSession {
     pub(crate) fn new(settings: &ModelSettings) -> Self {
         Self {
             dsh: (settings.engine.trim() == "dsh").then(tokio::sync::OnceCell::new),
+            reader: false,
+            report: None,
             evidence_name: new_evidence_name(),
         }
     }
@@ -168,14 +242,15 @@ impl ModelSession {
             .get_or_try_init(|| async {
                 let waiting = DSH_JOB.lock();
                 tokio::pin!(waiting);
-                let lease = loop {
+                let lease = if self.reader { None } else { Some(loop {
                     tokio::select! {
                         lease = &mut waiting => break lease,
                         _ = tokio::time::sleep(Duration::from_millis(200)) => cancelled(stop)?,
                     }
-                };
+                }) };
                 cancelled(stop)?;
-                let engine = crate::wecom_dsh::DshEngine::with_tag("reverse-doc-workspace");
+                let tag=if self.reader {format!("reverse-doc-reader-{:016x}",rand::random::<u64>())} else {"reverse-doc-workspace".to_string()};
+                let engine = crate::wecom_dsh::DshEngine::with_tag(&tag);
                 let tier = if readonly {
                     crate::wecom_dsh::Tier::Read
                 } else {
@@ -189,17 +264,7 @@ impl ModelSession {
                         settings.dsh_effort.clone(),
                     )
                     .await;
-                let mut mcp = settings.mcp.clone();
-                if settings.git_tools {
-                    if let Ok(git) = crate::wecom_dsh::ensure_docgen_git_mcp_spec(workspace) {
-                        if !mcp.iter().any(|spec| spec.name == git.name) {
-                            mcp.insert(0, git);
-                        }
-                    }
-                }
-                if settings.mcp_enabled || settings.git_tools {
-                    engine.set_mcp(mcp).await;
-                }
+                engine.set_docgen_mcp(workspace, settings.git_tools, settings.mcp.clone()).await?;
                 Ok::<_, String>(DshJobSession {
                     engine,
                     _lease: lease,
@@ -990,7 +1055,7 @@ fn business_notice_rules(kind: &str) -> String {
             "这是历史回填。只列日期区间内有证据的功能或规则变化，并用当前固定源码核实其现状；已下线的能力明确标「下线」。类型可选「新增、优化、规则调整、修复、下线」。"
         }
         _ => {
-            "这是增量更新。对比本轮起点和固定提交，只列证据确认的功能、流程或规则变化。缺少对比证据时不要把已有能力写成本次变化。类型可选「新增、优化、规则调整、修复、下线」。"
+            "这是增量更新。对比本轮起点和固定提交，只列证据确认的功能、流程或规则变化。缺少对比证据时不要把已有能力写成本次变化。类型可选「新增、优化、规则调整、修复、下线」。只有全部有变更的来源仓都核实后，才允许在本节写「无」。"
         }
     };
     let heading = crate::reverse_doc_notice::FEATURE_HEADING;
@@ -998,8 +1063,8 @@ fn business_notice_rules(kind: &str) -> String {
         r#"## {heading}
 直接写给业务和产品读者。{scope}
 按业务重要性排序，一个具体功能或规则一条。每条独占一行，使用 `- 类型｜功能名｜现在能做什么或具体改了什么｜涉及谁及在什么场景下有何影响` 的四栏格式。最多 10 条，每条约 100 字以内。
-写清操作、适用条件或结果，使用读者认识的业务词。文档标题、内部模块名、构建维护、源码路径、提交号和上线推测都不属于此节。
-证据支持多少就列多少；只有文档维护或没有可确认的功能时，在本节写「无」。"#
+写清操作、适用条件或结果，使用读者认识的业务词。文档标题、内部模块名、纯构建/依赖维护、源码路径、提交号和上线推测都不属于此节；但若版本升级伴随可确认的业务能力或规则变化，必须写入此节而不是只记版本号。
+证据支持多少就列多少；只有文档维护、且已核实全部有变更来源后仍没有可确认功能时，在本节写「无」。"#
     )
 }
 
@@ -1066,7 +1131,7 @@ fn arrow(row: &str) -> Option<(&str, &str)> {
     Some((left, right))
 }
 
-fn citation(raw: &str) -> Option<(&str, &str, usize, usize)> {
+pub(crate) fn citation(raw: &str) -> Option<(&str, &str, usize, usize)> {
     let (path_sha, range) = raw.rsplit_once(':')?;
     let (path, sha) = path_sha.rsplit_once('@')?;
     let range = range.strip_prefix('L')?;
@@ -1218,16 +1283,42 @@ fn catalog_skill_section(workspace: Option<&serde_json::Value>, root: &str, name
     skill_section(root,name)
 }
 
+fn scene_files_index(brief: &SceneBrief) -> String {
+    let mut lines = Vec::new();
+    for source in &brief.sources {
+        let leaf = source_key(brief, source);
+        let kind = if source.change_kind.is_empty() {
+            "none"
+        } else {
+            source.change_kind.as_str()
+        };
+        lines.push(format!(
+            "- {leaf} branch={} base={} sha={} files={} commits={} kind={kind}",
+            source.branch,
+            source.base.as_deref().unwrap_or("—"),
+            source.sha,
+            source.change_files.len(),
+            source.commits.len()
+        ));
+    }
+    if lines.is_empty() {
+        "见场景说明与 git 工具".into()
+    } else {
+        lines.join("\n")
+    }
+}
+
 fn scene_system_prompt(settings: &ModelSettings, brief: &SceneBrief) -> String {
     let template = prompt_template(&settings.system_prompt, DEFAULT_SYSTEM_PROMPT);
+    let file_count: usize = brief.sources.iter().map(|s| s.change_files.len()).sum();
     let filled = wecom_docgen::fill_docgen_template(
         &template,
         &[
             ("doc_dir", &brief.doc_dir),
             ("date", &brief.date),
             ("branch", brief.sources.first().map(|s| s.branch.as_str()).unwrap_or("")),
-            ("files", &brief.change_hints.join("\n")),
-            ("file_count", &brief.change_hints.len().to_string()),
+            ("files", &scene_files_index(brief)),
+            ("file_count", &file_count.to_string()),
             ("range", brief.date.as_str()),
             ("mapping", ""),
             ("index", &format!("{}/", brief.doc_dir)),
@@ -1242,10 +1333,14 @@ fn scene_system_prompt(settings: &ModelSettings, brief: &SceneBrief) -> String {
 
 fn scene_user_prompt(brief: &SceneBrief, skill_name: &str) -> String {
     let skill = skill_name.trim();
-    let skill = if skill.is_empty() { "reverse-doc" } else { skill };
+    let skill = if skill.is_empty() {
+        "reverse-doc"
+    } else {
+        skill
+    };
     let intent = match brief.kind.as_str() {
-        "baseline-atlas" => "概览全量：按业务域建立或补充项目级工程文档。",
-        "baseline" => "提高覆盖：在已有文档基础上尽量补齐遗漏。",
+        "baseline-atlas" => "概览全量：梳理业务域、核心入口、仓库职责、依赖及主链路，建立导航和域级文档。",
+        "baseline" => "提高覆盖：逐域核对接口、数据模型、配置、消息与定时任务、状态流转、异常分支、跨仓依赖，优先补齐已有文档遗漏。",
         "incremental" => "增量更新：比较各仓 base→固定 SHA 的差异，只改受影响章节。",
         "backfill" => "日期回填：按给定日期区间理解演进，以固定提交现行行为更新文档。",
         other => other,
@@ -1255,31 +1350,63 @@ fn scene_user_prompt(brief: &SceneBrief, skill_name: &str) -> String {
         intent.to_owned(),
         format!("文档目录：`{}/`", brief.doc_dir),
         format!("任务日期或区间：{}", brief.date),
-        "固定源码提交（必须以此为准）：".into(),
+        "先阅读已有导航，按业务域规划探索，沿上下游、实现及测试交叉取证。按需要分段保存文档。只写目标目录。每个参与分析的来源在摘要中给出至少一个可复查的工作区相对路径@完整SHA:L起始-L结束，使用反引号包裹，附 → 关联文档路径；删除的文件引用区间起点版本。纯重构请明确解释无业务变化，功能清单可写无。".into(),
+        "固定源码提交与变更索引（索引不是白名单；请用 git/搜索自行决定读哪些文件）：".into(),
     ];
     for source in &brief.sources {
         let leaf = crate::reverse_doc_domain::source_leaf(&source.path);
-        let base = source
-            .base
-            .as_deref()
-            .map(|b| format!(" base={b}"))
-            .unwrap_or_default();
+        let range = match source.base.as_deref() {
+            Some(base) if base != source.sha => format!("{base}→{}", source.sha),
+            _ => source.sha.clone(),
+        };
+        let kind = if source.change_kind.is_empty() {
+            "none"
+        } else {
+            source.change_kind.as_str()
+        };
         lines.push(format!(
-            "- `{leaf}` path=`{}` branch=`{}` sha=`{}`{base}",
-            source.path, source.branch, source.sha
+            "- `{leaf}` path=`{}` branch=`{}` range=`{range}` files={} commits={} kind={kind}",
+            source_key(brief, source),
+            source.branch,
+            source.change_files.len(),
+            source.commits.len()
         ));
-    }
-    if !brief.change_hints.is_empty() {
-        lines.push("变更路径线索（可截断，非白名单；请自行 git/搜索核实）：".into());
-        for hint in &brief.change_hints {
-            lines.push(format!("- `{hint}`"));
+        for subject in &source.commit_subjects {
+            let subject = subject.trim();
+            if !subject.is_empty() {
+                lines.push(format!("  · {subject}"));
+            }
         }
     }
+    if matches!(brief.kind.as_str(), "incremental" | "backfill") {
+        lines.push(
+            "有 base≠sha 或 commits/files>0 的仓必须自行 git diff / 检索核实，禁止用「线索未核实」跳过。"
+                .into(),
+        );
+        lines.push(
+            "父 POM / SDK 版本上升且对应子仓有 code 变更时，要核实用户可感知的功能或规则；有证据写入群通知功能清单，不要只记版本号。"
+                .into(),
+        );
+    }
     lines.push(format!(
-        "完成后用中文按以下结构输出。\n\n## 功能点\n- 列出实际新增或更新的文档及维护内容。\n\n{}\n\n## 代码引用\n- 列出支撑文档结论的源码引用。\n\n## 覆盖\n- 概括本轮已覆盖和待核实的范围。",
+        "完成后用中文按以下结构输出。\n\n## 功能点\n- 列出实际新增或更新的文档及维护内容。\n\n{}\n\n## 代码引用\n- 列出支撑文档结论的源码引用。\n\n## 覆盖\n- 概括本轮已覆盖和待核实的范围；有变更却未读到的来源仓必须点名。",
         business_notice_rules(&brief.kind),
     ));
     lines.join("\n")
+}
+
+pub(crate) fn source_key(brief: &SceneBrief, source: &SceneSource) -> String {
+    let path = Path::new(&source.path);
+    let rel = path
+        .strip_prefix(&brief.workspace)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    if rel.is_empty() {
+        ".".into()
+    } else {
+        rel
+    }
 }
 
 fn relative_services(workspace: &str, sources: &[SceneSource]) -> Vec<String> {
@@ -1312,6 +1439,15 @@ async fn run_turn(
     cancelled(&stop)?;
     let workspace = crate::git_commands::strip_verbatim_prefix(workspace);
     let path = workspace.to_str().ok_or("隔离工作区不是 UTF-8 路径")?;
+    let mut system = system;
+    if settings.git_tools && evidence_dir.is_none() {
+        system.push_str("工作树可能位于其他分支或有未提交改动，只作为探索线索。所有结论必须依据来源指定的完整 SHA 复核。");
+        system.push_str(if settings.engine=="dsh" {
+            "\n用 git_file(repo=工作区相对仓目录, rev=完整SHA, path=仓内路径, start=起始行, limit=行数) 核对固定版本。git_diff 指定 repo、range，可分页，行号从1开始。"
+        }else{
+            "\n用 git_read(path=工作区相对仓目录, sub=file, rev=完整SHA, file=仓内路径, start=起始行, limit=行数) 核对固定版本。diff 指定 path、args，可分页，行号从1开始。"
+        });
+    }
     let (timeout, label) = if readonly {
         (Duration::from_secs(900), "15 分钟")
     } else {
@@ -1337,6 +1473,7 @@ async fn run_turn(
                 timeout,
                 label,
                 true,
+                session.report.clone(),
             )
             .await
         }
@@ -1346,6 +1483,35 @@ async fn run_turn(
                 .as_ref()
                 .ok_or("请先在逆向文档工作台为天玑绑定模型")?;
             let request_id = format!("wecom-reverse-doc-{:016x}", rand::random::<u64>());
+            use tauri::Listener;
+            let listener = session.report.clone().map(|report| {
+                let id = request_id.clone();
+                let fallback = agent.fallback_config.as_ref().map(|cfg| cfg.model.clone());
+                app.listen("agent-step", move |event| {
+                    let Ok(value) = serde_json::from_str::<serde_json::Value>(event.payload())
+                    else {
+                        return;
+                    };
+                    if value["id"] != id {
+                        return;
+                    }
+                    if value["retry"]["kind"] == "fallback" {
+                        if let Some(model) = &fallback {
+                            report("selection", &serde_json::json!([model, ""]).to_string());
+                        }
+                    }
+                    if value["status"] == "running" {
+                        let tool = value["tool"].as_str().unwrap_or_default();
+                        let label = match tool {
+                            "list_dir" | "read_file" | "write_file" | "edit_file" | "git_read" => {
+                                value["summary"].as_str().unwrap_or(tool)
+                            }
+                            _ => tool,
+                        };
+                        report("tool", label);
+                    }
+                })
+            });
             let mcp = if settings.mcp_enabled {
                 settings.mcp.clone()
             } else {
@@ -1373,10 +1539,10 @@ async fn run_turn(
                 web_tier: agent.web_tier.clone(),
                 web_search_provider: agent.web_search_provider.clone(),
                 web_search_key: agent.web_search_key.clone(),
-                subagents: settings.subagents,
+                subagents: settings.subagents && !readonly && evidence_dir.is_none(),
                 subagent_write: false,
                 mcp,
-                parallel_reads: agent.parallel_reads,
+                parallel_reads: agent.parallel_reads || settings.subagents,
                 retries: agent.retries,
                 grep_ignore: agent.grep_ignore,
                 plan_first: false,
@@ -1387,7 +1553,7 @@ async fn run_turn(
                 document_git: settings.git_tools,
             };
             // evidence_dir None → agent_run_document (full read, write docDir only).
-            wecom_docgen::run_agent_collect(
+            let result = wecom_docgen::run_agent_collect(
                 app,
                 request_id,
                 req,
@@ -1397,7 +1563,11 @@ async fn run_turn(
                 label,
                 evidence_dir,
             )
-            .await
+            .await;
+            if let Some(id) = listener {
+                app.unlisten(id);
+            }
+            result
         }
         _ => Err("逆向文档引擎配置无效".into()),
     }
@@ -1409,20 +1579,29 @@ pub(crate) async fn generate_scene(
     settings: &ModelSettings,
     session: &ModelSession,
     brief: &SceneBrief,
+    notes: &str,
     stop: Arc<AtomicBool>,
 ) -> Result<String, String> {
     cancelled(&stop)?;
     let mut system = scene_system_prompt(settings, brief);
-    let workspace={
-        let state=app.state::<crate::DbState>();
-        let conn=state.conn.lock().map_err(|_|"能力目录数据库锁不可用")?;
+    let workspace = {
+        let state = app.state::<crate::DbState>();
+        let conn = state.conn.lock().map_err(|_| "能力目录数据库锁不可用")?;
         crate::im_workspace::load(&conn)?
     };
-    system.push_str(&catalog_skill_section(workspace.as_ref(),&brief.workspace,&settings.doc_skill));
-    let user = scene_user_prompt(brief, &settings.doc_skill);
+    system.push_str(&catalog_skill_section(
+        workspace.as_ref(),
+        &brief.workspace,
+        &settings.doc_skill,
+    ));
+    let user = format!(
+        "{}\n{}",
+        scene_user_prompt(brief, &settings.doc_skill),
+        notes
+    );
     let services = relative_services(&brief.workspace, &brief.sources);
     let root = PathBuf::from(&brief.workspace);
-    run_turn(
+    let summary = run_turn(
         app,
         settings,
         session,
@@ -1435,7 +1614,8 @@ pub(crate) async fn generate_scene(
         stop,
         services,
     )
-    .await
+    .await?;
+    Ok(summary)
 }
 
 /// Optional quality pass without packing evidence batches.
@@ -1445,6 +1625,8 @@ pub(crate) async fn quality_scene(
     session: &ModelSession,
     brief: &SceneBrief,
     summary: &str,
+    coverage: &str,
+    files: &[String],
     stop: Arc<AtomicBool>,
 ) -> Result<String, String> {
     if !settings.quality_check {
@@ -1456,11 +1638,15 @@ pub(crate) async fn quality_scene(
         &template,
         &[
             ("doc_dir", &brief.doc_dir),
-            ("files", &brief.doc_dir),
+            ("files", &files.join("\n")),
             ("summary", summary),
-            ("coverage", summary),
+            ("coverage", coverage),
             ("index", &format!("{}/", brief.doc_dir)),
         ],
+    );
+    let user = format!(
+        "请核实文档与固定提交是否一致。\n固定源码：{}\n本轮文档变更（相对文档仓）：{}\n生成摘要：{summary}\n已校验的来源及行号：{coverage}\n逐项对照固定提交。有硬伤用 [阻断] 文档位置 → 源码路径@完整SHA:L行号 并说明原因。通过请单独写一行 未发现过时或矛盾。",
+        scene_files_index(brief), files.join("、")
     );
     let root = PathBuf::from(&brief.workspace);
     let services = relative_services(&brief.workspace, &brief.sources);
@@ -1473,11 +1659,54 @@ pub(crate) async fn quality_scene(
         None,
         true,
         system,
-        "请核对本轮文档与固定提交源码，并按规定格式给出质检结论。",
+        &user,
         stop,
         services,
     )
     .await
+}
+
+/// An isolated reader has the same fixed source versions and workspace scope as the writer.
+pub(crate) async fn analyze_sources(
+    app: &AppHandle,
+    settings: &ModelSettings,
+    brief: &SceneBrief,
+    stop: Arc<AtomicBool>,
+    report: TurnReport,
+) -> Result<String, String> {
+    let _permit = loop {
+        cancelled(&stop)?;
+        if let Ok(permit) = READ_SLOTS.try_acquire() {
+            break permit;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    };
+    let mut reader = ModelSession::new(settings);
+    reader.reader = true;
+    reader.report = Some(report);
+    let system="你是工程文档取证子代理。只读探索分配的仓库，追踪真实业务链路、边界和上下游。返回主代理可复查的简明证据、关联文档与未解疑问，每个来源附工作区相对路径@完整SHA:L行号。".to_owned();
+    let user = format!(
+        "场景 {}，日期 {}。按固定提交核实，文件索引仅为线索。{}",
+        brief.kind,
+        brief.date,
+        scene_files_index(brief)
+    );
+    let result = run_turn(
+        app,
+        settings,
+        &reader,
+        Path::new(&brief.workspace),
+        &brief.doc_dir,
+        None,
+        true,
+        system,
+        &user,
+        stop,
+        relative_services(&brief.workspace, &brief.sources),
+    )
+    .await;
+    reader.stop().await;
+    result
 }
 
 pub(crate) async fn generate(
@@ -1794,14 +2023,17 @@ pub(crate) async fn quality(
     quality_verdict(raw, &files, &docs)
 }
 
-/// Persist only canonical references from already verified successful batches.
-/// Call after publication, so drafts and failed reviews never become mapping hints.
+/// Persist only canonical references from already verified successful batches
+/// or engine scene summaries. Call after publication, so drafts and failed
+/// reviews never become mapping hints.
 pub(crate) fn persist_references(
     project_id: &str,
     workspace: &Path,
+    engine_root: &Path,
     doc_dir: &str,
     batches: &[Batch],
     summaries: &[String],
+    sources: &[SceneSource],
 ) -> Result<(), String> {
     let mut refs = Vec::new();
     let mut docs = HashMap::new();
@@ -1844,11 +2076,66 @@ pub(crate) fn persist_references(
             });
         }
     }
+    // Engine scene runs clear batches; accept citations whose SHA matches a
+    // scene source without requiring a host file whitelist.
+    if batches.is_empty() && !sources.is_empty() {
+        for summary in summaries {
+            for (section, row) in sections(summary).filter(|(section, _)| *section == "代码引用") {
+                let Some((source, doc)) = arrow(row) else {
+                    continue;
+                };
+                let Some((path, sha, from, end)) = citation(source) else {
+                    continue;
+                };
+                let Some((scene, repo_rel)) = scene_citation_path(engine_root, path, sha, sources) else {
+                    continue;
+                };
+                let prefix = workspace.strip_prefix(engine_root).ok()
+                    .map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+                let doc = doc.strip_prefix(&format!("{prefix}/")).unwrap_or(doc);
+                let text = docs.entry(doc).or_insert_with(|| {
+                    document_target(workspace, doc_dir, doc)
+                        .and_then(|path| fs::read_to_string(path).map_err(|e| e.to_string()))
+                        .unwrap_or_default()
+                });
+                if text.is_empty() || !document_has_citation(text, source, usize::MAX) {
+                    continue;
+                }
+                refs.push(DocgenReference {
+                    project_id: project_id.into(),
+                    repo: scene.path.clone(),
+                    sha: sha.into(),
+                    source_path: repo_rel,
+                    symbol: format!("L{from}-L{end}"),
+                    doc_path: doc.into(),
+                    section: section.into(),
+                });
+            }
+        }
+    }
     if refs.is_empty() {
         Ok(())
     } else {
         wecom_docgen::upsert_references(refs)
     }
+}
+
+fn scene_citation_path<'a>(
+    root: &Path,
+    path: &str,
+    sha: &str,
+    sources: &'a [SceneSource],
+) -> Option<(&'a SceneSource, String)> {
+    let path = path.strip_prefix("./").unwrap_or(path);
+    let matches = sources.iter().filter(|source| source.sha == sha);
+    let mut candidates = matches.clone();
+    let first = candidates.next()?;
+    let explicit = matches.filter_map(|source| {
+        let prefix = Path::new(&source.path).strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+        let rel = path.strip_prefix(&format!("{prefix}/"))?;
+        Some((source, rel.to_owned()))
+    }).max_by_key(|(source, _)| source.path.len());
+    explicit.or_else(|| candidates.next().is_none().then(|| (first, path.to_owned())))
 }
 
 #[cfg(test)]
@@ -1888,6 +2175,70 @@ mod tests {
                 "{kind}"
             );
         }
+        let incremental = scene_user_prompt(
+            &SceneBrief {
+                kind: "incremental".into(),
+                ..Default::default()
+            },
+            "reverse-doc",
+        );
+        assert!(
+            incremental.contains("全部有变更的来源仓都核实")
+                && incremental.contains("禁止用「线索未核实」跳过"),
+            "{incremental}"
+        );
+    }
+
+    #[test]
+    fn classify_change_kind_separates_build_and_code_paths() {
+        assert_eq!(classify_change_kind(&[]), "none");
+        assert_eq!(classify_change_kind(&["pom.xml".into()]), "build");
+        assert_eq!(
+            classify_change_kind(&["src/Service.java".into()]),
+            "code"
+        );
+        assert_eq!(
+            classify_change_kind(&["pom.xml".into(), "src/Service.java".into()]),
+            "mixed"
+        );
+    }
+
+    #[test]
+    fn scene_prompt_indexes_every_changed_source_without_path_whitelist() {
+        let brief = SceneBrief {
+            kind: "incremental".into(),
+            sources: vec![
+                SceneSource {
+                    path: r"D:\prod\parent-pom".into(),
+                    branch: "main".into(),
+                    sha: "aaa".into(),
+                    base: Some("bbb".into()),
+                    change_files: vec!["pom.xml".into(); 80],
+                    commits: vec!["aaa".into()],
+                    commit_subjects: vec!["chore: bump parent".into()],
+                    change_kind: "build".into(),
+                },
+                SceneSource {
+                    path: r"D:\prod\orders-service".into(),
+                    branch: "main".into(),
+                    sha: "ccc".into(),
+                    base: Some("ddd".into()),
+                    change_files: vec!["src/Invoice.java".into()],
+                    commits: vec!["ccc".into()],
+                    commit_subjects: vec!["feat: 上线发票导出".into()],
+                    change_kind: "code".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let prompt = scene_user_prompt(&brief, "reverse-doc");
+        assert!(prompt.contains("parent-pom") && prompt.contains("orders-service"), "{prompt}");
+        assert!(prompt.contains("feat: 上线发票导出"), "{prompt}");
+        assert!(prompt.contains("files=80") && prompt.contains("kind=build"), "{prompt}");
+        assert!(
+            prompt.contains("索引不是白名单") && !prompt.contains("可截断，非白名单"),
+            "{prompt}"
+        );
     }
 
     struct Workspace(PathBuf);
@@ -2448,5 +2799,47 @@ mod tests {
         let block = verify("- [阻断] `doc/a.md` → `src/a.rs@abc:L12` · 参数已改").unwrap();
         assert!(quality_blocks(&block));
         assert!(verify("- [阻断] `doc/a.md` → `src/a.rs@abc:L43` · 参数已改").is_err());
+    }
+
+    #[test]
+    fn persist_references_from_scene_sources_without_batches() {
+        let ws = Workspace::new();
+        let citation = "src/Service.java@abcdef12:L2-L4";
+        fs::write(
+            ws.0.join("doc/service.md"),
+            format!("行为说明 `{citation}`。"),
+        )
+        .unwrap();
+        let sources = [SceneSource {
+            path: r"D:\prod\orders-service".into(),
+            branch: "main".into(),
+            sha: "abcdef12".into(),
+            base: Some("bbbbbbbb".into()),
+            change_files: vec!["src/Service.java".into()],
+            commits: vec!["abcdef12".into()],
+            commit_subjects: vec!["feat: service".into()],
+            change_kind: "code".into(),
+        }];
+        let summary = format!(
+            "## 功能点\n- 补充服务说明\n## 代码引用\n- `{citation}` → `doc/service.md`\n## 覆盖\n- orders-service"
+        );
+        let project_id = format!("scene-persist-{}", rand::random::<u64>());
+        persist_references(&project_id, &ws.0, &ws.0, "doc", &[], &[summary], &sources).unwrap();
+        let found = wecom_docgen::load_references()
+            .into_iter()
+            .any(|item| item.project_id == project_id && item.source_path == "src/Service.java");
+        assert!(found, "engine citations should upsert without batch file lists");
+        let mut retained = wecom_docgen::load_references();
+        retained.retain(|item| item.project_id != project_id);
+        if let Some(path) = std::env::var_os("APPDATA").map(|base| {
+            PathBuf::from(base)
+                .join("com.ai-workbench.app")
+                .join("wecom-dsh")
+                .join("docgen-mapping.json")
+        }) {
+            if let Ok(text) = serde_json::to_string_pretty(&retained) {
+                let _ = fs::write(path, text);
+            }
+        }
     }
 }

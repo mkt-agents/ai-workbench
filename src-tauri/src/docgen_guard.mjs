@@ -41,15 +41,9 @@ function strictTarget(root, requested) {
   return target;
 }
 
-// 内置只读 git MCP 的工具（参数由服务自身校验：只读子命令、仓库内路径、输出截断）。
-// 允许它们不等于放开命令：这些工具只会执行 git log/diff/show/blame/status/names。
-const GIT_TOOLS = ['git_log', 'git_diff', 'git_show', 'git_blame', 'git_status', 'git_names'];
-
-function isGitTool(name) {
-  return GIT_TOOLS.some((tool) => name === tool || name.endsWith(`__${tool}`));
-}
-
 export function apply(ctx, config) {
+  // Host-authorized fully qualified ACP names. Bare names and suffixes never identify a server.
+  const mcpTools = new Set(config.mcpTools ?? []);
   const root = fs.realpathSync(config.workspace);
   const doc = config.evidenceDir === undefined ? realTarget(path.join(root, config.docDir)) : strictTarget(root, config.docDir);
   if (!within(root, doc)) throw new Error('Document directory must be inside isolated workspace');
@@ -60,8 +54,7 @@ export function apply(ctx, config) {
   ctx.tools.guard((execution) => {
     const args = execution.arguments ?? {};
     if (args.sandbox_permissions || args.sandbox_mode || args.sandboxMode) return 'Sandbox escalation is forbidden';
-    // 只读 git：让模型自己看完整变更（服务只暴露只读子命令，见 docgen_git_mcp.mjs）。
-    if (isGitTool(execution.name) && !evidence) return;
+    if (!evidence && execution.name.startsWith('mcp__') && mcpTools.has(execution.name)) return;
     if (['read', 'glob', 'grep'].includes(execution.name)) {
       const requested = execution.name === 'read' ? args.file_path : (args.path ?? (evidence ? undefined : '.'));
       if (typeof requested !== 'string' || (evidence && !requested.trim())) return 'Missing read path';
@@ -98,6 +91,6 @@ export function apply(ctx, config) {
   // 宿主在发送模型任务前核对这份回执；插件未加载时 fail-closed。
   if (config.readyFile) {
     fs.writeFileSync(config.readyFile, JSON.stringify({ workspace: config.workspace, docDir: config.docDir,
-      readonly: config.readonly, evidenceDir: config.evidenceDir }));
+      readonly: config.readonly, mcpTools: config.mcpTools, evidenceDir: config.evidenceDir }));
   }
 }

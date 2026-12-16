@@ -3,6 +3,14 @@
 
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
+    if let [_, flag, key] = args.as_slice() {
+        if flag == "--docgen-readonly-mcp" {
+            if ai_workbench::run_docgen_stdio_bridge(&key.to_string_lossy()).is_err() {
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
     if let Some(index) = args.iter().position(|arg| arg == "--wecom-business-mcp") {
         let result = args
             .get(index + 1)

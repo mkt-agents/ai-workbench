@@ -574,13 +574,21 @@ pub async fn wecom_dsh_models(
         }
         (Arc::clone(&bot.dsh), false)
     };
-    let catalog = engine.models(refresh.unwrap_or(false)).await;
+    let force = refresh.unwrap_or(false);
+    let catalog = if force {
+        engine.models(true).await
+    } else if let Some(cached) = engine.cached_models().await {
+        Ok(cached)
+    } else {
+        // Cache miss: never hydrate an older workspace probe via models(false).
+        engine.models(true).await
+    }?;
     // 文档更新那套引擎平时不常驻：只是设置页要看列表，列完就关，别留一个 node 吃内存。
     // 正在跑更新时不能关（会把那一轮掐掉）。
     if stop_after && !crate::wecom_docgen::is_running() {
         engine.stop().await;
     }
-    catalog
+    Ok(catalog)
 }
 
 /// 重新镜像 DSH 的 profile（把 web 的组合带到 acp），然后重连引擎让新配置生效。
@@ -953,30 +961,6 @@ pub struct DocgenApplyRequest {
     pub auto_push: bool,
 }
 
-/// 文档引擎下发的 MCP 列表：用户勾选的服务 + 内置只读 git（受 `git_tools` 控制）。
-///
-/// 内置 git 服务让模型自己查完整 diff / 历史；生成失败只让这一轮少个工具，
-/// 不影响配置保存。
-fn effective_docgen_mcp(
-    docgen: &crate::wecom_docgen::DocgenConfig,
-) -> Vec<crate::mcp::McpServerSpec> {
-    let mut specs = docgen.mcp_specs.clone();
-    if docgen.git_tools && !docgen.workspace.trim().is_empty() {
-        match crate::wecom_dsh::ensure_docgen_git_mcp_spec(&docgen.workspace) {
-            Ok(spec) => {
-                specs.retain(|s| !s.name.eq_ignore_ascii_case(&spec.name));
-                specs.push(spec);
-                crate::wecom_log::write("docgen", "builtin git MCP 已下发（6 个只读工具）");
-            }
-            Err(e) => crate::wecom_log::write(
-                "docgen",
-                &format!("builtin git MCP 不可用（本轮无 git 工具）：{e}"),
-            ),
-        }
-    }
-    specs
-}
-
 #[tauri::command]
 pub async fn wecom_docgen_apply(
     state: State<'_, WecomState>,
@@ -1056,7 +1040,8 @@ pub async fn wecom_docgen_apply(
             .await;
         // MCP 默认关；开启时只下发用户勾选的服务（服务级白名单，fail-closed）。
         // 只读 git 是内置能力（受 git_tools 控制），不占用户白名单。
-        runtime.docgen_dsh.set_mcp(effective_docgen_mcp(&docgen)).await;
+        runtime.docgen_dsh.set_docgen_mcp(&docgen.workspace, docgen.git_tools,
+            if docgen.mcp_enabled { docgen.mcp_specs.clone() } else { Vec::new() }).await?;
     }
     *runtime.docgen.lock().await = docgen;
     crate::wecom_log::write("docgen", "config applied from reverse-doc page");
@@ -1605,7 +1590,8 @@ pub(crate) async fn apply_bot_runtime(
         )
         .await;
     // MCP 沿用「逆向工程」页配置的白名单（默认关 = 空）+ 内置只读 git。
-    runtime.docgen_dsh.set_mcp(effective_docgen_mcp(&prev_docgen)).await;
+    runtime.docgen_dsh.set_docgen_mcp(&docgen_workspace, prev_docgen.git_tools,
+        if prev_docgen.mcp_enabled { prev_docgen.mcp_specs.clone() } else { Vec::new() }).await?;
 
     if !req.enabled {
         if delta.retire {

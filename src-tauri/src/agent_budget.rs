@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// expensive, and a small local model degrades far earlier than its window.
 pub(crate) const CONTEXT_TOKENS: usize = 48_000;
 /// Tokens always left for the model's own answer.
-const ANSWER_RESERVE: usize = 8_000;
+pub(crate) const ANSWER_RESERVE: usize = 8_000;
 /// Newest user turns that level 2 never drops.
 pub(crate) const KEEP_ROUNDS: usize = 6;
 /// Level 1 never shrinks a tool result below this (it would stop being useful).

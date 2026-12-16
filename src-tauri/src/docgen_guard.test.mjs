@@ -23,11 +23,17 @@ test('document guard allows only scoped writes and readonly review', () => {
     assert.ok(check('write', { file_path: 'docs/a.md' }));
     assert.ok(check('write', { file_path: 'doc/.git/config' }));
     for (const name of ['bash', 'pwsh', 'apply_patch', 'subagent', 'unknown']) assert.ok(check(name));
-    // 只读 git MCP：这些工具放行（服务自身只读），其余 git 名字/命令仍拒绝。
-    for (const name of ['git_log', 'git_diff', 'git_show', 'git_blame', 'git_status', 'git_names']) {
-      assert.equal(check(name, { range: 'a..b' }), undefined, name);
-      assert.equal(check(`mcp__docgen-git__${name}`, {}), undefined, `${name} 命名空间`);
+    const git = ['git_log', 'git_diff', 'git_show', 'git_file', 'git_blame', 'git_status', 'git_names'];
+    for (const name of git) assert.ok(check(`mcp__docgen-git__${name}`));
+    const mcpTools = [...git.map((name) => `mcp__docgen-git__${name}`), 'mcp__docs__search'];
+    apply(ctx, { workspace: root, docDir: 'doc', readonly: true, mcpTools });
+    for (const name of git) {
+      assert.ok(check(name));
+      assert.ok(check(`mcp__other__${name}`));
+      assert.equal(check(`mcp__docgen-git__${name}`), undefined);
     }
+    assert.equal(check('mcp__docs__search'), undefined);
+    assert.ok(check('mcp__docs__save'));
     assert.ok(check('git_push'));
     assert.ok(check('mcp__docgen-git__git_commit'));
     assert.ok(check('write', { file_path: 'doc/a.md', sandbox_permissions: 'require_escalated' }));

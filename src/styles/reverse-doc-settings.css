@@ -1,0 +1,110 @@
+.modal.modal-lg.rd-settings-modal {
+  width: clamp(960px, 82vw, 1080px);
+  max-width: var(--modal-max-vw);
+  height: 88vh;
+  max-height: 88vh;
+}
+
+.rd-settings-modal > .modal-title-row {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.rd-settings-modal > .modal-actions {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+.rd-settings-modal .rd-settings-tab {
+  padding: var(--space-3);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+@media (min-width: 621px) {
+  .rd-settings-modal .rd-settings-nav { width: clamp(152px, 18vw, 195px); }
+}
+.rd-settings-modal :is(.rd-settings-body, .rd-engine-panel, .rd-engine-group) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+.rd-settings-modal .rd-engine-group { padding: var(--space-4); }
+.rd-settings-modal .rd-engine-toggles .rd-toggle-row small { color: var(--text-2); }
+.rd-settings-modal .rd-prompt-editor textarea {
+  height: clamp(245px, 38vh, 490px);
+  resize: vertical;
+  font: 12.5px/1.8 var(--font-mono);
+}
+.rd-settings-modal .rd-prompt-tabs button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+.rd-settings-modal .rd-documentation-fields > :first-child { grid-column: auto; }
+.rd-output-path,
+.rd-settings-note,
+.rd-model-valid,
+.rd-tools-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 11.5px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.rd-output-path {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--accent-dim);
+  color: var(--accent-strong);
+}
+.rd-output-path code { font-family: var(--font-mono); }
+.rd-output-path > :is(svg, span), .rd-settings-note svg { flex: none; }
+.rd-source-tools { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.rd-source-tools .input-field { flex: 1 1 155px; min-width: 0; }
+.rd-source-tools .input-field:first-child { flex-grow: 2; }
+.rd-settings-modal :is(.rd-source, .rd-source-columns) {
+  grid-template-columns: minmax(0, 1fr) 18% 28% 30px;
+}
+.rd-source-cursor { color: var(--text-2); font-size: 11px; overflow-wrap: anywhere; }
+.rd-source-cursor code { font: 11px var(--font-mono); }
+.rd-model-valid { color: var(--green); }
+.rd-settings-summary,
+.rd-next-times {
+  display: grid;
+  gap: var(--space-2);
+  color: var(--text-2);
+  line-height: 1.65;
+}
+.rd-settings-summary button { justify-self: start; color: var(--accent-strong); }
+.rd-next-times ol {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  gap: var(--space-2);
+}
+.rd-next-times li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  color: var(--text-0);
+  background: var(--overlay-2);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+}
+.rd-next-times li svg { color: var(--accent); flex: none; }
+.rd-tools-check { flex-wrap: wrap; }
+.rd-tools-check > :is(div, p) { flex-basis: 100%; }
+.rd-settings-modal .cap-picker { min-width: 0; overflow-wrap: anywhere; }
+.rd-settings-modal .im-choice { min-width: 0; white-space: normal; }
+@container rd-settings (max-width: 490px) {
+  .rd-settings-modal :is(.rd-source, .rd-source-columns) { grid-template-columns: minmax(0, 1fr) auto; }
+  .rd-settings-modal .rd-source-identity { grid-column: auto; }
+  .rd-settings-modal .rd-source-columns > span { display: none; }
+  .rd-settings-modal .rd-source-columns > small { grid-column: 1 / -1; }
+  .rd-settings-modal .rd-source > .rd-field > span { display: block; }
+  .rd-settings-modal .rd-source { align-items: end; }
+  .rd-settings-modal .rd-source .btn { justify-self: end; width: 32px; }
+  .rd-settings-modal .rd-engine-group { padding: var(--space-2); }
+  .rd-output-path { flex-wrap: wrap; }
+  .rd-output-path code { flex-basis: 100%; }
+}

@@ -237,6 +237,7 @@ fn usages(
         if config["mcpEnabled"] != false {
             for server in servers.iter().filter(|s| {
                 s["enabled"] == true
+                    && config["mcpServerIds"].as_array().is_none_or(|ids| ids.contains(&s["id"]))
                     && !text(s, "name").is_empty()
                     && !text(s, "command").is_empty()
             }) {
@@ -442,16 +443,22 @@ fn mutate(
                 .map_err(|e| e.to_string())?;
             }
         }
-        if req.kind == "skill" {
+        if matches!(req.kind.as_str(), "skill" | "mcp") {
             for mut project in json_rows(&tx, "reverse_doc_projects", "data")? {
-                if project["config"]["docSkill"] == req.id {
+                if req.kind == "mcp" && contains(&project["config"], field, &req.id) {
+                    if let Some(ids) = project["config"][field].as_array_mut() {
+                        ids.retain(|v| v.as_str() != Some(&req.id));
+                    }
+                } else if req.kind == "skill" && project["config"]["docSkill"] == req.id {
                     project["config"]["docSkill"] = json!("reverse-doc");
-                    tx.execute(
-                        "UPDATE reverse_doc_projects SET data=?2 WHERE id=?1",
-                        params![text(&project["config"], "id"), project.to_string()],
-                    )
-                    .map_err(|e| e.to_string())?;
+                } else {
+                    continue;
                 }
+                tx.execute(
+                    "UPDATE reverse_doc_projects SET data=?2 WHERE id=?1",
+                    params![text(&project["config"], "id"), project.to_string()],
+                )
+                .map_err(|e| e.to_string())?;
             }
         }
     } else {

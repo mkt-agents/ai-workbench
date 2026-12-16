@@ -393,6 +393,18 @@
   overscroll-behavior: contain;
 }
 
+/* 每组包一层，sticky 标题的包含块就是本组，不会贴在整表顶部 */
+.mp-group-block {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+/* 每组之间一条发丝线，分组读起来才是一段一段的 */
+.mp-group-block:not(:first-child) {
+  margin-top: 3px;
+  border-top: 1px solid var(--border-subtle);
+}
+
 /* 分组标题：吸顶 + 该组条数；比选项轻一档，但仍要读得清（原生弹层的分组行对比度是 0） */
 .mp-group {
   position: sticky;
@@ -415,11 +427,6 @@
   color: var(--text-3);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-}
-/* 每组之间一条发丝线，分组读起来才是一段一段的 */
-.mp-group:not(:first-child) {
-  margin-top: 3px;
-  border-top: 1px solid var(--border-subtle);
 }
 
 .mp-option {

@@ -49,6 +49,54 @@ const MENU_MARGIN = 8;
 const MENU_MIN_WIDTH = 320;
 const MENU_MAX_HEIGHT = 360;
 
+type OptionRow = Extract<Row, { type: "option" }>;
+
+/** Wrap each group so sticky headers are scoped to that block, not the whole list. */
+function renderGroupedBlocks(
+  rows: Row[],
+  renderOption: (row: OptionRow, index: number) => ReactNode,
+): ReactNode[] {
+  const blocks: ReactNode[] = [];
+  let index = 0;
+  while (index < rows.length) {
+    const row = rows[index];
+    if (row.type === "group") {
+      const header = row;
+      const options: { row: OptionRow; index: number }[] = [];
+      index += 1;
+      while (index < rows.length && rows[index].type === "option") {
+        options.push({ row: rows[index] as OptionRow, index });
+        index += 1;
+      }
+      blocks.push(
+        <div key={header.key} className="mp-group-block">
+          <div className="mp-group">
+            <span className="mp-group-name">{header.label}</span>
+            <span className="mp-group-count">{header.count}</span>
+          </div>
+          {options.map((item) => renderOption(item.row, item.index))}
+        </div>,
+      );
+      continue;
+    }
+    const options: { row: OptionRow; index: number }[] = [];
+    while (index < rows.length && rows[index].type === "option") {
+      options.push({ row: rows[index] as OptionRow, index });
+      index += 1;
+    }
+    if (!options.length) {
+      index += 1;
+      continue;
+    }
+    blocks.push(
+      <div key={`loose-${options[0].index}`} className="mp-group-block">
+        {options.map((item) => renderOption(item.row, item.index))}
+      </div>,
+    );
+  }
+  return blocks;
+}
+
 /**
  * 分组单选（自绘列表）。
  *
@@ -90,6 +138,8 @@ export default function GroupedSelect({
   const listRef = useRef<HTMLDivElement | null>(null);
   const optionRefs = useRef(new Map<string, HTMLButtonElement>());
   const updatePosRef = useRef<() => void>(() => {});
+  /** Scroll only on open / keyboard — mouse hover must not fight the wheel. */
+  const scrollActiveRef = useRef(false);
 
   const known = useMemo(
     () => groups.some((group) => group.options.some((option) => option.value === value)),
@@ -135,6 +185,7 @@ export default function GroupedSelect({
     if (!open) return;
     const hit = rows.findIndex((row) => row.type === "option" && !row.option.disabled && row.option.value === value);
     const first = rows.findIndex((row) => row.type === "option" && !row.option.disabled);
+    scrollActiveRef.current = true;
     setActive(hit >= 0 ? hit : first);
   }, [open, rows, value]);
 
@@ -212,7 +263,8 @@ export default function GroupedSelect({
   }, [disabled]);
 
   useEffect(() => {
-    if (!open || active < 0) return;
+    if (!open || active < 0 || !scrollActiveRef.current) return;
+    scrollActiveRef.current = false;
     const row = rows[active];
     if (!row || row.type !== "option") return;
     optionRefs.current.get(row.key)?.scrollIntoView({ block: "nearest" });
@@ -252,18 +304,21 @@ export default function GroupedSelect({
       event.preventDefault();
       event.stopPropagation();
       const step = event.key === "ArrowDown" ? 1 : -1;
+      scrollActiveRef.current = true;
       setActive(at < 0 ? stops[0] : stops[(at + step + stops.length) % stops.length]);
       return;
     }
     if (event.key === "Home" && event.target !== searchRef.current) {
       event.preventDefault();
       event.stopPropagation();
+      scrollActiveRef.current = true;
       setActive(stops[0]);
       return;
     }
     if (event.key === "End" && event.target !== searchRef.current) {
       event.preventDefault();
       event.stopPropagation();
+      scrollActiveRef.current = true;
       setActive(stops[stops.length - 1]);
       return;
     }
@@ -311,15 +366,7 @@ export default function GroupedSelect({
             <div ref={listRef} id={menuId} className="mp-list" role="listbox" tabIndex={searchable ? -1 : 0} aria-label={ariaLabel ?? searchPlaceholder}
               aria-activedescendant={!searchable && active >= 0 ? `${menuId}-option-${active}` : undefined}>
               {rows.length === 0 ? <p className="mp-empty">{emptyLabel}</p> : null}
-              {rows.map((row, index) => {
-                if (row.type === "group") {
-                  return (
-                    <div key={row.key} className="mp-group">
-                      <span className="mp-group-name">{row.label}</span>
-                      <span className="mp-group-count">{row.count}</span>
-                    </div>
-                  );
-                }
+              {renderGroupedBlocks(rows, (row, index) => {
                 const selected = row.option.value === value;
                 const classes = ["mp-option", index === active ? "is-active" : "", selected ? "is-selected" : ""]
                   .filter(Boolean)
@@ -339,7 +386,11 @@ export default function GroupedSelect({
                       if (node) optionRefs.current.set(row.key, node);
                       else optionRefs.current.delete(row.key);
                     }}
-                    onMouseEnter={() => { if (!row.option.disabled) setActive(index); }}
+                    onMouseEnter={() => {
+                      if (row.option.disabled) return;
+                      scrollActiveRef.current = false;
+                      setActive(index);
+                    }}
                     onClick={() => choose(row.option.value)}
                   >
                     {row.option.icon && <span className="mp-option-icon" aria-hidden>{row.option.icon}</span>}

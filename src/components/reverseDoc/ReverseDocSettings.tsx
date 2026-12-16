@@ -2,15 +2,16 @@ import Select from "../Select";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { Bell, Clock3, Cpu, FileText, FolderOpen, GitBranch, Loader2, Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
+import { Bell, Blocks, CheckCircle2, Clock3, Cpu, FileText, FolderOpen, GitBranch, Loader2, Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
 import { useGlobalStore } from "../../core/store";
 import { isPathUnder, normalizePath, projectNameFromPath } from "../../core/pathUtils";
 import { invocations } from "../../core/store/invocations";
 import type { DshModelCatalog, GitScannedRepo } from "../../core/types";
 import { useInvokeErrorTranslator } from "../../hooks/useInvokeError";
 import { resolveSceneModel } from "../../lib/aiSceneModels";
+import { dshModelAvailable, dshModelName, selectedDshModel } from "../../lib/im/engineModels";
 import {
-  REVERSE_DOC_SCAN_DEPTH, formatReverseDocDshModel, reverseDoc, reverseDocPathKey, scanReverseDocParent, WEBHOOK_SERVICES,
+  REVERSE_DOC_SCAN_DEPTH, formatReverseDocDate, formatReverseDocDshModel, reverseDoc, reverseDocEngineWorkspace, reverseDocPathKey, scanReverseDocParent, WEBHOOK_SERVICES,
   type ReverseDocConfig, type ReverseDocProject, type ReverseDocPromptDefaults, type ReverseDocSource, type WebhookService,
 } from "../../lib/reverseDoc";
 import { DOCGEN_PROMPT_CHAR_CAP, normalizeDocgenPrompt, protectSecret } from "../../lib/wecomChannel";
@@ -19,7 +20,7 @@ import GroupedSelect, { type GroupedSelectGroup } from "../GroupedSelect";
 import ReverseDocRepoPicker from "./ReverseDocRepoPicker";
 import ReverseDocWebhookField from "./ReverseDocWebhookField";
 import CapabilityResourcePicker from "../capabilities/CapabilityResourcePicker";
-import { openCapabilityCenter } from "../../lib/capabilities/navigation";
+import "../../styles/reverse-doc-settings.css";
 import { useConfirm } from "../ConfirmModal";
 
 type WebhookEdits = Partial<Record<WebhookService, string>>;
@@ -31,8 +32,9 @@ function settingsPayload(config: ReverseDocConfig, defaults: ReverseDocPromptDef
     const value = normalizeDocgenPrompt(promptEdits[key] ?? config[key]);
     return value === normalizeDocgenPrompt(defaults?.[key]) ? "" : value;
   };
+  const { mcpServerIds, parallelAnalysis, autoRepair, ...rest } = config;
   return {
-    ...config,
+    ...rest,
     name: config.name.trim(),
     docDir: config.docDir.trim(),
     cron: config.cron.trim(),
@@ -44,6 +46,9 @@ function settingsPayload(config: ReverseDocConfig, defaults: ReverseDocPromptDef
     mcpEnabled: config.mcpEnabled !== false,
     gitTools: config.gitTools !== false,
     autoPush: Boolean(config.autoPush),
+    mcpServerIds: mcpServerIds ?? [],
+    parallelAnalysis: parallelAnalysis !== false,
+    autoRepair: autoRepair !== false,
     systemPrompt: prompt("systemPrompt"),
     qualityPrompt: prompt("qualityPrompt"),
     webhooks: Object.fromEntries(WEBHOOK_SERVICES.map((service) =>
@@ -54,6 +59,8 @@ function settingsPayload(config: ReverseDocConfig, defaults: ReverseDocPromptDef
 const SECTIONS = [
   { id: "repositories", icon: GitBranch },
   { id: "engine", icon: Cpu },
+  { id: "agent", icon: Blocks },
+  { id: "prompts", icon: FileText },
   { id: "schedule", icon: Clock3 },
   { id: "delivery", icon: Bell },
 ] as const;
@@ -81,10 +88,11 @@ function Toggle({ label, hint, checked, disabled, onChange }: {
   );
 }
 
-function BranchField({ path, label, accessibleLabel, value, onChange, placeholder }: {
+function BranchField({ path, disabled, label, accessibleLabel, value, onChange, placeholder }: {
   path: string;
   label: string;
   accessibleLabel?: string;
+  disabled: boolean;
   value: string;
   onChange: (branch: string) => void;
   placeholder?: string;
@@ -94,23 +102,80 @@ function BranchField({ path, label, accessibleLabel, value, onChange, placeholde
   useEffect(() => {
     let current = true;
     setBranches([]);
-    if (path) {
+    if (path && !disabled) {
       void invocations.invokeGitListBranches(path).then((next) => {
         if (current) setBranches([...new Set([...next.local, ...next.remote])]);
       }, () => { /* Branch can still be entered manually. */ });
     }
     return () => { current = false; };
-  }, [path]);
+  }, [path, disabled]);
   return (
     <Field label={label}>
-      <input className="input-field rd-code" aria-label={accessibleLabel} value={value} list={listId} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} />
+      <input className="input-field rd-code" disabled={disabled} aria-label={accessibleLabel} value={value} list={listId} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} />
       <datalist id={listId}>{branches.map((branch) => <option key={branch} value={branch} />)}</datalist>
     </Field>
   );
 }
 
-export default function ReverseDocSettings({ initial: loadedInitial, configFingerprint, initialSection, busy: externalBusy, onClose, onSaving, onSaved }: {
+function SchedulePreview({ time, cron }: { time: string; cron: string }) {
+  const { t, i18n } = useTranslation("reverseDoc");
+  const describeError = useInvokeErrorTranslator();
+  const [times, setTimes] = useState<string[]>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    setTimes(undefined);
+    setError("");
+    const timer = setTimeout(() => {
+      void reverseDoc.schedulePreview(time, cron).then((next) => {
+        if (active) setTimes(next);
+      }, (raw) => {
+        if (active) setError(describeError(raw) || t("settings.invalidSchedule"));
+      });
+    }, 280);
+    return () => { active = false; clearTimeout(timer); };
+  }, [time, cron, describeError, t]);
+  return <div className="rd-next-times" role="status">
+    <h3>{t("settings.preview")}</h3>
+    {error ? <p className="rd-engine-catalog-error">{error}</p>
+      : !times ? <Loader2 size={15} className="spin" />
+      : times.length ? <ol>{times.slice(0, 3).map(value => <li key={value}><Clock3 size={14} /><time dateTime={value}>{formatReverseDocDate(value, i18n.language)}</time></li>)}</ol>
+      : <p className="rd-muted">{t("settings.noUpcoming")}</p>}
+  </div>;
+}
+
+function CheckTools({ ids }: { ids: string[] }) {
+  const { t } = useTranslation("reverseDoc");
+  const describeError = useInvokeErrorTranslator();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<Record<string, string[]>>();
+  const check = async () => {
+    setLoading(true);
+    setError("");
+    setResult(undefined);
+    try { setResult(await reverseDoc.tools(ids)); }
+    catch (raw) { setError(describeError(raw) || t("error.action")); }
+    finally { setLoading(false); }
+  };
+  return <div className="rd-tools-check">
+    <button type="button" className="btn btn-secondary btn-small" disabled={loading || !ids.length} onClick={() => void check()}>
+      {loading ? <Loader2 size={13} className="spin" /> : <ShieldCheck size={13} />}{t("settings.checkTools")}
+    </button>
+    <span className="rd-muted">{t(!ids.length ? "settings.noneSelected" : "settings.toolsHint")}</span>
+    {error && <p className="rd-engine-catalog-error" role="alert">{error}</p>}
+    {result && <div role="status">{Object.keys(result).length ? Object.entries(result).map(([name, tools]) =>
+      <p key={name}><b>{name}</b> · {tools.join(", ") || t("settings.noTools")}</p>) : t("settings.noTools")}</div>}
+  </div>;
+}
+
+export default function ReverseDocSettings({ initial: loadedInitial, configFingerprint, initialSection, busy: externalBusy,
+  cursors = {}, blockedReason, baselineReady, resume, onClose, onSaving, onSaved }: {
   initial: ReverseDocConfig;
+  cursors?: Record<string, string>;
+  blockedReason?: string;
+  baselineReady?: boolean;
+  resume?: boolean;
   configFingerprint: string;
   initialSection: ReverseDocSettingsSection;
   busy: boolean;
@@ -130,6 +195,10 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
   }));
   const [section, setSection] = useState(initialSection);
   const [draft, setDraft] = useState(initial);
+  const [filter, setFilter] = useState("");
+  const [batchBranch, setBatchBranch] = useState("");
+  const [cronMode, setCronMode] = useState(Boolean(initial.cron.trim()));
+  const [previousCron, setPreviousCron] = useState(initial.cron);
   const [webhookEdits, setWebhookEdits] = useState<WebhookEdits>({});
   const [picking, setPicking] = useState(false);
   const [confirmingClose, setConfirmingClose] = useState(false);
@@ -158,7 +227,16 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
   const notificationId = useId();
   const autoModel = resolveSceneModel("aiHub", models, bindings);
   const dsh = draft.engine === "dsh";
+  const missingDshModel = !!dsh && !!dshCatalog && !!draft.dshModel.trim()
+    && !dshModelAvailable(dshCatalog, draft.dshModel);
   const reposSection = section === "repositories";
+  const matches = (source: ReverseDocSource) => source.path.toLowerCase().includes(filter.trim().toLowerCase());
+  const filtered = draft.sources.filter(matches);
+  const savedBranches = new Map(initial.sources.map(source => [source.path, source.branch.trim()]));
+  const directoryChanged = initial.docDir.trim() !== draft.docDir.trim();
+  const currentModel = draft.modelId ? models.find(model => model.id === draft.modelId) : autoModel;
+  const automaticDsh = dshCatalog && selectedDshModel(dshCatalog, "");
+  const missingModel = dsh ? missingDshModel : !currentModel;
 
   useEffect(() => () => { clearTimeout(saveTimer.current); }, []);
 
@@ -187,7 +265,7 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
     let active = true;
     setDshLoading(true);
     setDshError("");
-    void reverseDoc.dshModels(initial.repoPath, refreshCatalog > 0).then((catalog) => {
+    void reverseDoc.dshModels(reverseDocEngineWorkspace(draft), refreshCatalog > 0).then((catalog) => {
       if (active) setDshCatalog(catalog);
     }, (raw) => {
       if (active) setDshError(describeError(raw) || t("settings.dshCatalogFailed"));
@@ -195,7 +273,7 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
       if (active) setDshLoading(false);
     });
     return () => { active = false; };
-  }, [section, dsh, dshCatalog, initial.repoPath, refreshCatalog, describeError, t]);
+  }, [section, dsh, dshCatalog, draft.workspacePath, draft.repoPath, refreshCatalog, describeError, t]);
 
   const tianjiGroups = new Map<string, GroupedSelectGroup>();
   for (const model of models) {
@@ -219,7 +297,12 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
 
   const payload = settingsPayload(draft, promptDefaults, initial.scheduleTime, promptEdits, webhookEdits);
   // The payload restores an empty time and caps prompts. Keep invalid edits visible until corrected.
-  const missingTime = draft.scheduleEnabled && !payload.cron && !draft.scheduleTime;
+  const emptySchedule = cronMode ? !payload.cron : !draft.scheduleTime;
+  const missingTime = draft.scheduleEnabled && emptySchedule;
+  const scheduleBlock = !draft.scheduleEnabled ? t("settings.paused")
+    : blockedReason ? t("settings.unfinished")
+    : baselineReady === false || directoryChanged ? t("settings.baselineRequired")
+    : missingModel ? t("settings.chooseModel") : "";
   const oversizedPrompt = (["systemPrompt", "qualityPrompt"] as const).find((key) => {
     const value = promptValue(key);
     return value.length > DOCGEN_PROMPT_CHAR_CAP && Array.from(value).length > DOCGEN_PROMPT_CHAR_CAP;
@@ -249,8 +332,7 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
       setConfirmingClose(false);
     }
   };
-  const capabilityReturn = `reverse-docs?project=${encodeURIComponent(initial.id)}&settings=engine`;
-  const manageMcp = async () => { if (await allowManage()) openCapabilityCenter({ kind: "mcp", returnTo: capabilityReturn }); };
+  const capabilityReturn = `reverse-docs?project=${encodeURIComponent(initial.id)}&settings=agent`;
 
   const appendSource = async (path: string) => {
     const { sources, repoPath } = await reverseDoc.inspect(path);
@@ -285,7 +367,7 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
   };
 
   const save = async () => {
-    if (busy || savePending.current || picking || closePending.current || !dirty) return;
+    if (busy || savePending.current || picking || closePending.current || (!dirty && !resume)) return;
     const { name, docDir } = payload;
     if (!name || !docDir || !draft.sources.length) {
       setSection("repositories");
@@ -297,8 +379,13 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
       setError(t("settings.scheduleRequired"));
       return;
     }
-    if (oversizedPrompt) {
+    if (resume && missingModel) {
       setSection("engine");
+      setError(t("settings.chooseModel"));
+      return;
+    }
+    if (oversizedPrompt) {
+      setSection("prompts");
       setPromptTab(oversizedPrompt === "systemPrompt" ? "system" : "quality");
       setError(t("settings.promptTooLong", { count: DOCGEN_PROMPT_CHAR_CAP }));
       return;
@@ -348,22 +435,42 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
                 <Field label={t("field.projectName")}><input className="input-field" value={draft.name} onChange={(event) => patch("name", event.target.value)} /></Field>
                 {draft.workspacePath && <Field label={t("field.workspacePath")}><input readOnly className="input-field rd-code" value={draft.workspacePath} title={draft.workspacePath} /></Field>}
               </div>
+              {blockedReason && <p className="rd-settings-note"><TriangleAlert size={14} />{blockedReason}</p>}
               <div className="rd-documentation-fields">
                 <Field label={t("field.targetRepo")}><input readOnly className="input-field rd-code" value={draft.repoPath} title={draft.repoPath} /></Field>
-                <Field label={t("field.docDir")} hint={t("settings.docDirHint")}><input className="input-field rd-code" value={draft.docDir} placeholder="doc" onChange={(event) => patch("docDir", event.target.value)} /></Field>
+                <Field label={t("field.docDir")}><input disabled={!!blockedReason} className="input-field rd-code" value={draft.docDir} placeholder="doc" onChange={(event) => patch("docDir", event.target.value)} /></Field>
               </div>
+              <div className="rd-output-path">
+                <FolderOpen size={15} /><span>{t("settings.outputPath")}</span>
+                <code>{normalizePath(draft.repoPath)}/{normalizePath(draft.docDir)}</code>
+              </div>
+              {directoryChanged && <p className="rd-settings-note"><TriangleAlert size={14} />{t("settings.resetWarning")}</p>}
               <div className="rd-section-heading rd-settings-source-head">
                 <h3>{t("settings.sources")} <span className="rd-source-count">{draft.sources.length}</span></h3>
-                <button type="button" className="btn btn-secondary btn-small" onClick={() => void addSource()}>
+                <button type="button" className="btn btn-secondary btn-small" disabled={!!blockedReason} onClick={() => void addSource()}>
                   {picking ? <Loader2 className="spin" size={14} /> : <Plus size={14} />}{t("action.addSource")}
                 </button>
+              </div>
+              <div className="rd-source-tools">
+                <input type="search" className="input-field" aria-label={t("settings.filter")} placeholder={t("settings.filter")} value={filter} onChange={event => setFilter(event.target.value)} />
+                {!blockedReason && draft.sources.length > 1 && <>
+                  <input className="input-field rd-code" aria-label={t("settings.batch")} placeholder={t("settings.batch")} value={batchBranch} onChange={event => setBatchBranch(event.target.value)} />
+                  <button type="button" className="btn btn-secondary btn-small" disabled={!filtered.length || !batchBranch.trim()}
+                    onClick={() => patch("sources", draft.sources.map(source => matches(source) ? { ...source, branch: batchBranch.trim() } : source))}>
+                    {t("settings.applyBatch", { count: filtered.length })}
+                  </button>
+                </>}
               </div>
               <div className="rd-sources">
                 <div className="rd-source-columns">
                   <small>{t("settings.sourcesHint")}</small>
+                  <span>{t("settings.cursor")}</span>
                   <span aria-hidden="true">{t("field.sourceBranch")}</span>
                 </div>
-                {draft.sources.map((source, index) => {
+                {!filtered.length && <p className="rd-muted">{t("settings.noSources")}</p>}
+                {filtered.map((source) => {
+                  const cursor = cursors[source.path];
+                  const resets = directoryChanged || savedBranches.get(source.path) !== source.branch.trim();
                   const name = projectNameFromPath(source.path);
                   const displayPath = draft.workspacePath && isPathUnder(source.path, draft.workspacePath)
                     ? normalizePath(source.path).slice(normalizePath(draft.workspacePath).length + 1)
@@ -374,8 +481,11 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
                         <FolderOpen size={15} aria-hidden />
                         <div><b>{name}</b>{displayPath !== name && <code>{displayPath}</code>}</div>
                       </div>
-                      <BranchField path={source.path} label={t("field.sourceBranch")} accessibleLabel={`${t("field.sourceBranch")} · ${name}`} value={source.branch} placeholder={t("defaults.autoBranch")} onChange={(branch) => patch("sources", draft.sources.map((item, at) => at === index ? { ...item, branch } : item))} />
-                      <button type="button" className="btn btn-ghost btn-small" aria-label={t("action.removeSource", { path: source.path })} title={t("action.removeSource", { path: source.path })} disabled={draft.sources.length < 2} onClick={() => patch("sources", draft.sources.filter((_, at) => at !== index))}>
+                      <span className="rd-source-cursor" title={cursor}>
+                        {cursor ? resets ? t("settings.resetCursor") : <code>{cursor.slice(0, 8)}</code> : t("settings.noCursor")}
+                      </span>
+                      <BranchField disabled={!!blockedReason} path={source.path} label={t("field.sourceBranch")} accessibleLabel={`${t("field.sourceBranch")} · ${name}`} value={source.branch} placeholder={t("defaults.autoBranch")} onChange={(branch) => patch("sources", draft.sources.map(item => item === source ? { ...item, branch } : item))} />
+                      <button type="button" className="btn btn-ghost btn-small" aria-label={t("action.removeSource", { path: source.path })} title={t("action.removeSource", { path: source.path })} disabled={!!blockedReason || draft.sources.length < 2} onClick={() => patch("sources", draft.sources.filter(item => item !== source))}>
                         <Trash2 size={14} />
                       </button>
                     </div>
@@ -419,17 +529,20 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
                       value={dsh ? draft.dshModel : draft.modelId}
                       groups={dsh ? (dshCatalog?.groups ?? []).map((group) => ({ key: group.group, label: group.name,
                         options: group.options.map((option) => ({ value: option.value, label: option.name, hint: option.description })) })) : [...tianjiGroups.values()]}
-                      fallbackLabel={!dsh && autoModel ? t("settings.autoModelNamed", { name: autoModel.name || autoModel.model }) : t("defaults.autoModel")}
+                      fallbackLabel={dsh && automaticDsh && dshCatalog ? t("settings.autoModelNamed", { name: dshModelName(automaticDsh, dshCatalog) }) : !dsh && autoModel ? t("settings.autoModelNamed", { name: autoModel.name || autoModel.model }) : t("defaults.autoModel")}
                       staleLabel={dsh ? formatReverseDocDshModel(draft.dshModel) : t("settings.modelUnavailable", { id: draft.modelId })}
                       searchPlaceholder={t("settings.modelSearch")}
                       emptyLabel={dsh && dshLoading ? t("settings.dshCatalogLoading") : t("settings.noMatchingModels")}
                       disabled={busy || picking}
                       onChange={(value) => patch(dsh ? "dshModel" : "modelId", value)}
                     />
-                    {!dsh && !models.length && <p className="rd-engine-hint">{t("settings.noModels")}</p>}
+                    {!dsh && !currentModel && <p className="rd-engine-catalog-error" role="status"><TriangleAlert size={14} />{t(!models.length ? "settings.noModels" : "settings.chooseModel")}</p>}
+                    {dsh && dshError && <p className="rd-engine-hint">{t("settings.dshModelUnverified")}</p>}
+                    {!missingModel && (!dsh || automaticDsh) && <p className="rd-model-valid" role="status"><CheckCircle2 size={14} />{t("settings.catalogMatch")}</p>}
                     {dsh && <>
                       {dshLoading && <p className="rd-engine-hint" role="status"><Loader2 size={12} className="spin" />{t("settings.dshCatalogLoading")}</p>}
                       {dshError && <p className="rd-engine-catalog-error" role="status"><TriangleAlert size={13} /><span>{dshError}</span></p>}
+                      {missingDshModel && <p className="rd-engine-catalog-error" role="status"><TriangleAlert size={13} /><span>{t("settings.dshMissingModel")}</span></p>}
                       {dshCatalog && !dshCatalog.groups.some((group) => group.options.length) && <p className="rd-engine-hint">{t("settings.dshCatalogEmpty")}</p>}
                       {manualDshModel && <input className="input-field rd-code" aria-label={t("settings.manualModel")} placeholder={t("settings.engineDefault")} value={draft.dshModel} onChange={(event) => patch("dshModel", event.target.value)} />}
                     </>}
@@ -437,6 +550,15 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
                 </div>
               </section>
 
+              <div className="rd-settings-summary">
+                <h3>{t("settings.group.capabilities")}</h3>
+                <p>{t(dsh ? "settings.dshCapabilities" : "settings.tianjiCapabilities")}</p>
+                <button type="button" className="rd-model-action" onClick={() => setSection("agent")}><Blocks size={14} />{t("settings.section.agent")}</button>
+              </div>
+            </div>
+          )}
+          {section === "agent" && (
+            <div className="rd-engine-panel">
               <section className="rd-engine-group" aria-labelledby={`${promptId}-caps`}>
                 <h3 id={`${promptId}-caps`} className="rd-engine-group-title">{t("settings.group.capabilities")}</h3>
                 <div className="rd-field rd-skill-field">
@@ -444,14 +566,29 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
                 </div>
                 <div className="rd-engine-toggles">
                   <Toggle label={t("field.gitTools")} hint={t("settings.gitToolsHint")} checked={draft.gitTools !== false} onChange={(value) => patch("gitTools", value)} />
-                  <Toggle label={t("field.mcpEnabled")} hint={t("settings.mcpHint")} checked={draft.mcpEnabled !== false} onChange={(value) => patch("mcpEnabled", value)} />
-                  <button type="button" className="btn btn-secondary btn-small" disabled={busy || picking} onClick={() => void manageMcp()}>{t("settings.manageCapabilities")}</button>
+                  <Toggle label={t("settings.parallel")} hint={t("settings.parallelHint")} checked={draft.parallelAnalysis !== false} onChange={value => patch("parallelAnalysis", value)} />
                 </div>
               </section>
+              <section className="rd-engine-group">
+                <Toggle label={t("field.mcpEnabled")} hint={t("settings.mcpHint")} checked={draft.mcpEnabled !== false} onChange={value => patch("mcpEnabled", value)} />
+                {draft.mcpEnabled !== false && <>
+                  <CapabilityResourcePicker kind="mcp" label={t("settings.projectMcp")} value={draft.mcpServerIds ?? []}
+                    onChange={ids => patch("mcpServerIds", ids)} workspacePath={draft.workspacePath || draft.repoPath}
+                    returnTo={capabilityReturn} disabled={busy || picking} onManage={allowManage} />
+                  <CheckTools key={JSON.stringify(draft.mcpServerIds)} ids={draft.mcpServerIds ?? []} />
+                </>}
+              </section>
+            </div>
+          )}
+          {section === "prompts" && (
+            <div className="rd-engine-panel">
 
               <section className="rd-engine-group" aria-labelledby={`${promptId}-prompts`}>
                 <h3 id={`${promptId}-prompts`} className="rd-engine-group-title">{t("settings.group.prompts")}</h3>
-                <Toggle label={t("field.qualityCheck")} hint={t("settings.qualityHint")} checked={draft.qualityCheck} onChange={(value) => patch("qualityCheck", value)} />
+                <div className="rd-engine-toggles">
+                  <Toggle label={t("field.qualityCheck")} hint={t("settings.qualityHint")} checked={draft.qualityCheck} onChange={(value) => patch("qualityCheck", value)} />
+                  <Toggle label={t("settings.autoRepair")} hint={t("settings.repairHint")} checked={draft.autoRepair !== false} onChange={value => patch("autoRepair", value)} />
+                </div>
                 <div className="rd-prompt-editor">
                   <div className="rd-prompt-tabs" role="tablist" aria-label={t("settings.promptTabs")} onKeyDown={(event) => {
                     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -478,7 +615,7 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
                           <RotateCcw size={13} />{t("settings.promptRestore")}
                         </button>
                       </div>
-                      <textarea className="input-field" aria-label={t(`field.${key}`)} aria-describedby={`${promptId}-${tab}-hint`} rows={9} disabled={!promptDefaults} value={value} placeholder={t("settings.defaultPrompt")} onChange={(event) => setPromptEdits((current) => ({ ...current, [key]: event.target.value }))} />
+                      <textarea className="input-field" aria-label={t(`field.${key}`)} aria-describedby={`${promptId}-${tab}-hint`} rows={15} disabled={!promptDefaults} value={value} placeholder={t("settings.defaultPrompt")} onChange={(event) => setPromptEdits((current) => ({ ...current, [key]: event.target.value }))} />
                       <div className="rd-prompt-footer">
                         <p className="rd-engine-hint" id={`${promptId}-${tab}-hint`}>{t(tab === "system" ? "settings.promptHint" : draft.qualityCheck ? "settings.qualityPromptHint" : "settings.qualityPromptDisabled")}</p>
                         <span className={Array.from(value).length > DOCGEN_PROMPT_CHAR_CAP ? "rd-prompt-limit" : undefined}>{Array.from(value).length.toLocaleString()} / {DOCGEN_PROMPT_CHAR_CAP.toLocaleString()}</span>
@@ -492,8 +629,26 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
           {section === "schedule" && (
             <>
               <Toggle label={t("field.scheduleEnabled")} hint={t("settings.scheduleHint")} checked={draft.scheduleEnabled} onChange={(value) => patch("scheduleEnabled", value)} />
-              <Field label={t("field.scheduleTime")}><input className="input-field rd-code" type="time" value={draft.scheduleTime} disabled={!draft.scheduleEnabled || !!draft.cron.trim()} onChange={(event) => patch("scheduleTime", event.target.value)} /></Field>
-              <Field label={t("field.cron")} hint={t("settings.cronHint")}><input className="input-field rd-code" value={draft.cron} disabled={!draft.scheduleEnabled} placeholder="0 18 * * 1-5" onChange={(event) => patch("cron", event.target.value)} /></Field>
+              <section className="rd-engine-group">
+                <div className="rd-prompt-tabs" role="group" aria-label={t("settings.frequency")}>
+                  <button type="button" aria-pressed={!cronMode} onClick={() => {
+                    if (!cronMode) return;
+                    setPreviousCron(draft.cron);
+                    patch("cron", "");
+                    setCronMode(false);
+                  }}>{t("settings.daily")}</button>
+                  <button type="button" aria-pressed={cronMode} onClick={() => {
+                    if (cronMode) return;
+                    patch("cron", previousCron);
+                    setCronMode(true);
+                  }}>{t("settings.customCron")}</button>
+                </div>
+                {cronMode ? <Field label={t("field.cron")} hint={t("settings.cronHint")}><input className="input-field rd-code" value={draft.cron} placeholder="0 18 * * 1-5" onChange={event => patch("cron", event.target.value)} /></Field>
+                  : <Field label={t("field.scheduleTime")}><input className="input-field rd-code" type="time" value={draft.scheduleTime} onChange={event => patch("scheduleTime", event.target.value)} /></Field>}
+                {emptySchedule ? <p className="rd-settings-note">{t("settings.scheduleRequired")}</p>
+                  : <SchedulePreview time={payload.scheduleTime} cron={payload.cron} />}
+              </section>
+              {scheduleBlock && <div className="rd-settings-note" role="status"><Clock3 size={14} />{scheduleBlock}</div>}
             </>
           )}
           {section === "delivery" && (
@@ -531,8 +686,8 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
         <div className="modal-actions">
           <span className="rd-settings-save-hint" role="status">{t(saveSlow ? "settings.savingHint" : dirty ? "settings.unsaved" : "settings.saveHint")}</span>
           <button type="button" className="btn btn-secondary" onClick={() => void close()} disabled={busy || picking || confirmingClose}>{t("action.close")}</button>
-          <button type="button" className="btn btn-primary" disabled={busy || picking || confirmingClose || !dirty} aria-busy={saving} onClick={() => void save()}>
-            {busy ? <Loader2 size={14} className="spin" /> : <Save size={14} />}{t(saving ? "settings.saving" : "action.save")}
+          <button type="button" className="btn btn-primary" disabled={busy || picking || confirmingClose || (!dirty && !resume)} aria-busy={saving} onClick={() => void save()}>
+            {busy ? <Loader2 size={14} className="spin" /> : <Save size={14} />}{t(saving ? "settings.saving" : resume ? "settings.saveResume" : "action.save")}
           </button>
         </div>
       </div>

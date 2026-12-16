@@ -19,9 +19,13 @@ use crate::git_commands::{git_stdout, resolve_git_workspace};
 use crate::reverse_doc_files::{self as documents, Snapshot};
 use crate::reverse_doc_git::{self as git, Source, SourceSnapshot};
 use crate::reverse_doc_model::{self as model, Batch, ModelSession, ModelSettings, SceneBrief, SceneSource};
-use crate::wecom_docgen::{self, DocgenConfig, WebhookKind};
+use crate::wecom_docgen::{self, WebhookKind};
 use crate::wecom_dsh::{friendly_turn_error, is_transient_turn_error};
 use crate::wecom_orchestrator::WecomAgentConfig;
+
+#[path = "reverse_doc_scene.rs"]
+mod scene;
+use scene::{Coverage, progress};
 
 const TARGET_BRANCH: &str = "docs/reverse-engineering";
 const EVENT: &str = "reverse-doc-updated";
@@ -30,7 +34,8 @@ const BATCH_FILES: usize = 48;
 const BATCH_BYTES: usize = 160_000;
 /// 3 = engine-driven scene runs (no host evidence packing).
 const BATCH_PLAN_VERSION: u32 = 3;
-const CHANGE_HINT_CAP: usize = 120;
+/// Cap only how many commit subjects appear in the scene prompt index.
+const COMMIT_SUBJECT_CAP_PER_SOURCE: usize = 8;
 
 fn default_doc_skill() -> String {
     "reverse-doc".into()
@@ -91,17 +96,7 @@ impl Webhooks {
         Ok(())
     }
 
-    fn notification_config(&self) -> Result<Option<DocgenConfig>, String> {
-        if !self.configured() {
-            return Ok(None);
-        }
-        Ok(Some(DocgenConfig {
-            webhook_url: crate::secret_protect::unprotect_secret(&self.wecom)?,
-            webhook_feishu: crate::secret_protect::unprotect_secret(&self.feishu)?,
-            webhook_dingtalk: crate::secret_protect::unprotect_secret(&self.dingtalk)?,
-            ..Default::default()
-        }))
-    }
+
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -129,6 +124,12 @@ pub(crate) struct ProjectConfig {
     /// Attach enabled MCP servers from the app store.
     #[serde(default = "default_true")]
     mcp_enabled: bool,
+    #[serde(default)]
+    mcp_server_ids: Vec<String>,
+    #[serde(default = "default_true")]
+    parallel_analysis: bool,
+    #[serde(default = "default_true")]
+    auto_repair: bool,
     /// Allow git tools / DSH git MCP during documentation runs.
     #[serde(default = "default_true")]
     git_tools: bool,
@@ -238,6 +239,8 @@ enum Status {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RunView {
+    #[serde(flatten)]
+    execution: Execution,
     id: String,
     kind: Kind,
     status: Status,
@@ -277,10 +280,25 @@ struct RunView {
     /// True for scene/engine-driven runs (no host evidence packing).
     #[serde(default)]
     engine_driven: bool,
+    /// Incremental started with empty project cursors (HEAD seeded, history not scanned).
+    #[serde(default)]
+    started_without_cursors: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Run {
+    #[serde(default)]
+    logs: Vec<String>,
+    #[serde(default)]
+    analysis: BTreeMap<String, String>,
+    #[serde(default)]
+    coverage: Vec<Coverage>,
+    #[serde(default)]
+    deliveries: BTreeMap<String,String>,
+    #[serde(default)]
+    result_summary: String,
+    #[serde(default)]
+    pending_repair: String,
     view: RunView,
     request: Request,
     config: ProjectConfig,
@@ -316,7 +334,25 @@ struct Run {
     started_without_cursors: bool,
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Execution {
+    actual_engine: String,
+    actual_model: String,
+    actual_effort: String,
+    error_kind: String,
+    repair_count: usize,
+    verified_sources: usize,
+    required_sources: usize,
+    summary: String,
+}
+
 impl Run {
+    fn log(&mut self, detail: &str) {
+        if self.logs.len() >= 120 { self.logs.remove(0); }
+        self.logs.push(format!("{}  {}", Local::now().format("%H:%M:%S"), detail.chars().take(240).collect::<String>()));
+    }
+
     fn unfinished(&self) -> bool {
         matches!(
             self.view.status,
@@ -412,6 +448,9 @@ impl Project {
                     if run.engine_driven {
                         view.engine_driven = true;
                     }
+                    if run.started_without_cursors {
+                        view.started_without_cursors = true;
+                    }
                     view
                 })
                 .collect(),
@@ -493,6 +532,7 @@ fn with_db<T>(
     let state = app.state::<crate::DbState>();
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     db_schema(&conn)?;
+    scene::migrate_mcp_selection(&conn)?;
     f(&conn)
 }
 
@@ -536,8 +576,10 @@ fn update_phase(
     detail: &str,
 ) -> Result<(), String> {
     edit_run(app, id, run_id, |run| {
+        progress(app, id, run_id, phase, detail, 0, 0);
         run.view.phase = phase.into();
         run.view.detail = detail.into();
+        run.log(detail);
         Ok(())
     })
 }
@@ -647,6 +689,9 @@ fn new_config(path: &str) -> Result<ProjectConfig, String> {
         quality_check: true,
         doc_skill: default_doc_skill(),
         mcp_enabled: true,
+        mcp_server_ids: Vec::new(),
+        parallel_analysis: true,
+        auto_repair: true,
         git_tools: true,
         schedule_enabled: false,
         schedule_time: "23:00".into(),
@@ -984,12 +1029,55 @@ pub(crate) async fn reverse_doc_projects(app: AppHandle) -> Result<Vec<ProjectVi
 }
 
 #[tauri::command]
+pub(crate) async fn reverse_doc_details(
+    app: AppHandle,
+    project_id: String,
+    run_id: String,
+) -> Result<serde_json::Value, String> {
+    Ok(scene::details(project(&app, &project_id)?.run(&run_id)?))
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_preflight(
+    app: AppHandle,
+    project_id: String,
+) -> Result<String, String> {
+    let cfg = project(&app, &project_id)?.config;
+    scene::preflight(&app, &cfg).await.map(|(_, name)| name)
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_tools(
+    app: AppHandle,
+    ids: Vec<String>,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    scene::tools(&app, ids).await
+}
+
+#[tauri::command]
+pub(crate) async fn reverse_doc_schedule_preview(
+    schedule_time: String,
+    cron: String,
+) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || scene::schedule_preview(schedule_time, cron))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub(crate) async fn reverse_doc_dsh_models(
     path: String,
     refresh: bool,
 ) -> Result<crate::wecom_dsh::DshModelCatalog, String> {
     static CATALOG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let workspace = tokio::task::spawn_blocking(move || git::repo_root(&path))
+    let workspace = tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(&path);
+        if root.is_dir() {
+            Ok(path)
+        } else {
+            git::repo_root(&path)
+        }
+    })
         .await
         .map_err(|error| error.to_string())??;
     let _lease = CATALOG_LOCK.lock().await;
@@ -1348,6 +1436,7 @@ pub(crate) async fn reverse_doc_context(
 fn new_run(config: ProjectConfig, request: Request) -> Run {
     Run {
         view: RunView {
+            execution: Execution::default(),
             id: format!("{:032x}", rand::random::<u128>()),
             kind: request.kind,
             status: Status::Running,
@@ -1378,6 +1467,7 @@ fn new_run(config: ProjectConfig, request: Request) -> Run {
                 String::new()
             },
             engine_driven: true,
+            started_without_cursors: false,
             output_directory: Some(
                 Path::new(&config.repo_path)
                     .join(&config.doc_dir)
@@ -1400,6 +1490,12 @@ fn new_run(config: ProjectConfig, request: Request) -> Run {
         legacy_destinations: BTreeMap::new(),
         batch_plan_version: BATCH_PLAN_VERSION,
         notification_body: String::new(),
+        result_summary: String::new(),
+        pending_repair: String::new(),
+        logs: Vec::new(),
+        analysis: BTreeMap::new(),
+        deliveries: BTreeMap::new(),
+        coverage: Vec::new(),
         scene_brief: None,
         engine_driven: true,
         started_without_cursors: false,
@@ -1527,6 +1623,10 @@ fn spawn_job(guard: JobGuard, run_id: String) {
             let result = guard.terminal(|| {
                 edit_run(&guard.app, &guard.id, &run_id, |run| {
                     run.view.status = status;
+                    if status == Status::Failed {
+                        run.view.execution.error_kind = scene::failure_kind(&run.view.phase, &error).into();
+                    }
+                    run.log(&error);
                     run.view.detail = error;
                     run.view.finished_at = Some(now_text());
                     Ok(())
@@ -1553,6 +1653,19 @@ pub(crate) async fn reverse_doc_retry(
         let current = project.config.clone();
         let run = project.run_mut(&run_id)?;
         if run.view.status == Status::Completed && run.view.notify_status == "fail" {
+            let saved = &mut run.config.webhooks;
+            for (prior, updated) in [
+                (&mut saved.wecom, current.webhooks.wecom),
+                (&mut saved.feishu, current.webhooks.feishu),
+                (&mut saved.dingtalk, current.webhooks.dingtalk),
+            ] {
+                if !prior.is_empty() && !updated.is_empty() {
+                    *prior = updated;
+                } else {
+                    prior.clear();
+                }
+            }
+            run.view.notify_status = "pending".into();
             return Ok(true);
         }
         if !matches!(run.view.status, Status::Failed | Status::Cancelled) {
@@ -1566,7 +1679,14 @@ pub(crate) async fn reverse_doc_retry(
             run.config.system_prompt = current.system_prompt;
             run.config.quality_prompt = current.quality_prompt;
             run.config.quality_check = current.quality_check;
+            run.config.auto_repair = current.auto_repair;
+            run.config.parallel_analysis = current.parallel_analysis;
+            run.config.doc_skill = current.doc_skill;
+            run.config.mcp_enabled = current.mcp_enabled;
+            run.config.mcp_server_ids = current.mcp_server_ids;
+            run.config.git_tools = current.git_tools;
         }
+        run.view.execution.error_kind.clear();
         run.view.status = Status::Running;
         run.view.finished_at = None;
         run.view.detail = "正在恢复任务进度".into();
@@ -1813,6 +1933,21 @@ async fn checkpoint_documents(
         }
         run.latest_documents = Some(latest);
         if let Some((index, summary)) = completed {
+            if run.engine_driven {
+                run.summaries.clear();
+                run.result_summary = summary.clone();
+                run.view.execution.summary = summary
+                    .lines()
+                    .filter(|line| !line.trim().is_empty() && !line.trim().starts_with('#'))
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+                    .chars()
+                    .take(260)
+                    .collect();
+                run.pending_repair.clear();
+                run.view.quality.clear();
+            }
             run.summaries.push(summary);
             run.view.completed_batches = index + 1;
             run.view.completed_files = run
@@ -1863,6 +1998,9 @@ async fn ensure_direct_documents(guard: &JobGuard, run_id: &str) -> Result<Run, 
         let storage = document_storage(app, run_id)?;
         let cfg = run.config.clone();
         let before = tokio::task::spawn_blocking(move || {
+            if cfg.auto_push {
+                git::ensure_publishable(&cfg.repo_path, &cfg.doc_dir)?;
+            }
             documents::snapshot(&cfg.repo_path, &cfg.doc_dir, &storage)
         })
         .await
@@ -2247,7 +2385,12 @@ fn scene_kind(request: &Request) -> String {
     }
 }
 
-fn prepare(project: &Project, run: &Run, flag: &AtomicBool) -> Result<Preparation, String> {
+fn prepare(
+    project: &Project,
+    run: &Run,
+    flag: &AtomicBool,
+    on_source: impl Fn(usize, &str),
+) -> Result<Preparation, String> {
     let cfg = &run.config;
     let request = &run.request;
     let date = request.date_label(&run.view.started_at);
@@ -2262,7 +2405,7 @@ fn prepare(project: &Project, run: &Run, flag: &AtomicBool) -> Result<Preparatio
         brief: SceneBrief {
             kind: scene_kind(request),
             date: date.clone(),
-            doc_dir: cfg.doc_dir.clone(),
+            doc_dir: scene::engine_doc_dir(cfg)?,
             workspace: engine_workspace(cfg),
             sources: Vec::new(),
             change_hints: Vec::new(),
@@ -2270,24 +2413,49 @@ fn prepare(project: &Project, run: &Run, flag: &AtomicBool) -> Result<Preparatio
         },
         skipped: 0,
     };
-    let mut hint_budget = CHANGE_HINT_CAP;
     for source in &cfg.sources {
         if flag.load(Ordering::Acquire) {
             return Err("已停止采集".into());
         }
-        let snapshot = git::resolve_source(source)?;
+        let snapshot = if cfg.git_tools {
+            git::resolve_scene_source(source, true)?
+        } else {
+            git::resolve_source(source)?
+        };
         let same = source.path == cfg.repo_path;
         if same {
             result.base = snapshot.sha.clone();
         }
         let docs = same.then_some(cfg.doc_dir.as_str());
-        let prior = project
-            .cursors
-            .get(&source.path)
-            .filter(|_| project.cursor_branches.get(&source.path) == Some(&source.branch));
+        let stored_cursor = project.cursors.get(&source.path);
+        let branch_matches = project.cursor_branches.get(&source.path) == Some(&source.branch);
+        let prior = stored_cursor.filter(|_| branch_matches);
         let (evidence, base) = match (request.kind, prior) {
-            (Kind::Baseline, _) | (Kind::Incremental, None) => {
-                (git::baseline(&snapshot, docs)?, None)
+            (Kind::Baseline, _) => (git::baseline(&snapshot, docs)?, None),
+            (Kind::Incremental, None) => {
+                if stored_cursor.is_some() && !branch_matches {
+                    let previous = project
+                        .cursor_branches
+                        .get(&source.path)
+                        .map(String::as_str)
+                        .unwrap_or("（未知）");
+                    return Err(format!(
+                        "{} 的采集点分支是「{previous}」，当前来源是「{}」。请重置采集点或改回来源分支，不要当作无采集点重新全量扫描。",
+                        source.path, source.branch
+                    ));
+                }
+                if !project.baseline_ready {
+                    return Err("尚无全量基线：请先生成概览或完整基线，再跑增量更新。".into());
+                }
+                // Seed checkpoints at HEAD only — do not pretend the whole tree is an incremental.
+                (
+                    git::Evidence {
+                        files: Vec::new(),
+                        skipped: 0,
+                        commits: Vec::new(),
+                    },
+                    None,
+                )
             }
             (Kind::Incremental, Some(sha)) => {
                 let evidence = git::incremental(&snapshot, sha, docs).map_err(|error| {
@@ -2308,24 +2476,26 @@ fn prepare(project: &Project, run: &Run, flag: &AtomicBool) -> Result<Preparatio
             }
         };
         result.skipped += evidence.skipped;
-        if change_mode && !evidence.files.is_empty() {
+        if change_mode && (!evidence.files.is_empty() || !evidence.commits.is_empty()) {
             result.brief.has_work = true;
         }
-        let leaf = crate::reverse_doc_domain::source_leaf(&snapshot.path).to_owned();
-        let mut change_files = evidence.files;
-        if change_mode {
-            let take = hint_budget.min(change_files.len());
-            for path in change_files.iter().take(take) {
-                result.brief.change_hints.push(format!("{leaf}/{path}"));
-            }
-            hint_budget = hint_budget.saturating_sub(take);
-            if change_files.len() > take {
-                change_files.truncate(take);
-            }
+        let change_files = if change_mode {
+            evidence.files
         } else {
-            // Baseline: keep a short directory hint only; engine explores freely.
-            change_files.clear();
-        }
+            // Baseline: engine explores freely; host does not ship a path whitelist.
+            Vec::new()
+        };
+        let commit_subjects = if change_mode && !evidence.commits.is_empty() {
+            git::commit_subjects(
+                &snapshot.path,
+                &evidence.commits,
+                COMMIT_SUBJECT_CAP_PER_SOURCE,
+            )
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let change_kind = model::classify_change_kind(&change_files);
         result.brief.sources.push(SceneSource {
             path: snapshot.path.clone(),
             branch: snapshot.branch.clone(),
@@ -2333,8 +2503,11 @@ fn prepare(project: &Project, run: &Run, flag: &AtomicBool) -> Result<Preparatio
             base,
             change_files,
             commits: evidence.commits,
+            commit_subjects,
+            change_kind,
         });
         result.snapshots.push(snapshot);
+        on_source(result.snapshots.len(), &source.path);
     }
     if result.base.is_empty() {
         git::checked_repo_root(&cfg.repo_path)?;
@@ -2428,8 +2601,9 @@ fn mcp_specs_from_rows(rows: Vec<crate::db_commands::SqlRow>) -> Vec<crate::mcp:
 async fn model_settings(app: &AppHandle, config: &ProjectConfig) -> Result<ModelSettings, String> {
     let mcp = if config.mcp_enabled {
         let rows =
-            crate::db_commands::db_load(app.state(), crate::db_commands::DbTable::McpServers).await?;
-        mcp_specs_from_rows(rows)
+            crate::db_commands::db_load(app.state(), crate::db_commands::DbTable::McpServers)
+                .await?;
+        mcp_specs_from_rows(scene::selected_rows(rows, &config.mcp_server_ids))
     } else {
         Vec::new()
     };
@@ -2448,6 +2622,7 @@ async fn model_settings(app: &AppHandle, config: &ProjectConfig) -> Result<Model
             models
                 .iter()
                 .find(|m| matches_id(m, &scene_id))
+                .or_else(|| models.iter().find(|m| m.is_default))
                 .or_else(|| models.first())
                 .ok_or("请在模型广场配置天玑模型，再继续任务")?
         } else {
@@ -2456,19 +2631,24 @@ async fn model_settings(app: &AppHandle, config: &ProjectConfig) -> Result<Model
                 .find(|m| matches_id(m, &config.model_id))
                 .ok_or("项目绑定的模型已不存在，请在项目设置里重新选择")?
         };
-        let fallback = models.iter().find(|m| {
-            m.id != active.id
-                && (m.provider == "anthropic") == (active.provider == "anthropic")
-                && (m.base_url != active.base_url || m.model != active.model)
-                && !m.base_url.trim().is_empty()
-                && !m.model.trim().is_empty()
-        });
-        Some(serde_json::from_value::<WecomAgentConfig>(serde_json::json!({
-            "config": active,
-            "fallbackConfig": fallback,
-            "mcpEnabled": config.mcp_enabled,
-        }))
-        .map_err(|e| e.to_string())?)
+        let fallback = models
+            .iter()
+            .filter(|_| config.model_id.is_empty())
+            .find(|m| {
+                m.id != active.id
+                    && (m.provider == "anthropic") == (active.provider == "anthropic")
+                    && (m.base_url != active.base_url || m.model != active.model)
+                    && !m.base_url.trim().is_empty()
+                    && !m.model.trim().is_empty()
+            });
+        Some(
+            serde_json::from_value::<WecomAgentConfig>(serde_json::json!({
+                "config": active,
+                "fallbackConfig": fallback,
+                "mcpEnabled": config.mcp_enabled,
+            }))
+            .map_err(|e| e.to_string())?,
+        )
     } else {
         None
     };
@@ -2484,7 +2664,7 @@ async fn model_settings(app: &AppHandle, config: &ProjectConfig) -> Result<Model
         mcp_enabled: config.mcp_enabled,
         git_tools: config.git_tools,
         mcp,
-        subagents: false,
+        subagents: config.parallel_analysis,
         agent,
     })
 }
@@ -2502,6 +2682,13 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     let saved = project(app, id)?;
     let mut run = saved.run(run_id)?.clone();
     cancelled(guard)?;
+    // Incrementals may only seed cursors or have no work at all.
+    let early_settings =
+        if run.engine_driven && run.request.kind != Kind::Incremental && !run.prepared {
+            Some(scene::check_model(guard, run_id, &run.config).await?)
+        } else {
+            None
+        };
     if !run.prepared {
         update_phase(
             app,
@@ -2513,14 +2700,33 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
         let prep_run = run.clone();
         let flag = guard.flag.clone();
         let without_cursors = run.request.kind == Kind::Incremental && saved.cursors.is_empty();
-        let inputs = tokio::task::spawn_blocking(move || prepare(&saved, &prep_run, &flag))
-            .await
-            .map_err(|e| e.to_string())??;
+        let reporter = app.clone();
+        let total = prep_run.config.sources.len();
+        let inputs = tokio::task::spawn_blocking(move || {
+            prepare(&saved, &prep_run, &flag, |done, path| {
+                progress(
+                    &reporter,
+                    &prep_run.config.id,
+                    &prep_run.view.id,
+                    "collect",
+                    path,
+                    done,
+                    total,
+                );
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())??;
         run = edit_run(app, id, run_id, |run| {
             run.view.base_sha = Some(inputs.base);
             run.expected_tip = inputs.expected;
             run.view.total_batches = 1;
-            run.view.total_files = inputs.brief.change_hints.len();
+            run.view.total_files = inputs
+                .brief
+                .sources
+                .iter()
+                .map(|source| source.change_files.len())
+                .sum();
             run.view.skipped_files = inputs.skipped;
             run.view.source_heads = inputs
                 .snapshots
@@ -2533,6 +2739,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
             run.engine_driven = true;
             run.view.engine_driven = true;
             run.started_without_cursors = without_cursors;
+            run.view.started_without_cursors = without_cursors;
             run.prepared = true;
             run.batch_plan_version = BATCH_PLAN_VERSION;
             Ok(run.clone())
@@ -2547,7 +2754,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())??;
     cancelled(guard)?;
-    let brief = run
+    let mut brief = run
         .scene_brief
         .clone()
         .ok_or_else(|| "缺少场景说明，请丢弃后重新开始".to_string())?;
@@ -2565,92 +2772,26 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     if run.snapshots.is_empty() {
         return Err("所选版本没有可分析的源码，请检查来源分支或目录".into());
     }
+    // Recompute the path on resume too: old multi-repo scenes stored repo-relative paths.
+    brief.doc_dir = scene::engine_doc_dir(&run.config)?;
     run = ensure_direct_documents(guard, run_id).await?;
-    let settings = model_settings(app, &run.config).await?;
-    let mut session = ModelSession::new(&settings);
+    let settings = match early_settings {
+        Some(settings) => settings,
+        None => scene::check_model(guard, run_id, &run.config).await?,
+    };
+    scene::execute(guard, run_id, &settings, &brief, &mut run).await?;
     cancelled(guard)?;
-    if run.view.completed_batches == 0 {
-        update_phase(
-            app,
-            id,
-            run_id,
-            "generate",
-            "引擎正在探索工作区并更新文档",
-        )?;
-        let result = generate_scene_with_retry(
-            app,
-            guard,
-            id,
-            run_id,
-            &settings,
-            &session,
-            &brief,
-        )
-        .await;
-        if result.is_err() {
-            capture_documents(app, id, run_id).await?;
-        }
-        let (summary, recovered) = result.map_err(|error| {
-            format!(
-                "引擎文档任务失败\n{}\n\n工作区：{}\n文档目录：{}",
-                crate::wecom_dsh::friendly_turn_error(&error),
-                brief.workspace,
-                brief.doc_dir
-            )
-        })?;
-        checkpoint_documents(app, id, run_id, Some((0, summary.clone()))).await?;
-        run.summaries.push(summary);
-        if recovered {
-            update_phase(
-                app,
-                id,
-                run_id,
-                "generate",
-                &format!("引擎回合已恢复，冷却 {TRANSIENT_COOLDOWN_SECS} 秒"),
-            )?;
-            wait_while_running(guard, TRANSIENT_COOLDOWN_SECS).await?;
-        }
-    }
-    cancelled(guard)?;
-    update_phase(app, id, run_id, "quality", "正在核对文档")?;
-    let summary_text = run.summaries.join("\n\n");
-    let quality = model::quality_scene(
-        app,
-        &settings,
-        &session,
-        &brief,
-        &summary_text,
-        guard.flag.clone(),
-    )
-    .await;
-    let quality = resolve_phase_result(quality, guard)?;
-    session.stop().await;
-    edit_run(app, id, run_id, |run| {
-        run.view.quality = quality.clone();
-        Ok(())
-    })?;
-    if model::quality_blocks(&quality) {
-        return Err("质检发现阻断项。生成的文档已保留在文档仓库，可核对后重试质检".into());
-    }
-    if run.request.kind == Kind::Incremental
-        && !project(app, id)?.run(run_id)?.view.files.is_empty()
-    {
+    if run.request.kind == Kind::Incremental && !run.view.files.is_empty() {
         let path = PathBuf::from(&run.config.repo_path);
         let root = path.canonicalize().map_err(|e| e.to_string())?;
         let date = run.request.date_label(&run.view.started_at);
         model::workspace_target(&root, &format!("{}/updates/{date}.md", run.config.doc_dir))?;
         let business = run
-            .summaries
-            .iter()
-            .map(|summary| {
-                summary
-                    .lines()
-                    .take_while(|line| !matches!(line.trim_start(), "## 覆盖" | "## 代码引用"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
+            .result_summary
+            .lines()
+            .take_while(|line| !matches!(line.trim_start(), "## 覆盖" | "## 代码引用"))
             .collect::<Vec<_>>()
-            .join("\n\n");
+            .join("\n");
         documents::append_daily(
             &run.config.repo_path,
             &run.config.doc_dir,
@@ -2671,21 +2812,39 @@ async fn generate_scene_with_retry(
     settings: &ModelSettings,
     session: &ModelSession,
     brief: &SceneBrief,
+    notes: &str,
 ) -> Result<(String, bool), String> {
     let mut attempt = 0_usize;
     let mut recovered = false;
+    let mut segments = 0;
+    let mut context = notes.to_owned();
+    let mut previous = project(app, id)?.run(run_id)?.latest_documents.clone();
     loop {
         cancelled(guard)?;
-        let result = model::generate_scene(
-            app,
-            settings,
-            session,
-            brief,
-            guard.flag.clone(),
-        )
-        .await;
+        let result =
+            model::generate_scene(app, settings, session, brief, &context, guard.flag.clone())
+                .await;
         match result {
             Ok(summary) => return Ok((summary, recovered)),
+            Err(error) if segments < 2 && error.contains("已达到执行上限") => {
+                let saved = capture_documents(app, id, run_id).await?;
+                if previous == saved.latest_documents {
+                    return Err(error);
+                }
+                previous = saved.latest_documents;
+                segments += 1;
+                update_phase(
+                    app,
+                    id,
+                    run_id,
+                    "generate",
+                    &format!(
+                        "已保存 {} 项文档变更，继续下一段分析",
+                        saved.view.files.len()
+                    ),
+                )?;
+                context = format!("{notes}\n上轮已保存 {}。先读取这些文档，继续未完成的分析，最后给出合并摘要与各仓证据。", saved.view.files.join("、"));
+            }
             Err(error) if crate::wecom_dsh::is_transient_turn_error(&error) => {
                 if attempt >= TRANSIENT_BACKOFF_SECS.len() {
                     return Err(error);
@@ -2842,6 +3001,7 @@ async fn run_job_legacy_batches(
 }
 
 fn release_evidence(run: &mut Run) {
+    run.analysis.clear();
     run.batches.clear();
     run.summaries.clear();
     run.snapshots.clear();
@@ -2857,11 +3017,10 @@ fn keep_cursors(run: &Run) -> Result<(), String> {
     Ok(())
 }
 
-/// After reset, an empty-file incremental must not refill checkpoints.
-fn hold_empty_cursors(run: &Run) -> bool {
-    run.request.kind == Kind::Incremental
-        && run.started_without_cursors
-        && run.view.files.is_empty()
+/// Cursorless incremental after a baseline now seeds HEADs via keep_cursors.
+/// Holding that path would leave the project without checkpoints forever.
+fn hold_empty_cursors(_run: &Run) -> bool {
+    false
 }
 
 fn finish(
@@ -2908,6 +3067,7 @@ fn finish(
         run.view.finished_at = Some(now_text());
         run.view.phase = "complete".into();
         run.view.detail = detail.into();
+        run.log(detail);
         run.publishing = false;
         run.batches.clear();
         run.summaries.clear();
@@ -2927,6 +3087,8 @@ fn complete_without_changes(
         "该日期范围没有需要补录的源码变更".to_owned()
     } else if hold {
         "文档无需改动；采集点保持为空，可再次增量。若要强制重写请用全量基线".to_owned()
+    } else if run.started_without_cursors {
+        "采集点原先为空，已从当前提交开始跟踪。此前未纳入采集点的提交不在本轮增量范围内，请用「按日期回填」补录。".to_owned()
     } else {
         "已检查源码版本，本轮没有需要更新文档的变更".to_owned()
     };
@@ -2966,7 +3128,7 @@ async fn publish(guard: &JobGuard, run_id: &str) -> Result<(), String> {
 async fn complete_direct(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     let (app, id) = (&guard.app, &guard.id);
     let run = project(app, id)?.run(run_id)?.clone();
-    let publish = if run.config.auto_push && !run.view.files.is_empty() {
+    let publish = if run.config.auto_push && !run.view.files.is_empty() && run.view.commit_sha.is_none() {
         update_phase(app, id, run_id, "publish", "正在提交并推送文档")?;
         Some(publish_written_docs(&run).await?)
     } else {
@@ -2988,12 +3150,19 @@ async fn complete_direct(guard: &JobGuard, run_id: &str) -> Result<(), String> {
             keep_cursors(&result_run)?;
         }
         if let Ok(_lock) = own_app.state::<Runtime>().references.lock() {
+            let sources = result_run
+                .scene_brief
+                .as_ref()
+                .map(|brief| brief.sources.as_slice())
+                .unwrap_or(&[]);
             model::persist_references(
                 &result_run.config.id,
                 &model_workspace,
+                Path::new(&engine_workspace(&result_run.config)),
                 &result_run.config.doc_dir,
                 &result_run.batches,
                 &result_run.summaries,
+                sources,
             )?;
         }
         Ok::<_, String>(())
@@ -3065,6 +3234,14 @@ async fn publish_written_docs(run: &Run) -> Result<PublishOutcome, String> {
 
 fn notification_body(run: &Run) -> String {
     let date = run.view.started_at.get(..10);
+    let uncovered = run
+        .scene_brief
+        .as_ref()
+        .filter(|_| run.coverage.is_empty())
+        .map(|brief| {
+            crate::reverse_doc_notice::uncovered_sources(&brief.sources, &run.summaries)
+        })
+        .unwrap_or_default();
     crate::reverse_doc_notice::compose(
         &run.config.name,
         run.request.kind.name(),
@@ -3073,6 +3250,7 @@ fn notification_body(run: &Run) -> String {
         &run.summaries,
         &run.view.files,
         &run.view.quality,
+        &uncovered,
     )
 }
 
@@ -3113,25 +3291,56 @@ async fn deliver(guard: &JobGuard, run_id: &str, saved: &Run) {
     if saved.view.notify_status == "ok" {
         return;
     }
-    let notify = match saved.config.webhooks.notification_config() {
-        Ok(Some(cfg)) => {
-            let body = if saved.notification_body.is_empty() {
-                notification_body(saved)
-            } else {
-                saved.notification_body.clone()
-            };
-            if wecom_docgen::notify_all(&cfg, &body).await.0 {
-                "ok"
-            } else {
-                "fail"
-            }
+    let body = if saved.notification_body.is_empty() {
+        notification_body(saved)
+    } else {
+        saved.notification_body.clone()
+    };
+    let body = crate::git_commands::path_for_markdown(&body);
+    let hooks = &saved.config.webhooks;
+    let mut deliveries = saved.deliveries.clone();
+    for (key, kind, url) in [
+        ("wecom", WebhookKind::Wecom, &hooks.wecom),
+        ("feishu", WebhookKind::Feishu, &hooks.feishu),
+        ("dingtalk", WebhookKind::DingTalk, &hooks.dingtalk),
+    ] {
+        if deliveries.get(key).is_some_and(|result| result == "ok") {
+            continue;
         }
-        Ok(None) => "not-run",
-        Err(_) => "fail",
+        if url.is_empty() {
+            deliveries.remove(key);
+            continue;
+        }
+        progress(app, id, run_id, "notify", key, deliveries.len(), 0);
+        let sent = match crate::secret_protect::unprotect_secret(url) {
+            Ok(address) => wecom_docgen::send_webhook_kind(kind, &address, &body)
+                .await
+                .is_ok(),
+            Err(_) => false,
+        };
+        let state = if sent { "ok" } else { "fail" };
+        deliveries.insert(key.into(), state.into());
+        if edit_run(app, id, run_id, |run| {
+            run.deliveries.clone_from(&deliveries);
+            run.log(&format!("{key} · {state}"));
+            Ok(())
+        })
+        .is_err()
+        {
+            return;
+        }
+    }
+    let notify = if deliveries.is_empty() {
+        "not-run"
+    } else if deliveries.values().all(|state| state == "ok") {
+        "ok"
+    } else {
+        "fail"
     };
     let _ = guard.terminal(|| {
         edit_run(app, id, run_id, |run| {
             run.view.notify_status = notify.into();
+            run.deliveries = deliveries;
             Ok(())
         })
     });
@@ -3429,7 +3638,7 @@ mod tests {
         assert!(!load(&conn, &unselected.config.id).unwrap().unwrap().removed);
     }
 
-    fn fixture_config(id: &str) -> ProjectConfig {
+    pub(super) fn fixture_config(id: &str) -> ProjectConfig {
         serde_json::from_value(serde_json::json!({
             "id": id, "name": id, "repoPath": id, "docDir": "doc",
             "targetBranch": TARGET_BRANCH, "sources": [], "engine": "tianji", "modelId": "",
@@ -3783,7 +3992,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_cursor_incremental_without_files_holds_checkpoints() {
+    fn empty_cursor_incremental_seeds_checkpoints_instead_of_holding() {
         let mut run = new_run(
             fixture_config("hold"),
             Request {
@@ -3794,11 +4003,8 @@ mod tests {
             },
         );
         run.started_without_cursors = true;
-        assert!(hold_empty_cursors(&run));
-        run.view.files.push("doc/a.md".into());
         assert!(!hold_empty_cursors(&run));
-        run.view.files.clear();
-        run.started_without_cursors = false;
+        run.view.files.push("doc/a.md".into());
         assert!(!hold_empty_cursors(&run));
         let mut cursors = BTreeMap::new();
         advance_cursors(
@@ -3873,6 +4079,8 @@ pub(crate) async fn start_scoped_preview(
             base: None,
             change_files: vec![],
             commits: vec![],
+            commit_subjects: vec![],
+            change_kind: String::new(),
         }],
         change_hints: vec![],
         has_work: true,

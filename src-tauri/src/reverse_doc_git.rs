@@ -288,49 +288,54 @@ fn fast_forward_worktree(repo: &str, tip: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Resolve a source for prepare: require configured branch + clean tree; with upstream,
-/// fetch then `--ff-only` into the worktree so engines read the same tip as `snapshot.sha`.
+/// Without fixed-blob tools, disk reads must see the exact configured branch.
 pub(crate) fn resolve_source(source: &Source) -> Result<SourceSnapshot, String> {
+    resolve_scene_source(source, false)
+}
+
+pub(crate) fn resolve_scene_source(
+    source: &Source,
+    git_tools: bool,
+) -> Result<SourceSnapshot, String> {
     let (root, head_branch) = inspect(&source.path)?;
     check_repo_root(&source.path, &root)?;
     let label = source_label(&root);
-    if head_branch != source.branch {
+    let checked_out = head_branch == source.branch;
+    if !checked_out && !git_tools {
         return Err(format!(
-            "{label}：当前分支是「{head_branch}」，需要「{}」，请先切换后再跑",
+            "{label}：当前分支是「{head_branch}」，请启用只读 Git 或切换到「{}」",
             source.branch
         ));
     }
-    if worktree_dirty(&root)? {
+    let dirty = worktree_dirty(&root)?;
+    if dirty && !git_tools {
         return Err(format!(
-            "{label}：有未提交改动，请提交或贮藏后再跑（文档仓也可先提交文档、打开「提交并推送远端」，或贮藏文档目录）"
+            "{label}：有未提交改动，请启用只读 Git 或先处理改动"
         ));
     }
     let reference = branch_ref(&root, &source.branch)?;
+    let local = resolve_commit(&root, &reference)?;
     let merge = config_one(&root, &format!("branch.{}.merge", source.branch))?;
-    let sha = match merge {
-        Some(merge) => {
-            let branch = merge
-                .strip_prefix("refs/heads/")
-                .ok_or("Git 上游没有指向命名分支")?;
-            branch_ref(&root, branch)?;
-            let remote = config_one(&root, &format!("branch.{}.remote", source.branch))?;
-            match remote.as_deref().unwrap_or("origin") {
-                "." => {
-                    let tip = resolve_commit(&root, &merge)?;
-                    fast_forward_worktree(&root, &tip)
-                        .map_err(|e| format!("{label}：{e}"))?;
-                    resolve_commit(&root, "HEAD")?
-                }
-                remote => {
-                    let tip = fetch_tracking_tip(&root, remote, &merge)
-                        .map_err(|e| format!("{label}：{e}"))?;
-                    fast_forward_worktree(&root, &tip)
-                        .map_err(|e| format!("{label}：{e}"))?;
-                    resolve_commit(&root, "HEAD")?
-                }
+    let sha = if let Some(merge) = merge {
+        let branch = merge
+            .strip_prefix("refs/heads/")
+            .ok_or("Git 上游没有指向命名分支")?;
+        branch_ref(&root, branch)?;
+        let remote = config_one(&root, &format!("branch.{}.remote", source.branch))?;
+        let tip = match remote.as_deref().unwrap_or("origin") {
+            "." => resolve_commit(&root, &merge)?,
+            remote => {
+                fetch_tracking_tip(&root, remote, &merge).map_err(|e| format!("{label}：{e}"))?
             }
+        };
+        if checked_out && !dirty {
+            fast_forward_worktree(&root, &tip).map_err(|e| format!("{label}：{e}"))?;
+        } else if local != tip && !is_ancestor(&root, &local, &tip)? {
+            return Err(format!("{label}：来源分支本地领先或已分叉，请核对上游"));
         }
-        None => resolve_commit(&root, &reference)?,
+        tip
+    } else {
+        local
     };
     Ok(SourceSnapshot {
         path: root,
@@ -886,6 +891,23 @@ fn changed_candidates(repo: &str, commits: &[String]) -> Result<FileCandidates, 
     Ok(files)
 }
 
+/// Short subjects for the scene prompt index. Failures return empty rather than aborting prepare.
+pub(crate) fn commit_subjects(repo: &str, commits: &[String], limit: usize) -> Result<Vec<String>, String> {
+    if commits.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut args = vec!["log", "--format=%s", "--no-walk=sorted"];
+    let selected: Vec<&str> = commits.iter().take(limit).map(String::as_str).collect();
+    args.extend(selected);
+    let text = line(checked(run(repo, &args)?, "无法读取提交说明")?)?;
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
 pub(crate) fn incremental(
     snapshot: &SourceSnapshot,
     before: &str,
@@ -1322,6 +1344,28 @@ fn normalize_doc_dir_arg(doc_dir: &str) -> Result<String, String> {
         return Err("文档目录无效，无法提交".into());
     }
     Ok(trimmed.replace('\\', "/"))
+}
+
+pub(crate) fn ensure_publishable(repo: &str, doc_dir: &str) -> Result<(), String> {
+    let dir = normalize_doc_dir_arg(doc_dir)?;
+    let status = checked(
+        run(
+            repo,
+            &[
+                "--literal-pathspecs",
+                "status",
+                "--porcelain",
+                "-z",
+                "--",
+                &dir,
+            ],
+        )?,
+        "无法检查待提交文档",
+    )?;
+    if !status.is_empty() {
+        return Err("文档目录已有未提交改动，请先处理或关闭自动提交推送".into());
+    }
+    Ok(())
 }
 
 /// Stage and commit only `doc_dir`. Returns `Ok(None)` when nothing is staged.
@@ -1898,6 +1942,22 @@ mod tests {
         let snapshot = resolve_source(&repo.source()).unwrap();
         assert_eq!(snapshot.sha, tip);
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
+    }
+
+    #[test]
+    fn fixed_source_uses_configured_branch_and_preserves_local_edits() {
+        let repo = Repo::new();
+        repo.write("src/lib.rs", "published");
+        let sha = repo.commit("main", None);
+        repo.git(&["switch", "-c", "other"]);
+        repo.write("src/lib.rs", "different");
+        let tip = repo.commit("other", None);
+        repo.write("src/lib.rs", "uncommitted");
+        let snapshot = resolve_scene_source(&repo.source(), true).unwrap();
+        assert_eq!(snapshot.sha, sha);
+        assert_eq!(source_file(&snapshot, "src/lib.rs", 1024).unwrap().unwrap().text, "published");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
+        assert_eq!(fs::read_to_string(repo.0.join("src/lib.rs")).unwrap(), "uncommitted");
     }
 
     #[test]

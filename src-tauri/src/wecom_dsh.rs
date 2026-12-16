@@ -361,6 +361,7 @@ struct EngineInner {
     workspace: String,
     docgen_policy: Option<(String, bool)>,
     docgen_evidence: Option<String>,
+    docgen_routes: Vec<String>,
     /// 用户在设置页选的模型（ACP 的不透明 value，空 = 用 DSH 的默认路由）
     model: String,
     /// 思考强度（空 = provider 默认）
@@ -421,6 +422,7 @@ impl DshEngine {
                 workspace: String::new(),
                 docgen_policy: None,
                 docgen_evidence: None,
+                docgen_routes: Vec::new(),
                 model: String::new(),
                 effort: String::new(),
                 runtime: None,
@@ -543,6 +545,7 @@ impl DshEngine {
         if let Some(evidence) = &g.docgen_evidence {
             expected["evidenceDir"] = json!(evidence);
         }
+        expected["mcpTools"] = json!(g.docgen_routes);
         if receipt != expected {
             return Err("文档工具闸门回执与本轮配置不一致".into());
         }
@@ -552,9 +555,47 @@ impl DshEngine {
     /// ACP binds MCP at new/resume time. Retire the old process on effective config
     /// changes so an active session can never silently retain its old MCP clients.
     pub async fn set_mcp(&self, mcp: Vec<crate::mcp::McpServerSpec>) {
+        self.bind_mcp(mcp, Vec::new()).await;
+    }
+
+    pub(crate) async fn set_docgen_mcp(
+        &self, workspace: &str, git_tools: bool, servers: Vec<crate::mcp::McpServerSpec>,
+    ) -> Result<(), String> {
+        let mut mcp = Vec::new();
+        let mut routes = Vec::new();
+        if git_tools && !workspace.trim().is_empty() {
+            let git = ensure_docgen_git_mcp_spec(workspace)?;
+            for tool in ["git_log", "git_diff", "git_show", "git_file", "git_blame", "git_status", "git_names"] {
+                routes.push(format!("mcp__docgen-git__{tool}"));
+            }
+            mcp.push(git);
+        }
+        for spec in servers {
+            let name = crate::mcp::sanitize_name(&spec.name);
+            if mcp.iter().any(|s| s.name == name) { continue; }
+            let key = crate::mcp::docgen_key(&spec);
+            let probe = tokio::task::spawn_blocking(move || crate::mcp::docgen_tool_names(&spec));
+            let Ok(Ok(tools)) = probe.await else {
+                crate::wecom_log::write("docgen", &format!("MCP {name} 不可用，本轮跳过"));
+                continue;
+            };
+            if tools.is_empty() { continue; }
+            routes.extend(tools.iter().map(|tool| format!("mcp__{name}__{tool}")));
+            mcp.push(crate::mcp::McpServerSpec {
+                name,
+                command: std::env::current_exe().map_err(|e|e.to_string())?.to_string_lossy().into_owned(),
+                args: format!("--docgen-readonly-mcp {key}"),
+            });
+        }
+        self.bind_mcp(mcp, routes).await;
+        Ok(())
+    }
+
+    async fn bind_mcp(&self, mcp: Vec<crate::mcp::McpServerSpec>, routes: Vec<String>) {
         let _guard = self.start_lock.lock().await;
         let mut g = self.inner.lock().await;
-        let changed = acp_mcp_servers(&g.mcp) != acp_mcp_servers(&mcp);
+        let changed = acp_mcp_servers(&g.mcp) != acp_mcp_servers(&mcp) || g.docgen_routes != routes;
+        g.docgen_routes = routes;
         g.mcp = mcp;
         if changed {
             g.active.config_changed();
@@ -631,7 +672,8 @@ impl DshEngine {
             // 进程重启后内存缓存已清空（teardown 会丢弃 catalog/probe）：磁盘缓存顶上来，
             // 这样打开设置页不会再白白新建一条探针会话。
             if let Some(cache) = load_catalog_cache(&self.tag) {
-                if !cache.catalog.is_empty() {
+                let workspace = self.workspace().await;
+                if !cache.catalog.is_empty() && cache.workspace == workspace {
                     let mut g = self.inner.lock().await;
                     if g.catalog.is_none() {
                         g.catalog = Some(cache.catalog.clone());
@@ -759,8 +801,12 @@ impl DshEngine {
     /// passes MCP services, or touches any running account's session mapping.
     pub async fn model_capabilities(&self, requested: &str) -> Result<DshModelCapabilities,String> {
         let catalog=self.models(true).await?;
-        let model=if requested.trim().is_empty(){catalog.current.clone()}else{requested.trim().to_string()};
-        let option=catalog.groups.iter().flat_map(|group|&group.options).find(|option|option.value==model).ok_or("所选模型不在 DSH 可用目录中，请刷新或重新选择")?;
+        let model=if requested.trim().is_empty(){
+            catalog.current.clone()
+        }else{
+            resolve_catalog_model(&catalog, requested)?
+        };
+        let option=catalog.groups.iter().flat_map(|group|&group.options).find(|option|option.value==model).ok_or_else(|| missing_catalog_model_error(&catalog, &model))?;
         let session=self.inner.lock().await.probe.clone().ok_or("DSH 模型探针会话不可用")?;
         let(shared,writer)=self.parts().await?;
         model_capabilities_rpc(&shared,&writer,&session,&model,&option.name).await
@@ -772,11 +818,11 @@ impl DshEngine {
     /// (model, effort) pair, fall back to the provider default, and keep the turn running.
     /// Returns the effort that actually took effect (empty = provider default).
     pub async fn apply_selection(&self, session_id: &str) -> Result<(String, String), String> {
-        let (mut model, mut effort) = {
+        let (requested, mut effort) = {
             let g = self.inner.lock().await;
             (g.model.clone(), g.effort.clone())
         };
-        if model.trim().is_empty() {
+        let mut model = if requested.trim().is_empty() {
             // 没指定就挑一个真有凭据的路由：DSH 的默认值可能指向没 key 的 provider
             //（典型是镜像过来的 `agent-default-model`，provider 在 ACP 里不可用）。
             let catalog = self.models(false).await?;
@@ -788,12 +834,29 @@ impl DshEngine {
             if available.is_empty() {
                 return Err("DSH 里没有可用模型：请在 Harness → 模型页配好模型与密钥/登录".into());
             }
-            model = if available.iter().any(|v| v == &catalog.current) {
+            if available.iter().any(|v| v == &catalog.current) {
                 catalog.current
             } else {
                 available[0].clone()
+            }
+        } else {
+            let catalog = self.models(false).await?;
+            let resolved = match resolve_catalog_model(&catalog, &requested) {
+                Ok(value) => value,
+                Err(_) => {
+                    // Stale disk/memory catalog: refresh once before fail-closed.
+                    let fresh = self.models(true).await?;
+                    resolve_catalog_model(&fresh, &requested)?
+                }
             };
-        }
+            if resolved != requested.trim() {
+                crate::wecom_log::write(
+                    "dsh",
+                    &format!("DSH 模型标识已按当前目录重映射：{requested} → {resolved}"),
+                );
+            }
+            resolved
+        };
         {
             let g = self.inner.lock().await;
             if g.unsupported_efforts.contains(&(model.clone(), effort.clone())) {
@@ -823,6 +886,29 @@ impl DshEngine {
                 crate::wecom_log::write("dsh",
                     &format!("reasoning_effort={effort} 被模型拒绝，已回落 provider 默认：{e}"));
                 effort = String::new();
+            }
+            Err(e) if model_rejected_by_catalog(&e) && !requested.trim().is_empty() => {
+                // Stale catalog or provider-route rename: refresh once, remap, retry model RPC.
+                let catalog = self.models(true).await?;
+                let resolved = resolve_catalog_model(&catalog, &requested)?;
+                if resolved != model {
+                    crate::wecom_log::write(
+                        "dsh",
+                        &format!("DSH 模型在目录刷新后重映射：{model} → {resolved}（原错误：{e}）"),
+                    );
+                    model = resolved;
+                } else {
+                    return Err(missing_catalog_model_error(&catalog, &requested));
+                }
+                apply_selection_rpc(&shared, &writer, session_id, &model, &effort)
+                    .await
+                    .map_err(|retry| {
+                        if model_rejected_by_catalog(&retry) {
+                            missing_catalog_model_error(&catalog, &requested)
+                        } else {
+                            retry
+                        }
+                    })?;
             }
             Err(e) => return Err(e),
         }
@@ -916,7 +1002,9 @@ impl DshEngine {
                 g.workspace.clone(),
                 existing,
                 validated,
-                acp_mcp_servers(&scoped_skywalking_specs(&g.mcp, &self.tag, key)?),
+                if g.docgen_evidence.is_some() { json!([]) } else {
+                    acp_mcp_servers(&scoped_skywalking_specs(&g.mcp, &self.tag, key)?)
+                },
             )
         };
         // Even reuse requires a live current runtime, never just a persisted mapping.
@@ -1107,11 +1195,11 @@ impl DshEngine {
     async fn start(&self, tier: Tier, workspace: &str) -> Result<String, String> {
         let workspace = workspace.to_string();
         let tag = self.tag.clone();
-        let (policy, evidence) = {
+        let (policy, evidence, routes) = {
             let g = self.inner.lock().await;
-            (g.docgen_policy.clone(), g.docgen_evidence.clone())
+            (g.docgen_policy.clone(), g.docgen_evidence.clone(), g.docgen_routes.clone())
         };
-        let prepared = tokio::task::spawn_blocking(move || prepare_launch(&tag, tier, &workspace, policy.as_ref(), evidence.as_deref()))
+        let prepared = tokio::task::spawn_blocking(move || prepare_launch(&tag, tier, &workspace, policy.as_ref(), evidence.as_deref(), &routes))
             .await
             .map_err(|e| format!("启动准备失败：{e}"))??;
 
@@ -1711,7 +1799,7 @@ struct PreparedLaunch {
 }
 
 /// 阻塞部分：解析 CLI、清陈旧凭证锁、写 patch、校验工作区。
-fn prepare_launch(tag: &str, tier: Tier, workspace: &str, docgen: Option<&(String, bool)>, evidence: Option<&str>) -> Result<PreparedLaunch, String> {
+fn prepare_launch(tag: &str, tier: Tier, workspace: &str, docgen: Option<&(String, bool)>, evidence: Option<&str>, routes: &[String]) -> Result<PreparedLaunch, String> {
     let workspace = PathBuf::from(workspace.trim());
     if !workspace.is_absolute() {
         return Err("DSH 工作区必须是绝对路径".into());
@@ -1747,7 +1835,7 @@ fn prepare_launch(tag: &str, tier: Tier, workspace: &str, docgen: Option<&(Strin
         if ready.exists() { std::fs::remove_file(&ready).map_err(|e| e.to_string())?; }
         let guard = patch.with_file_name(format!("docgen-guard-{tag}.mjs"));
         std::fs::write(&guard, include_str!("docgen_guard.mjs")).map_err(|e| e.to_string())?;
-        let extra = docgen_patch_yaml(&guard, &ready, &workspace, doc_dir, *readonly, evidence)?;
+        let extra = docgen_patch_yaml(&guard, &ready, &workspace, doc_dir, *readonly, evidence, routes)?;
         append_patch_rows(&patch, &extra)?;
     }
 
@@ -1875,6 +1963,152 @@ pub fn parse_config_options(options: &Value) -> DshModelCatalog {
     catalog
 }
 
+/// Parse ACP model option values shaped like `["provider","model"]`.
+fn parse_model_tuple(value: &str) -> Option<(String, String)> {
+    let parsed: serde_json::Value = serde_json::from_str(value.trim()).ok()?;
+    let parts = parsed.as_array()?;
+    if parts.len() != 2 {
+        return None;
+    }
+    let provider = parts[0].as_str()?.trim();
+    let model = parts[1].as_str()?.trim();
+    if provider.is_empty() || model.is_empty() {
+        return None;
+    }
+    Some((provider.to_owned(), model.to_owned()))
+}
+
+fn provider_related(left: &str, right: &str) -> bool {
+    let left = left.to_ascii_lowercase();
+    let right = right.to_ascii_lowercase();
+    !left.is_empty()
+        && !right.is_empty()
+        && (left == right || left.starts_with(&right) || right.starts_with(&left))
+}
+
+fn provider_matches(requested: &str, option_provider: &str, group_id: &str, group_name: &str) -> bool {
+    provider_related(requested, option_provider)
+        || provider_related(requested, group_id)
+        || group_name
+            .to_ascii_lowercase()
+            .starts_with(&requested.to_ascii_lowercase())
+}
+
+fn catalog_model_labels(catalog: &DshModelCatalog) -> Vec<String> {
+    catalog
+        .groups
+        .iter()
+        .flat_map(|group| {
+            group.options.iter().map(|option| {
+                if option.name.trim().is_empty() {
+                    option.value.clone()
+                } else {
+                    format!("{}（{}）", option.name, group.name)
+                }
+            })
+        })
+        .collect()
+}
+
+fn missing_catalog_model_error(catalog: &DshModelCatalog, requested: &str) -> String {
+    let labels = catalog_model_labels(catalog);
+    if labels.is_empty() {
+        format!(
+            "所选模型不在 DSH 可用目录中，请刷新或重新选择（当前目录为空）。请求值：{requested}"
+        )
+    } else {
+        let preview: Vec<_> = labels.into_iter().take(8).collect();
+        format!(
+            "所选模型不在 DSH 可用目录中，请刷新或重新选择。请求值：{requested}；当前可用：{}",
+            preview.join("、")
+        )
+    }
+}
+
+fn ambiguous_catalog_model_error(requested: &str, candidates: &[(String, String)]) -> String {
+    let preview: Vec<_> = candidates
+        .iter()
+        .take(8)
+        .map(|(value, name)| {
+            if name.trim().is_empty() {
+                value.clone()
+            } else {
+                format!("{name} → {value}")
+            }
+        })
+        .collect();
+    format!(
+        "所选模型在 DSH 目录中有多条匹配，请刷新后从列表明确选择一条线路。请求值：{requested}；候选：{}",
+        preview.join("、")
+    )
+}
+
+/// Map a saved / requested DSH model id onto the live ACP catalog.
+/// Exact `option.value` wins; otherwise a unique `[provider, model]` remap is allowed
+/// when the provider key drifted (e.g. `sub2api` ↔ `sub2`) but the model id is unique.
+pub fn resolve_catalog_model(catalog: &DshModelCatalog, requested: &str) -> Result<String, String> {
+    let requested = requested.trim();
+    if requested.is_empty() {
+        return Err("未指定 DSH 模型".into());
+    }
+    if catalog
+        .groups
+        .iter()
+        .flat_map(|group| group.options.iter())
+        .any(|option| option.value == requested)
+    {
+        return Ok(requested.to_owned());
+    }
+    let Some((provider, model_id)) = parse_model_tuple(requested) else {
+        return Err(missing_catalog_model_error(catalog, requested));
+    };
+
+    let mut related = Vec::new();
+    let mut same_model = Vec::new();
+    for group in &catalog.groups {
+        for option in &group.options {
+            let Some((option_provider, option_model)) = parse_model_tuple(&option.value) else {
+                continue;
+            };
+            if option_model != model_id {
+                continue;
+            }
+            let label = if option.name.trim().is_empty() {
+                option.value.clone()
+            } else {
+                format!("{}（{}）", option.name, group.name)
+            };
+            same_model.push((option.value.clone(), label.clone()));
+            if provider_matches(&provider, &option_provider, &group.group, &group.name) {
+                related.push((option.value.clone(), label));
+            }
+        }
+    }
+    related.sort_by(|a, b| a.0.cmp(&b.0));
+    related.dedup_by(|a, b| a.0 == b.0);
+    same_model.sort_by(|a, b| a.0.cmp(&b.0));
+    same_model.dedup_by(|a, b| a.0 == b.0);
+
+    match related.len() {
+        1 => Ok(related[0].0.clone()),
+        n if n > 1 => Err(ambiguous_catalog_model_error(requested, &related)),
+        _ => match same_model.len() {
+            1 => Ok(same_model[0].0.clone()),
+            n if n > 1 => Err(ambiguous_catalog_model_error(requested, &same_model)),
+            _ => Err(missing_catalog_model_error(catalog, requested)),
+        },
+    }
+}
+
+fn model_rejected_by_catalog(error: &str) -> bool {
+    if !error.contains("应用模型失败") {
+        return false;
+    }
+    let lower = error.to_lowercase();
+    (lower.contains("unknown model") || lower.contains("unknown model option"))
+        && (lower.contains("-32602") || lower.contains("invalid params"))
+}
+
 /// 把 DSH 的原始报错翻成可操作的话（缺 key / 未登录 / maxTokens / 会话恢复是最常见的几类）。
 /// Transient provider / network failures worth retrying with backoff.
 /// Permanent -32603 cases (missing key, maxTokens, session) stay false.
@@ -1923,8 +2157,17 @@ pub fn friendly_turn_error(raw: &str) -> String {
         || raw.starts_with("DSH 会话鉴权失败")
         || raw.starts_with("DSH 会话已失效")
         || raw.starts_with("文档任务引擎已由宿主回收")
+        || raw.starts_with("所选模型不在 DSH 可用目录中")
+        || raw.starts_with("所选模型在 DSH 目录中有多条匹配")
     {
         return raw.to_string();
+    }
+    if model_rejected_by_catalog(raw)
+        || (lower.contains("unknown model option") && lower.contains("-32602"))
+    {
+        return format!(
+            "所选模型不在 DSH 可用目录中，请刷新或重新选择。（原始错误：{raw}）"
+        );
     }
     if lower.contains("宿主回收") || (lower.contains("文档任务引擎") && lower.contains("本轮结束")) {
         return "文档任务引擎已由宿主回收，本轮结束".into();
@@ -2051,9 +2294,16 @@ fn ensure_docgen_git_mcp_spec_in(
     workspace: &str,
 ) -> Result<crate::mcp::McpServerSpec, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("创建 mcp 目录失败：{e}"))?;
-    let script = dir.join("docgen-git-mcp.mjs");
-    std::fs::write(&script, include_str!("docgen_git_mcp.mjs"))
-        .map_err(|e| format!("写入文档 git MCP 脚本失败：{e}"))?;
+    // Concurrent readers can start while another reader is importing the script.
+    use sha2::{Digest, Sha256};
+    let source = include_str!("docgen_git_mcp.mjs");
+    let hash = Sha256::digest(source.as_bytes());
+    let script = dir.join(format!("docgen-git-{hash:x}.mjs"));
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    if std::fs::read_to_string(&script).as_deref().ok() != Some(source) {
+        std::fs::write(&script, source).map_err(|e| format!("写入文档 git MCP 脚本失败：{e}"))?;
+    }
     Ok(crate::mcp::McpServerSpec {
         name: "docgen-git".into(),
         command: node_exe.to_string_lossy().to_string(),
@@ -2172,14 +2422,14 @@ fn docgen_ready_file_name(tag: &str) -> String {
     format!("docgen-guard-ready-{tag}.json")
 }
 
-fn docgen_patch_yaml(guard: &std::path::Path, ready: &std::path::Path, workspace: &std::path::Path, doc_dir: &str, readonly: bool, evidence: Option<&str>) -> Result<String, String> {
+fn docgen_patch_yaml(guard: &std::path::Path, ready: &std::path::Path, workspace: &std::path::Path, doc_dir: &str, readonly: bool, evidence: Option<&str>, routes: &[String]) -> Result<String, String> {
     // 取消命令/子代理/工作流等入口；guard 对实际派发再次按白名单拒绝。
     let mut rows: Vec<serde_json::Value> = [
         "tool-bash", "tool-pwsh", "tool-jobs", "tool-subagent", "tool-subagent-fork",
         "tool-subagent-control", "tool-workflow", "tool-skill", "tool-web", "tool-working-directory",
     ].iter().map(|id| json!({"id": id, "disabled": true})).collect();
     let mut config = json!({"workspace": workspace.to_string_lossy(), "docDir": doc_dir, "readonly": readonly,
-        "readyFile": ready.to_string_lossy()});
+        "mcpTools": routes, "readyFile": ready.to_string_lossy()});
     if let Some(evidence) = evidence {
         rows.extend(["agent-instructions", "skill-filesystem", "tool-executor-ptc", "mcp-resources"].iter()
             .map(|id| json!({"id": id, "disabled": true})));
@@ -3303,6 +3553,12 @@ mod tests {
             .spawn()
             .expect("spawn fixture child");
         let mut g = engine.inner.lock().await;
+        // apply_selection validates the requested route before applying effort.
+        // Each fixture reconnect needs its own catalog since teardown clears it.
+        let mut catalog = sample_catalog();
+        catalog.groups[0].options[0].value = g.model.clone();
+        catalog.current = g.model.clone();
+        g.catalog = Some(catalog);
         g.runtime = Some(Runtime {
             child,
             writer: writer.clone(),
@@ -3326,6 +3582,78 @@ mod tests {
         assert!(!effort_rejected_by_model("应用思考强度失败，本轮未提交模型任务：session/set_config_option 失败：等待应答超时"));
         assert!(!effort_rejected_by_model("应用模型失败，本轮未提交模型任务：unknown reasoning effort"));
         assert!(!effort_rejected_by_model("应用思考强度失败，本轮未提交模型任务：reasoning effort timeout"));
+    }
+
+    fn sample_catalog() -> DshModelCatalog {
+        DshModelCatalog {
+            current: r#"["sub2","gpt-6.1-sol"]"#.into(),
+            groups: vec![
+                DshModelGroup {
+                    group: "sub2".into(),
+                    name: "sub2api-上海".into(),
+                    options: vec![DshModelOption {
+                        value: r#"["sub2","gpt-6.1-sol"]"#.into(),
+                        name: "gpt-6.1-sol".into(),
+                        description: None,
+                    }],
+                },
+                DshModelGroup {
+                    group: "openrouter".into(),
+                    name: "OpenRouter".into(),
+                    options: vec![DshModelOption {
+                        value: r#"["openrouter","gpt-6.1-sol"]"#.into(),
+                        name: "gpt-6.1-sol · openrouter".into(),
+                        description: None,
+                    }],
+                },
+            ],
+            effort: None,
+        }
+    }
+
+    #[test]
+    fn resolve_catalog_model_prefers_exact_value() {
+        let catalog = sample_catalog();
+        assert_eq!(
+            resolve_catalog_model(&catalog, r#"["sub2","gpt-6.1-sol"]"#).unwrap(),
+            r#"["sub2","gpt-6.1-sol"]"#
+        );
+    }
+
+    #[test]
+    fn resolve_catalog_model_remaps_unique_provider_alias() {
+        let catalog = sample_catalog();
+        // Provider key drifted (`sub2api` vs group `sub2`); openrouter twin has no affinity.
+        assert_eq!(
+            resolve_catalog_model(&catalog, r#"["sub2api","gpt-6.1-sol"]"#).unwrap(),
+            r#"["sub2","gpt-6.1-sol"]"#
+        );
+    }
+
+    #[test]
+    fn resolve_catalog_model_fails_closed_when_model_id_is_ambiguous() {
+        let catalog = sample_catalog();
+        // No provider affinity → same model id on two routes stays fail-closed.
+        let error = resolve_catalog_model(&catalog, r#"["unknown-route","gpt-6.1-sol"]"#).unwrap_err();
+        assert!(error.contains("多条匹配"), "{error}");
+        assert!(error.contains("openrouter") || error.contains("sub2"), "{error}");
+    }
+
+    #[test]
+    fn resolve_catalog_model_reports_missing_routes() {
+        let catalog = sample_catalog();
+        let error = resolve_catalog_model(&catalog, r#"["sub2","missing-model"]"#).unwrap_err();
+        assert!(error.contains("不在 DSH 可用目录中"), "{error}");
+    }
+
+    #[test]
+    fn model_rejection_is_recognised_for_unknown_option() {
+        assert!(model_rejected_by_catalog(
+            r#"应用模型失败，本轮未提交模型任务：session/set_config_option 失败：Invalid params: unknown model option: ["sub2api","gpt-6.1-sol"] (code -32602)"#
+        ));
+        assert!(!model_rejected_by_catalog(
+            "应用思考强度失败，本轮未提交模型任务：unknown model option"
+        ));
     }
 
     #[tokio::test]
@@ -3397,6 +3725,7 @@ mod tests {
                 workspace: "D:/fixture".into(),
                 docgen_policy: None,
                 docgen_evidence: None,
+                docgen_routes: Vec::new(),
                 model: String::new(),
                 effort: String::new(),
                 runtime: None,
@@ -3749,7 +4078,7 @@ mod tests {
     fn docgen_patch_installs_mandatory_guard_and_disables_command_tools() {
         let patch = docgen_patch_yaml(
             std::path::Path::new("C:/guard.mjs"), std::path::Path::new("C:/ready.json"),
-            std::path::Path::new("D:/isolated"), "doc", true, Some(".evidence"),
+            std::path::Path::new("D:/isolated"), "doc", true, Some(".evidence"), &[],
         ).unwrap();
         let rows: serde_yaml::Value = serde_yaml::from_str(&patch).unwrap();
         let rows = rows.as_sequence().unwrap();

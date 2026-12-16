@@ -411,8 +411,8 @@ pub(crate) fn tool_specs() -> Value {
           "description": "Where is a symbol defined? Heuristic scan (keyword + name: fn/def/class/interface/struct/impl/type/const…) over source files, returns path:line:signature. Use it before grepping a common name; it misses aliases and generated code, so cross-check with grep when the answer matters.",
           "parameters": obj(json!({ "query": s("Symbol name (or part of it)"), "path": s("File or folder (default: repo root)"), "kind": s("Only this kind: fn, class, interface, struct, impl, type, const…"), "max": n("Max hits (default 20, up to 50)") }), &["query"]) },
         { "name": "git_read",
-          "description": "Read-only git query, so you can see the full change instead of a truncated excerpt. sub is one of log, show, diff, blame, status, rev-parse, merge-base, describe, shortlog, ls-files; args is the rest of the command line (e.g. \"-p HEAD~3..HEAD -- src/order\"). No shell, no writes; flags that write files or switch repos are refused.",
-          "parameters": obj(json!({ "sub": s("log | show | diff | blame | status | rev-parse | merge-base | describe | shortlog | ls-files"), "args": s("Arguments after the subcommand, e.g. -p -3 -- src/"), "path": s("Run inside this folder (default: repo root)") }), &["sub"]) },
+          "description": "Read-only Git query. Set path to a workspace-relative repository. Use sub=file with a full commit SHA in rev and a repository-relative file to read numbered source. Page output with start and limit.",
+          "parameters": obj(json!({ "sub": s("file | log | show | diff | blame | status | rev-parse | merge-base | describe | shortlog | ls-files"), "args": s("Arguments, e.g. -p HEAD~3..HEAD -- src/"), "path": s("Workspace-relative repo directory"), "rev": s("Full commit SHA for file"), "file": s("Repo-relative source path"), "start": n("First line (1-based)"), "limit": n("Line count, maximum 500") }), &["sub"]) },
         { "name": "task",
           "description": "Hand one self-contained search question to a read-only sub-agent; it returns at most 3000 characters of findings (paths + the lines that matter) instead of dumping matches into this conversation. It cannot change files, cannot ask the user, and cannot spawn another sub-agent. Give it a precise goal; do not use it for things you can check with one grep. Multiple task calls in one round run in parallel.",
           "parameters": obj(json!({ "goal": s("What to find out, specific enough to answer alone"), "path": s("Folder to start from (default: workspace root)") }), &["goal"]) },
@@ -1816,6 +1816,8 @@ struct ToolCtx<'a> {
     client: &'a reqwest::Client,
     /// 本轮可用的 MCP 服务与它们的工具（工具名 → 服务/工具是多对一查找，不靠拆字符串）。
     mcp: Vec<(crate::mcp::McpServerSpec, Vec<crate::mcp::McpTool>)>,
+    docgen_mcp: bool,
+    document_git: bool,
     /// 项目 hooks（`.ai-workbench/hooks.json`）；只读权限下不执行。
     hooks: &'a [crate::harness_config::HookEntry],
     /// 只读调用并发上限（设置项「并发读取」，关掉 = 1，逐个跑）。
@@ -1872,13 +1874,16 @@ async fn attach_mcp_tools(
     tools: &mut Vec<Value>,
     anthropic: bool,
     announce: bool,
+    docgen: bool,
     checkpoint: Option<&crate::agent_task::TaskRun>,
 ) -> Result<Vec<(crate::mcp::McpServerSpec, Vec<crate::mcp::McpTool>)>, String> {
     let mut out = Vec::new();
     for spec in servers {
         let intent = checkpoint.map(|task| task.begin("mcp_connect", &spec.name, &[], false)).transpose()?;
         let probe = spec.clone();
-        let listed = tokio::task::spawn_blocking(move || crate::mcp::list_tools(&probe)).await;
+        let listed = tokio::task::spawn_blocking(move || {
+            if docgen { crate::mcp::docgen_tools(&probe) } else { crate::mcp::list_tools(&probe) }
+        }).await;
         if let (Some(task), Some(intent)) = (checkpoint, intent) {
             let success = listed.as_ref().ok().and_then(|result| result.is_ok().then_some(true));
             task.result(intent, success, None, None)?;
@@ -1997,7 +2002,15 @@ async fn run_subagent(
     let anthropic = config.provider.to_lowercase() == "anthropic";
     let start = if path.trim().is_empty() { ctx.scope.base.display().to_string() } else { path.trim().to_string() };
     let system = format!("{TASK_SYSTEM}\nStart from: {start}");
-    let allowed = subagent_tools(permission, ctx.subagent_write, ctx.web_allow);
+    let allowed = if ctx.docgen_mcp {
+        let mut tools = vec!["read_file", "list_dir", "find_files", "grep", "symbols"];
+        if ctx.document_git {
+            tools.push("git_read");
+        }
+        tools
+    } else {
+        subagent_tools(permission, ctx.subagent_write, ctx.web_allow)
+    };
     let tools = provider_tools(&allowed, anthropic);
     let mut messages: Vec<Value> = vec![json!({ "role": "user", "content": goal })];
     // 子代理读过的文件（去重、相对路径）：结论旁边附一份，主代理和用户都知道它看了哪里
@@ -2062,6 +2075,10 @@ async fn run_subagent(
                 continue;
             }
             let args = parse_args(&call.arguments).unwrap_or_else(|_| json!({}));
+            if ctx.docgen_mcp && !document_tool_allowed(ctx.scope, "", &call.name, &args, ctx.document_git) {
+                results.push((call.id.clone(), "文档子代理仅允许读取工作区证据".to_owned().into()));
+                continue;
+            }
             // read_file / list_dir 的 path 记下来：结论旁附一份「引用文件」
             if matches!(call.name.as_str(), "read_file" | "list_dir") {
                 if let Ok(p) = ctx.scope.resolve(&crate::agent_fs::arg_str(&args, "path")) {
@@ -2576,7 +2593,11 @@ async fn execute_tool(
                 .ok_or_else(|| format!("{name} 不在本轮启用的 MCP 工具里"))?;
             let args = args.clone();
             // MCP 调用是阻塞的整段会话：放到阻塞线程里，停止键照样能收住
-            let fut = tokio::task::spawn_blocking(move || crate::mcp::call_tool(&server, &tool, &args));
+            let docgen = ctx.docgen_mcp;
+            let fut = tokio::task::spawn_blocking(move || {
+                if docgen { crate::mcp::call_docgen_tool(&server, &tool, &args) }
+                else { crate::mcp::call_tool(&server, &tool, &args) }
+            });
             await_cancellable(fut, ctx.request_id).await?.map_err(|e| e.to_string())??
         }
         "clipboard_write" => sys::clipboard_write(args)?,
@@ -3921,7 +3942,7 @@ fn document_tool_allowed(
     let raw = arg_str(args, "path");
     if raw.replace('\\', "/").split('/').any(|p| p == ".." || p.eq_ignore_ascii_case(".git")) { return false; }
     match name {
-        "read_file" | "list_dir" | "find_files" | "grep" | "symbols" | "update_plan" => true,
+        "read_file" | "list_dir" | "find_files" | "grep" | "symbols" | "update_plan" | "task" => true,
         // 只读 git / LSP：让文档任务能看完整 diff、历史与调用链；开关关掉即回到旧工具集。
         "git_read" | "lsp" => allow_git,
         "write_file" | "edit_file" => {
@@ -4109,6 +4130,7 @@ async fn agent_run_inner(
     }
     if document_dir.is_some() {
         tool_names.retain(|n| matches!(*n, "read_file" | "list_dir" | "find_files" | "update_plan")
+            || (!evidence_only && permission != Permission::Read && *n == "task" && req.subagents)
             // 只读 git / LSP：让模型自己看完整 diff、调用链；仍受 document_tool_allowed 校验。
             || (!evidence_only && (matches!(*n, "grep" | "symbols") || (req.document_git && matches!(*n, "git_read" | "lsp"))))
             || (permission != Permission::Read && matches!(*n, "write_file" | "edit_file")));
@@ -4124,12 +4146,12 @@ async fn agent_run_inner(
     // 计划锁定期间仍列服务（ctx 要能解析），但不把 mcp_* 塞进模型可见的 tools。
     // 文档任务（逆向工程）同样受总开关控制：只有用户显式开启并勾选服务才会列工具。
     let mut mcp_deferred = checkpoint.is_some() && plan_locked && req.mcp_enabled && !req.mcp.is_empty();
-    let mcp_servers = if req.mcp_enabled && !req.mcp.is_empty() && !mcp_deferred {
+    let mcp_servers = if !evidence_only && req.mcp_enabled && !req.mcp.is_empty() && !mcp_deferred {
         if plan_locked {
             let mut hidden = Vec::new();
-            attach_mcp_tools(&app, &request_id, &req.mcp, &mut hidden, anthropic, false, None).await?
+            attach_mcp_tools(&app, &request_id, &req.mcp, &mut hidden, anthropic, false, document_dir.is_some(), None).await?
         } else {
-            attach_mcp_tools(&app, &request_id, &req.mcp, &mut tools, anthropic, true, checkpoint).await?
+            attach_mcp_tools(&app, &request_id, &req.mcp, &mut tools, anthropic, true, document_dir.is_some(), checkpoint).await?
         }
     } else {
         Vec::new()
@@ -4157,9 +4179,11 @@ async fn agent_run_inner(
         web_search_key: req.web_search_key.trim(),
         client: &client,
         mcp: mcp_servers,
+        docgen_mcp: document_dir.is_some(),
+        document_git: req.document_git,
         hooks: &harness_config.hooks,
         result_cap,
-        max_parallel: if req.parallel_reads { MAX_PARALLEL } else { 1 },
+        max_parallel: if !req.parallel_reads { 1 } else if document_dir.is_some() { 3 } else { MAX_PARALLEL },
         max_retries: if req.retries { MAX_RETRIES } else { 0 },
         grep_ignore: req.grep_ignore,
         subagent_write: req.subagent_write,
@@ -4228,7 +4252,7 @@ async fn agent_run_inner(
         // This includes fallback models and the tool-free retry after tool degradation.
         let schema_tokens =
             if tools.is_empty() { 0 } else { crate::agent_budget::estimate_tokens(&serde_json::to_string(&tools).unwrap_or_default()) };
-        let desktop_budget = conversation.as_ref().map(|_| {
+        let desktop_budget = (conversation.is_some() || document_dir.is_some()).then(|| {
             desktop_request_budget(&config, req.context_tokens, schema_tokens, req.thinking.as_deref(), overflow_retry_from)
         }).transpose().map_err(|message| {
             emit_err(&app, &request_id, &message);
@@ -4264,10 +4288,15 @@ async fn agent_run_inner(
             }
             (projected.messages, submitted)
         } else {
+            // fit_context subtracts a fixed answer reserve. For document turns use
+            // the resolved input allowance, already net of schema and output tokens.
+            let (schema, context_tokens) = desktop_budget.as_ref().map_or((schema_tokens, context_tokens), |(_, budget)| {
+                (0, budget.input_budget + crate::agent_budget::ANSWER_RESERVE)
+            });
             let trim = crate::agent_budget::fit_context(
                 &mut system,
                 &mut messages,
-                schema_tokens,
+                schema,
                 context_tokens,
                 crate::agent_budget::KEEP_ROUNDS,
             );
@@ -4421,7 +4450,7 @@ async fn agent_run_inner(
                 // mcp_* 不在静态工具表里：只有本轮已 attach（开关开 + 服务勾选）才可能被调用，
                 // 真正派发前还会由 resolve_mcp 查表，未列出的名字直接失败。
                 let listed = tool_names.contains(&call.name.as_str())
-                    || (req.mcp_enabled && call.name.starts_with("mcp_"));
+                    || (req.mcp_enabled && resolve_mcp(&ctx.mcp, &call.name).is_some());
                 if !listed || !dir.allows(&scope, &call.name, &args, req.document_git) {
                     let error = format!("文档任务拒绝越界或非文档操作：{}；未继续生成或发布", call.name);
                     emit_err(&app, &request_id, &error);
@@ -4531,10 +4560,8 @@ async fn agent_run_inner(
             p.arg = gate_arg(&call.name, &p.args);
             p.command = if call.name == "run_command" { p.arg.clone() } else { String::new() };
             let mut gate = tool_gate(permission, &call.name, &p.arg);
-            // 文档任务无人值守：MCP 能力边界由用户在「逆向工程」页勾选的服务决定（默认关），
-            // 这里不再等审批——5 分钟超时自动拒绝会直接毁掉一整轮。未 attach 的工具名
-            // 查不到本轮 (server, tool) 表，派发阶段即失败，因此不会越界。
-            if document_dir.is_some() && call.name.starts_with("mcp_") && gate == Gate::Ask {
+            // 文档 MCP 已按本轮只读表逐个匹配，实际派发时还会在同一连接重查声明。
+            if document_dir.is_some() && is_mcp && gate == Gate::Ask {
                 gate = Gate::Allow;
             }
             // 改前确认：编辑档的写入从「直接落地」降为「先看 diff」
@@ -4716,7 +4743,7 @@ async fn agent_run_inner(
                             tools = provider_tools(&tool_names, anthropic);
                             // 把本轮已列好的 MCP 工具补进可见表（进程池仍热着）。
                             if mcp_deferred {
-                                ctx.mcp = attach_mcp_tools(&app, &request_id, &req.mcp, &mut tools, anthropic, true, checkpoint).await?;
+                                ctx.mcp = attach_mcp_tools(&app, &request_id, &req.mcp, &mut tools, anthropic, true, document_dir.is_some(), checkpoint).await?;
                                 mcp_deferred = false;
                             } else {
                                 for (spec, list) in &ctx.mcp {

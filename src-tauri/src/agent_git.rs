@@ -9,10 +9,11 @@
 //! - 子命令白名单（只读）；
 //! - 拒绝一切能写文件 / 调外部程序 / 换仓库的 flag（`--output`、`--ext-diff`、
 //!   `--textconv`、`--no-index`、`--git-dir`、`--work-tree`、`-C`、`-c`…）；
-//! - `path` 走 `Scope::resolve`，文档任务下出不了工作区；
-//! - 输出按字符上限截断，超时交给调用方（只读查询通常秒级）。
+//! - path 与文件名按工作区逐段检查，禁止越界和链接；
+//! - 按行分页读取，到达页上限即停止 Git。
 
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
@@ -20,10 +21,11 @@ use serde_json::Value;
 use crate::agent_fs::Scope;
 
 /// 单次输出上限：与工具结果预算同量级，避免 `git log` 整库历史把上下文吃光。
-const OUTPUT_CAP: usize = 60_000;
+const OUTPUT_CAP: usize = 11_500;
 
 /// 允许的子命令（全部只读）。
 const ALLOWED_SUBS: &[&str] = &[
+    "file",
     "log",
     "show",
     "diff",
@@ -36,38 +38,57 @@ const ALLOWED_SUBS: &[&str] = &[
     "ls-files",
 ];
 
-/// 拒绝的 flag：写文件、调外部程序、换仓库/工作树、改配置。
-const DENIED_EXACT: &[&str] = &[
-    "-o",
-    "-O",
-    "-C",
-    "-c",
-    "--ext-diff",
-    "--textconv",
-    "--no-index",
-    "--upload-pack",
-    "--receive-pack",
-    "--exec-path",
-    "--config-env",
-    "--git-dir",
-    "--work-tree",
-    "--open-files-in-pager",
-    "--paginate",
-    "--stdin",
-];
-
+/// Git accepts abbreviated flags. Explicitly list safe display and history options.
 fn denied_arg(token: &str) -> bool {
-    let lower = token.to_ascii_lowercase();
-    DENIED_EXACT.iter().any(|d| lower == d.to_ascii_lowercase())
-        || lower.starts_with("--output")
-        || lower.starts_with("--ext-diff")
-        || lower.starts_with("--textconv")
-        || lower.starts_with("--git-dir")
-        || lower.starts_with("--work-tree")
-        || lower.starts_with("--exec-path")
-        || lower.starts_with("--config-env")
-        || lower.starts_with("--upload-pack")
-        || lower.starts_with("--receive-pack")
+    if !token.starts_with('-') {
+        return false;
+    }
+    if matches!(token, "--" | "-p" | "-s" | "-n" | "-b" | "-a" | "-l" | "-r" | "-w" | "-L"
+        | "--stat" | "--shortstat" | "--numstat" | "--name-status" | "--name-only" | "--patch"
+        | "--oneline" | "--no-patch" | "--no-color" | "--no-merges" | "--merges" | "--follow"
+        | "--first-parent" | "--all" | "--graph" | "--decorate" | "--reverse" | "--cached"
+        | "--staged" | "--porcelain" | "--short" | "--show-toplevel" | "--abbrev-ref"
+        | "--verify" | "--tags" | "--always" | "--is-ancestor" | "--diff-filter" | "--summary"
+        | "--find-renames" | "--no-renames" | "--no-ext-diff" | "--no-textconv" | "--max-count") {
+        return false;
+    }
+    for prefix in ["-", "-n", "-U", "--max-count=", "--skip=", "--unified="] {
+        if token.strip_prefix(prefix).is_some_and(|v| v.parse::<u32>().is_ok()) { return false; }
+    }
+    !["--author=", "--grep=", "--since=", "--until=", "--format=", "--pretty=", "--date=", "--diff-filter="]
+        .iter().any(|prefix| token.starts_with(prefix))
+}
+
+fn relative_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw == "." { return Ok(root.to_owned()); }
+    let mut path = root.to_owned();
+    for part in raw.split(['/', '\\']) {
+        if part.is_empty() || part.ends_with(['.', ' ']) || part.contains(':') || part.eq_ignore_ascii_case(".git") {
+            return Err("请使用仓库内相对路径".into());
+        }
+        path.push(part);
+        if path.exists() && path.canonicalize().map_err(|e| e.to_string())? != path {
+            return Err("不允许链接或工作区外路径".into());
+        }
+    }
+    Ok(path)
+}
+
+fn repository(root: &Path, path: &str) -> Result<PathBuf, String> {
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let cwd = relative_path(&root, path)?;
+    let metadata = cwd.join(".git");
+    if metadata.canonicalize().ok().as_ref() != Some(&metadata) {
+        return Err("请用 path 指定工作区内仓库根目录".into());
+    }
+    if metadata.is_file() {
+        let link = std::fs::read_to_string(metadata).map_err(|e| e.to_string())?;
+        let dir = link.trim().strip_prefix("gitdir: ").ok_or("Git 元数据无效")?;
+        if !cwd.join(dir).canonicalize().is_ok_and(|dir| dir.starts_with(&root)) {
+            return Err("Git 元数据在工作区外".into());
+        }
+    }
+    Ok(cwd)
 }
 
 fn clip(text: &str, cap: usize) -> String {
@@ -117,21 +138,37 @@ pub(crate) fn git_read(scope: &Scope, args: &Value) -> Result<String, String> {
             ));
         }
     }
-    let cwd: PathBuf = match args.get("path").and_then(|v| v.as_str()) {
-        Some(raw) if !raw.trim().is_empty() => {
-            let resolved = scope.resolve(raw)?;
-            if !resolved.is_dir() {
-                return Err(format!("path 不是目录：{}", raw.trim()));
-            }
-            resolved
-        }
-        _ => root.clone(),
-    };
-
+    let cwd = repository(root, args["path"].as_str().unwrap_or("."))?;
     let mut cmd = Command::new("git");
-    cmd.arg("--no-pager")
-        .arg(&sub)
-        .args(&tokens)
+    cmd.args(["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false"]);
+    if sub == "file" {
+        let rev = args["rev"].as_str().unwrap_or("");
+        let file = args["file"].as_str().unwrap_or("").replace('\\', "/");
+        if !matches!(rev.len(), 40 | 64) || !rev.bytes().all(|c| c.is_ascii_hexdigit())
+            || relative_path(&cwd, &file)? == cwd || !tokens.is_empty() {
+            return Err("file 需要完整提交 SHA (rev) 和仓库内文件名 (file)".into());
+        }
+        cmd.args(["cat-file", "blob", &format!("{rev}^{{commit}}:{file}")]);
+    } else {
+        for token in &tokens {
+            if !token.starts_with('-') && token != "--" {
+                let path = token.trim_end_matches('/');
+                if path.is_empty() { return Err("请使用相对路径".into()); }
+                relative_path(&cwd, path)?;
+            }
+        }
+        cmd.arg(&sub);
+        if matches!(sub.as_str(), "diff" | "log" | "show") {
+            cmd.args(["--no-ext-diff", "--no-textconv"]);
+        } else if sub == "blame" {
+            cmd.arg("--no-textconv");
+        }
+        cmd.args(&tokens);
+    }
+    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"] {
+        cmd.env_remove(key);
+    }
+    cmd.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_NO_REPLACE_OBJECTS", "1")
         .current_dir(&cwd)
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")
@@ -145,27 +182,40 @@ pub(crate) fn git_read(scope: &Scope, args: &Value) -> Result<String, String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("无法执行 git：{e}（是否安装了 Git？）"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail = stderr.lines().rev().take(6).collect::<Vec<_>>();
-        let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
-        return Err(format!(
-            "git {sub} 失败：{}",
-            if tail.trim().is_empty() {
-                "命令返回非零退出码"
-            } else {
-                tail.trim()
-            }
-        ));
+    let start = args["start"].as_u64().unwrap_or(1).max(1);
+    let limit = args["limit"].as_u64().unwrap_or(200).clamp(1, 500);
+    let mut child = cmd.spawn().map_err(|e| format!("无法执行 git：{e}"))?;
+    let stderr = child.stderr.take().ok_or("Git 标准错误不可用")?;
+    let errors = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut stderr = BufReader::new(stderr);
+        let _ = (&mut stderr).take(4096).read_to_end(&mut bytes);
+        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let stdout = child.stdout.take().ok_or("Git 标准输出不可用")?;
+    let mut result = String::new();
+    let mut more = false;
+    for (index, bytes) in BufReader::new(stdout).split(b'\n').enumerate() {
+        let line = index as u64 + 1;
+        let bytes = bytes.map_err(|e| e.to_string())?;
+        if line < start { continue; }
+        let text = String::from_utf8_lossy(&bytes);
+        let text = text.trim_end_matches('\r');
+        let row = if sub == "file" { format!("{line}: {text}\n") } else { format!("{text}\n") };
+        if line - start >= limit || (!result.is_empty() && result.len() + row.len() > OUTPUT_CAP) {
+            result.push_str(&format!("… next start={line}"));
+            more = true;
+            let _ = child.kill();
+            break;
+        }
+        result.push_str(&clip(&row, OUTPUT_CAP));
     }
-    if stdout.trim().is_empty() {
-        return Ok("（无输出）".into());
-    }
-    Ok(clip(&stdout, OUTPUT_CAP))
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let error = errors.join().unwrap_or_default();
+    if !more && !status.success() { return Err(format!("git {sub} 失败：{error}")); }
+    if result.is_empty() { result = "（无输出）".into(); }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -204,6 +254,37 @@ mod tests {
         // 参数里带写文件 flag：在真正执行之前就被拒绝。
         let err = git_read(&scope, &json!({ "sub": "log", "args": "--output=D:/x.txt" })).unwrap_err();
         assert!(err.contains("拒绝参数"), "{err}");
+    }
+
+    #[test]
+    fn git_file_uses_nested_repo_and_fixed_sha() {
+        let root = std::env::temp_dir().join(format!("aw-read-{:x}", rand::random::<u128>()));
+        let repo = root.join("team/one");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let result = Command::new("git").current_dir(&repo)
+                .args(["-c", "user.name=fixture", "-c", "user.email=fixture@example.org", "-c", "commit.gpgSign=false"])
+                .args(args).output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            String::from_utf8(result.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("file.txt"), "first\nsecond\nthird\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["commit", "-qm", "first"]);
+        let rev = git(&["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("file.txt"), "changed\n").unwrap();
+        let scope = Scope::new(Some(root.canonicalize().unwrap()), false);
+        let mut args = json!({"sub":"file", "path":"team/one", "rev":rev, "file":"file.txt", "start":2,"limit":1});
+        assert_eq!(git_read(&scope, &args).unwrap(), "2: second\n… next start=3");
+        args["file"] = json!("../file.txt");
+        assert!(git_read(&scope, &args).is_err());
+        args["file"] = json!("file.txt");
+        args["rev"] = json!("HEAD");
+        assert!(git_read(&scope, &args).is_err());
+        let diff = git_read(&scope, &json!({"sub":"diff", "path":"team/one", "args":"HEAD -- file.txt", "start":2, "limit":1})).unwrap();
+        assert!(diff.contains("next start=3"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

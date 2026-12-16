@@ -9,6 +9,7 @@
 //!
 //! 游标：`%APPDATA%\com.ai-workbench.app\wecom-dsh\docgen.json`。
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -662,6 +663,60 @@ pub(crate) fn load_references() -> Vec<DocgenReference> {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
+}
+
+/// Round-robin references by `repo` so a long single-repo prefix cannot starve
+/// later repositories. Truncation appends 「其余 N 条未列出」.
+pub(crate) fn format_mapping_lines(refs: &[DocgenReference], limit: usize) -> String {
+    if refs.is_empty() || limit == 0 {
+        return String::new();
+    }
+    let mut by_repo: BTreeMap<&str, Vec<&DocgenReference>> = BTreeMap::new();
+    for item in refs {
+        by_repo.entry(item.repo.as_str()).or_default().push(item);
+    }
+    let mut indexes: BTreeMap<&str, usize> =
+        by_repo.keys().map(|repo| (*repo, 0usize)).collect();
+    let mut picked = Vec::new();
+    while picked.len() < limit {
+        let mut progressed = false;
+        let repos: Vec<&str> = by_repo.keys().copied().collect();
+        for repo in repos {
+            if picked.len() >= limit {
+                break;
+            }
+            let Some(bucket) = by_repo.get(repo) else {
+                continue;
+            };
+            let index = indexes.get(repo).copied().unwrap_or(0);
+            if index >= bucket.len() {
+                continue;
+            }
+            picked.push(bucket[index]);
+            indexes.insert(repo, index + 1);
+            progressed = true;
+        }
+        if !progressed {
+            break;
+        }
+    }
+    let remaining = refs.len().saturating_sub(picked.len());
+    let mut lines: Vec<String> = picked
+        .into_iter()
+        .map(|r| {
+            format!(
+                "- `{}:{}` → `{}`（{}）",
+                r.source_path,
+                r.symbol,
+                r.doc_path,
+                &r.sha[..r.sha.len().min(8)]
+            )
+        })
+        .collect();
+    if remaining > 0 {
+        lines.push(format!("- 其余 {remaining} 条未列出"));
+    }
+    lines.join("\n")
 }
 
 fn save_references(refs: &[DocgenReference]) -> Result<(), String> {
@@ -2891,13 +2946,16 @@ pub fn build_docgen_prompt(
     } else {
         tpl
     };
-    let mapped = load_references().into_iter()
+    let mapped_refs: Vec<_> = load_references()
+        .into_iter()
         .filter(|r| r.project_id.is_empty() && r.repo == *repo)
-        .map(|r| format!("- `{}:{}` → `{}`（{}）", r.source_path, r.symbol, r.doc_path, &r.sha[..r.sha.len().min(8)]))
-        .take(120)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mapping_section = if mapped.is_empty() { String::new() } else { format!("\n## 已有代码—文档映射（优先复用，仍须核对当前代码）\n{mapped}\n") };
+        .collect();
+    let mapped = format_mapping_lines(&mapped_refs, 120);
+    let mapping_section = if mapped.is_empty() {
+        String::new()
+    } else {
+        format!("\n## 已有代码—文档映射（优先复用，仍须核对当前代码）\n{mapped}\n")
+    };
     let commits = format_commit_list(&delta.commits);
     let files = format_file_list(&delta.files);
     let stat = format_stat_section(delta);
@@ -3241,7 +3299,7 @@ async fn dsh_turn(
     timeout_label: &str,
 ) -> Result<String, String> {
     let dsh = docgen_dsh_engine(app, bot).await?;
-    dsh_turn_scoped(&dsh, workspace, doc_dir, None, session_key == DOCGEN_QC_SESSION, system, user, cancel, timeout, timeout_label, false).await
+    dsh_turn_scoped(&dsh, workspace, doc_dir, None, session_key == DOCGEN_QC_SESSION, system, user, cancel, timeout, timeout_label, false, None).await
 }
 
 pub(crate) async fn dsh_turn_scoped(
@@ -3256,6 +3314,7 @@ pub(crate) async fn dsh_turn_scoped(
     timeout: Duration,
     timeout_label: &str,
     reuse_process: bool,
+    report: Option<crate::reverse_doc_model::TurnReport>,
 ) -> Result<String, String> {
     let session_key = if readonly { DOCGEN_QC_SESSION } else { DOCGEN_SESSION };
     dsh.configure_docgen_scope(workspace.into(), doc_dir.into(), readonly, evidence_dir.map(str::to_owned)).await;
@@ -3270,7 +3329,7 @@ pub(crate) async fn dsh_turn_scoped(
             tokio::select! {
                 biased;
                 result = cancelled => result,
-                result = dsh_turn_inner(dsh, session_key, system, user, timeout, timeout_label) => result,
+                result = dsh_turn_inner(dsh, session_key, system, user, timeout, timeout_label, report) => result,
             }
         },
     )
@@ -3294,12 +3353,14 @@ async fn dsh_turn_inner(
     user: &str,
     timeout: Duration,
     timeout_label: &str,
+    report: Option<crate::reverse_doc_model::TurnReport>,
 ) -> Result<String, String> {
     dsh.reset_channel_session(session_key).await;
     dsh.ensure_ready().await?;
     dsh.verify_docgen_guard().await?;
     let session = dsh.acquire_session(session_key).await?;
-    dsh.apply_selection(&session).await.map_err(|e| format!("文档任务模型选择失败，未继续：{e}"))?;
+    let (model,effort)=dsh.apply_selection(&session).await.map_err(|e| format!("文档任务模型选择失败，未继续：{e}"))?;
+    if let Some(report)=&report {report("selection", &serde_json::json!([model,effort]).to_string());}
     let prompt = format!("{system}\n\n---\n\n{user}");
     let mut turn = dsh
         .prompt(&session, vec![crate::wecom_dsh::acp_text_block(&prompt)])
@@ -3349,6 +3410,7 @@ async fn dsh_turn_inner(
                             .filter(|s| !s.is_empty())
                         {
                             crate::wecom_log::write("docgen", &format!("dsh 工具：{title}"));
+                            if let Some(report)=&report {report("tool", title);}
                             last_tool = title.to_string();
                         }
                     }
@@ -5176,6 +5238,37 @@ fatal: Not possible to fast-forward, aborting.";
         assert!(!p.contains("{updates_dir}"));
         assert!(!p.contains("{index}"));
         assert!(!p.contains("{range}"));
+    }
+
+    #[test]
+    fn format_mapping_lines_round_robins_repos_and_reports_remainder() {
+        let refs: Vec<DocgenReference> = (0..4)
+            .flat_map(|repo| {
+                (0..3).map(move |i| DocgenReference {
+                    project_id: String::new(),
+                    repo: format!("D:/repo-{repo}"),
+                    sha: format!("sha{repo}{i}abcdef"),
+                    source_path: format!("src/f{i}.rs"),
+                    symbol: format!("L{i}"),
+                    doc_path: format!("doc/r{repo}.md"),
+                    section: "代码引用".into(),
+                })
+            })
+            .collect();
+        let text = format_mapping_lines(&refs, 5);
+        assert!(text.contains("repo-0") || text.contains("f0.rs"), "{text}");
+        assert!(text.contains("其余 7 条未列出"), "{text}");
+        // First five picks should interleave repos rather than exhaust repo-0.
+        let order: Vec<_> = text
+            .lines()
+            .filter(|line| line.starts_with("- `"))
+            .take(5)
+            .collect();
+        assert_eq!(order.len(), 5, "{text}");
+        assert!(
+            order.iter().any(|line| line.contains("repo-2") || line.contains("r2.md")),
+            "later repos must appear before a single-repo prefix fills the cap: {text}"
+        );
     }
 
     #[test]

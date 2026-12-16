@@ -15,6 +15,7 @@ pub(crate) fn compose(
     summaries: &[String],
     changed_files: &[String],
     quality: &str,
+    uncovered: &[String],
 ) -> String {
     let title = match kind {
         "backfill" => "历史功能补充",
@@ -48,7 +49,9 @@ pub(crate) fn compose(
     if !changed_files.is_empty() {
         notice.push_str(&format!("\n\n本次更新 {} 份文档", changed_files.len()));
         if business.is_empty() {
-            let status = if kind == "baseline" {
+            let status = if !uncovered.is_empty() {
+                "，部分来源尚未覆盖"
+            } else if kind == "baseline" {
                 "，暂未提取到可确认的功能条目"
             } else {
                 "，未识别到功能或规则变化"
@@ -56,8 +59,10 @@ pub(crate) fn compose(
             notice.push_str(status);
         }
         notice.push('。');
-    } else if business.is_empty() && docs.is_empty() {
+    } else if business.is_empty() && docs.is_empty() && uncovered.is_empty() {
         notice.push_str("\n\n本次没有文档变更。");
+    } else if business.is_empty() && docs.is_empty() && !uncovered.is_empty() {
+        notice.push_str("\n\n部分来源尚未覆盖，未能确认是否有功能或规则变化。");
     }
 
     let business_heading = match kind {
@@ -77,9 +82,133 @@ pub(crate) fn compose(
     } else {
         (MAX_ITEMS - business_count).min(3)
     };
-    append_section(&mut notice, docs_heading, &docs, docs_limit, quality);
+    let docs_count = append_section(&mut notice, docs_heading, &docs, docs_limit, quality);
+    let uncovered_limit = (MAX_ITEMS.saturating_sub(business_count + docs_count)).max(3);
+    append_section(
+        &mut notice,
+        "未覆盖来源",
+        uncovered,
+        uncovered_limit,
+        quality,
+    );
     notice.push_str(quality);
     notice
+}
+
+/// Sources with commits or changed files that the engine coverage section never
+/// positively named (mentions with 未读/跳过/未覆盖 still count as uncovered).
+pub(crate) fn uncovered_sources(
+    sources: &[crate::reverse_doc_model::SceneSource],
+    summaries: &[String],
+) -> Vec<String> {
+    let coverage = coverage_section_text(summaries);
+    let mut items = Vec::new();
+    let mut total = 0usize;
+    for source in sources {
+        let has_work = !source.commits.is_empty()
+            || !source.change_files.is_empty()
+            || source
+                .base
+                .as_ref()
+                .is_some_and(|base| !base.is_empty() && base != &source.sha);
+        if !has_work {
+            continue;
+        }
+        if positively_covered(&coverage, source) {
+            continue;
+        }
+        total += 1;
+        let leaf = crate::reverse_doc_domain::source_leaf(&source.path);
+        let subject = preferred_commit_subject(&source.commit_subjects);
+        let item = if subject.is_empty() {
+            format!(
+                "{leaf}（{} 个变更文件，{} 个提交）",
+                source.change_files.len(),
+                source.commits.len()
+            )
+        } else {
+            format!("{leaf} · {subject}")
+        };
+        items.push(item);
+    }
+    if total > MAX_ITEMS {
+        let keep = MAX_ITEMS.saturating_sub(1);
+        items.truncate(keep);
+        items.push(format!("另有 {} 仓未列出", total - keep));
+    }
+    items
+}
+
+fn coverage_section_text(summaries: &[String]) -> String {
+    let mut out = String::new();
+    for summary in summaries {
+        let mut in_coverage = false;
+        for line in summary.lines() {
+            let trimmed = line.trim();
+            if let Some(heading) = heading_title(trimmed) {
+                in_coverage = heading == "覆盖";
+                continue;
+            }
+            if in_coverage {
+                out.push_str(trimmed);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+fn positively_covered(
+    coverage: &str,
+    source: &crate::reverse_doc_model::SceneSource,
+) -> bool {
+    let leaf = crate::reverse_doc_domain::source_leaf(&source.path);
+    let basename = source
+        .path
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty());
+    let mut mentioned = false;
+    for line in coverage.lines() {
+        let hit = (!leaf.is_empty() && line.contains(leaf))
+            || line.contains(&source.path)
+            || basename.is_some_and(|name| line.contains(name));
+        if !hit {
+            continue;
+        }
+        mentioned = true;
+        if coverage_negated(line) {
+            return false;
+        }
+    }
+    mentioned
+}
+
+fn coverage_negated(line: &str) -> bool {
+    ["未读", "未核实", "跳过", "未覆盖"]
+        .iter()
+        .any(|token| line.contains(token))
+}
+
+fn preferred_commit_subject(subjects: &[String]) -> &str {
+    let preferred = subjects.iter().map(|line| line.trim()).find(|line| {
+        if line.is_empty() {
+            return false;
+        }
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("feat")
+            || lower.starts_with("fix")
+            || line.contains("功能")
+            || line.contains("新增")
+    });
+    preferred
+        .or_else(|| {
+            subjects
+                .iter()
+                .map(|line| line.trim())
+                .find(|line| !line.is_empty())
+        })
+        .unwrap_or("")
 }
 
 fn business_feature(item: &str, baseline: bool) -> Option<String> {
@@ -111,10 +240,37 @@ fn business_feature(item: &str, baseline: bool) -> Option<String> {
     Some(format!("【{kind}】{name} · {change}{pause}{impact}"))
 }
 
-fn summary_heading(line: &str) -> &str {
-    line.strip_prefix("## ")
-        .map(|heading| heading.trim().trim_end_matches([':', '：']).trim())
-        .unwrap_or_default()
+fn heading_title(line: &str) -> Option<&str> {
+    let heading = line
+        .strip_prefix("### ")
+        .or_else(|| line.strip_prefix("## "))?;
+    Some(heading.trim().trim_end_matches([':', '：']).trim())
+}
+
+/// `##` always switches section. `###` only enters the feature checklist when
+/// structured mode already saw that heading; other `###` subheads stay put so
+/// coverage's `### 功能点` does not become a feature section.
+fn apply_summary_heading<'a>(
+    line: &'a str,
+    structured: bool,
+    section: &mut &'a str,
+) -> bool {
+    let is_h3 = line.starts_with("### ");
+    let is_h2 = line.starts_with("## ");
+    if !is_h2 && !is_h3 {
+        return false;
+    }
+    let Some(heading) = heading_title(line) else {
+        return true;
+    };
+    if is_h3 {
+        if structured && heading == FEATURE_HEADING {
+            *section = FEATURE_HEADING;
+        }
+        return true;
+    }
+    *section = heading;
+    true
 }
 
 fn summary_items(summaries: &[String], baseline: bool) -> (Vec<String>, Vec<String>) {
@@ -122,13 +278,12 @@ fn summary_items(summaries: &[String], baseline: bool) -> (Vec<String>, Vec<Stri
     let mut business = Vec::new();
     let mut docs = Vec::new();
     for summary in summaries {
-        let structured = summary
-            .lines()
-            .any(|line| summary_heading(line.trim()) == FEATURE_HEADING);
+        let structured = summary.lines().any(|line| {
+            heading_title(line.trim()).is_some_and(|heading| heading == FEATURE_HEADING)
+        });
         let mut section = "";
         for line in summary.lines().map(str::trim) {
-            if line.starts_with('#') {
-                section = summary_heading(line);
+            if apply_summary_heading(line, structured, &mut section) {
                 continue;
             }
             let Some(item) = list_item(line) else {
@@ -558,7 +713,7 @@ mod tests {
     #[test]
     fn baseline_lists_existing_capabilities_before_document_titles() {
         let summary = "## 功能点\n- 工程文档导航\n- 天玑与模型服务\n## 群通知功能清单\n- 已有｜任务恢复｜中断后可从最近的检查点继续任务｜适合分多步完成的长任务\n- 已有｜文档更新｜可从上次采集点更新受影响的文档｜维护者可以持续补齐文档\n- 新增｜消息导出｜导出群聊消息｜供运营复盘\n## 代码引用\n- src/internal.rs";
-        let notice = compose("工作台", "baseline", None, None, &[summary.into()], &[], "");
+        let notice = compose("工作台", "baseline", None, None, &[summary.into()], &[], "", &[]);
         let (features, docs) = notice.split_once("**文档补充与维护说明**").unwrap();
         assert!(features.contains("**项目已有功能**"), "{notice}");
         assert!(
@@ -590,6 +745,7 @@ mod tests {
             &[summary.into()],
             &[],
             "",
+            &[],
         );
         assert!(notice.contains("**本次功能与规则变化**"), "{notice}");
         assert!(
@@ -615,12 +771,34 @@ mod tests {
             &["## 群通知功能清单\n无\n## 功能点\n- 新增业务文档导航".into()],
             &["docs/README.md".into()],
             "",
+            &[],
         );
         assert!(
             notice.contains("本次更新 1 份文档，未识别到功能或规则变化。"),
             "{notice}"
         );
         assert!(!notice.contains("**本次功能与规则变化**"), "{notice}");
+
+        let uncovered = ["orders-service · feat: 上线发票导出".into()];
+        let notice = compose(
+            "业务",
+            "incremental",
+            None,
+            None,
+            &["## 群通知功能清单\n无\n## 功能点\n- 补充父 POM 版本基线".into()],
+            &["docs/README.md".into()],
+            "",
+            &uncovered,
+        );
+        assert!(
+            notice.contains("本次更新 1 份文档，部分来源尚未覆盖。"),
+            "{notice}"
+        );
+        assert!(!notice.contains("未识别到功能或规则变化"), "{notice}");
+        assert!(
+            notice.contains("**未覆盖来源**") && notice.contains("orders-service"),
+            "{notice}"
+        );
     }
 
     #[test]
@@ -639,6 +817,7 @@ mod tests {
             &summaries,
             &[],
             "未发现过时或矛盾\n- [建议] 看 `D:/temp/trace.log`",
+            &[],
         );
         assert!(result.starts_with("## prod · 历史功能补充"), "{result}");
         assert!(result.contains("2026-11-01 至 2026-11-05"), "{result}");
@@ -687,6 +866,7 @@ mod tests {
             &["一直在读取历史。\n## 覆盖\n- 新增并开放退款功能".into()],
             &files,
             "质检执行超时，参考 C:/internal/model.log",
+            &[],
         );
         assert!(result.starts_with("## prod · 全量文档已更新"), "{result}");
         assert!(result.contains("本次更新的文档"), "{result}");
@@ -712,7 +892,7 @@ mod tests {
             "## 功能点\n- 新增到店退款，见 [门店处理流程](doc/pos(old)/refund.md)。\n## 覆盖\n### 功能点\n- 新增文档之外的能力"
                 .into(),
         ];
-        let result = compose("门店", "incremental", None, None, &summaries, &[], "");
+        let result = compose("门店", "incremental", None, None, &summaries, &[], "", &[]);
         assert!(result.contains("见 门店处理流程。"), "{result}");
         assert!(
             !result.contains("refund.md") && !result.contains("之外的能力"),
@@ -726,7 +906,7 @@ mod tests {
             "## 功能点\n- 新增doc/path.md，记录接待规则。\n- 创建 D:\\repo\\doc\\路径说明.md；明确导出限制。"
                 .into(),
         ];
-        let result = compose("门店", "incremental", None, None, &summaries, &[], "");
+        let result = compose("门店", "incremental", None, None, &summaries, &[], "", &[]);
         assert!(result.contains("新增文档，记录接待规则。"), "{result}");
         assert!(result.contains("创建文档；明确导出限制。"), "{result}");
         assert!(
@@ -739,10 +919,102 @@ mod tests {
     fn deduplication_preserves_distinct_numeric_rules() {
         let summaries =
             ["## 功能点\n- 调整积分享受 1.2 倍倍率。\n- 调整积分享受 12 倍倍率。".into()];
-        let result = compose("积分", "incremental", None, None, &summaries, &[], "");
+        let result = compose("积分", "incremental", None, None, &summaries, &[], "", &[]);
         assert!(
             result.contains("1.2 倍") && result.contains("12 倍"),
             "{result}"
+        );
+    }
+
+    #[test]
+    fn uncovered_sources_lists_unread_repos_with_subjects() {
+        use crate::reverse_doc_model::SceneSource;
+        let sources = vec![
+            SceneSource {
+                path: r"D:\prod\orders-service".into(),
+                branch: "main".into(),
+                sha: "aaa".into(),
+                base: Some("bbb".into()),
+                change_files: vec!["src/Invoice.java".into()],
+                commits: vec!["aaa".into()],
+                commit_subjects: vec!["chore: prep".into(), "feat: 上线发票导出".into()],
+                change_kind: "code".into(),
+            },
+            SceneSource {
+                path: r"D:\prod\parent-pom".into(),
+                branch: "main".into(),
+                sha: "ccc".into(),
+                base: Some("ddd".into()),
+                change_files: vec!["pom.xml".into()],
+                commits: vec!["ccc".into()],
+                commit_subjects: vec!["chore: bump parent".into()],
+                change_kind: "build".into(),
+            },
+        ];
+        let summaries = ["## 群通知功能清单\n无\n## 功能点\n- 补充 parent-pom 版本基线\n## 覆盖\n- parent-pom 已维护".into()];
+        let uncovered = uncovered_sources(&sources, &summaries);
+        assert_eq!(uncovered.len(), 1, "{uncovered:?}");
+        assert!(uncovered[0].contains("orders-service"), "{uncovered:?}");
+        assert!(uncovered[0].contains("发票导出"), "{uncovered:?}");
+    }
+
+    #[test]
+    fn coverage_unread_or_skipped_mentions_remain_uncovered() {
+        use crate::reverse_doc_model::SceneSource;
+        let sources = vec![SceneSource {
+            path: r"D:\prod\orders-service".into(),
+            branch: "main".into(),
+            sha: "aaa".into(),
+            base: Some("bbb".into()),
+            change_files: vec!["src/A.java".into()],
+            commits: vec!["aaa".into()],
+            commit_subjects: vec!["feat: 上线".into()],
+            change_kind: "code".into(),
+        }];
+        let summaries =
+            ["## 功能点\n- 说明\n## 覆盖\n- 13 仓增量未读 · orders-service\n- billing 跳过：无业务变更".into()];
+        let uncovered = uncovered_sources(&sources, &summaries);
+        assert_eq!(uncovered.len(), 1, "{uncovered:?}");
+        assert!(uncovered[0].contains("orders-service"), "{uncovered:?}");
+    }
+
+    #[test]
+    fn uncovered_sources_reports_remaining_count_beyond_cap() {
+        use crate::reverse_doc_model::SceneSource;
+        let sources: Vec<_> = (0..12)
+            .map(|i| SceneSource {
+                path: format!(r"D:\prod\svc-{i}"),
+                branch: "main".into(),
+                sha: format!("sha{i}"),
+                base: Some("base".into()),
+                change_files: vec!["a.rs".into()],
+                commits: vec![format!("sha{i}")],
+                commit_subjects: vec![format!("feat: change {i}")],
+                change_kind: "code".into(),
+            })
+            .collect();
+        let uncovered = uncovered_sources(&sources, &["## 覆盖\n- 无".into()]);
+        assert_eq!(uncovered.len(), MAX_ITEMS, "{uncovered:?}");
+        assert!(
+            uncovered.last().is_some_and(|line| line.contains("另有 3 仓未列出")),
+            "{uncovered:?}"
+        );
+    }
+
+    #[test]
+    fn feature_checklist_accepts_h3_heading_only() {
+        let h3 = ["### 群通知功能清单\n- 新增｜发票导出｜支持导出｜财务".into()];
+        let result = compose("门店", "incremental", None, None, &h3, &[], "", &[]);
+        assert!(result.contains("【新增】发票导出"), "{result}");
+        let nested = [
+            "## 群通知功能清单\n- 新增｜正式条目｜能用｜用户\n## 覆盖\n### 功能点\n- 新增文档之外的能力"
+                .into(),
+        ];
+        let nested_result = compose("门店", "incremental", None, None, &nested, &[], "", &[]);
+        assert!(nested_result.contains("【新增】正式条目"), "{nested_result}");
+        assert!(
+            !nested_result.contains("之外的能力"),
+            "{nested_result}"
         );
     }
 
@@ -760,6 +1032,7 @@ mod tests {
             &[format!("## 功能点\n{bullets}")],
             &[],
             "- [block] `doc/internal.md` → `src/internal.rs@e44acebf:L8`\n未发现过时或矛盾",
+            &[],
         );
         assert!(result.chars().count() <= 2_200 && result.len() <= 4_096);
         assert!(result.lines().filter(|line| line.starts_with("- ")).count() <= 10);

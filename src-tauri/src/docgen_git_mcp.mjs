@@ -3,17 +3,11 @@
 // 由宿主（AI Workbench）随 DSH 文档引擎的 ACP `session/new|resume` 的 mcpServers 下发，
 // 让「逆向文档」任务自己查完整 diff / 历史 / blame，而不是由宿主把 git 输出拼进提示词。
 //
-// 安全边界：
-// - 只暴露只读子命令（log / diff / show / blame / status / names）；
-// - 参数结构化（range / path / max / lines），不接收自由命令行，不拼 shell；
-// - `execFile('git', args)` 直接执行，`path` 必须落在 workspace 内；
-// - 拒绝以 `-` 开头的 range / rev（防止被当成 flag）；
-// - 输出按字符截断，失败返回 stderr 尾部。
-//
-// 参数：argv[2] = workspace 绝对路径。
-
+// 所有仓库限定到工作区内，文件相对仓库，逐段拒绝链接与越界。
+// git 直接执行，按行流式读取，达到页上限即停止。
 import { createInterface } from 'node:readline';
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const WORKSPACE = process.argv[2];
@@ -24,19 +18,14 @@ if (!WORKSPACE || !path.isAbsolute(WORKSPACE)) {
 
 const PROTOCOL_VERSION = '2024-11-05';
 const OUTPUT_CAP = 30_000;
-const MAX_BUFFER = 4 * 1024 * 1024;
+const ROOT = fs.realpathSync(WORKSPACE);
 const GIT_TIMEOUT_MS = 30_000;
 
-const RANGE_RE = /^[A-Za-z0-9_.~^@/:-]+$/;
+const RANGE_RE = /^[A-Za-z0-9_.~^@/-]+$/;
 const LINES_RE = /^\d+(,\d+)?$/;
 
 function textResult(text, isError = false) {
   return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) };
-}
-
-function clip(text) {
-  if (text.length <= OUTPUT_CAP) return text;
-  return `${text.slice(0, OUTPUT_CAP)}\n…（输出已截断，请缩小 range 或 path 重查）`;
 }
 
 function strArg(args, key) {
@@ -53,16 +42,35 @@ function rangeArg(args, key = 'range') {
   return raw;
 }
 
-function pathArg(args, key = 'path') {
-  const raw = strArg(args, key);
-  if (!raw) return '';
-  const resolved = path.resolve(WORKSPACE, raw);
-  const rel = path.relative(WORKSPACE, resolved);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error(`path 必须位于工作区内：${raw}`);
+function safePath(root, value) {
+  if (typeof value !== 'string') throw new Error('Expected a relative path');
+  if (!value || value === '.') return root;
+  let current = root;
+  for (const part of value.replaceAll('\\', '/').split('/')) {
+    if (!part || /[\x00-\x1f:<>"|*?]|[ .]$/.test(part) || part.toLowerCase() === '.git') {
+      throw new Error('Invalid relative path');
+    }
+    current = path.join(current, part);
+    const meta = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (meta && (meta.isSymbolicLink() || path.relative(current, fs.realpathSync(current)))) {
+      throw new Error('Links are not allowed');
+    }
   }
-  if (rel === '') return '.';
-  return rel.split(path.sep).join('/');
+  return current;
+}
+
+function repository(value) {
+  const repo = safePath(ROOT, value);
+  const metadata = path.join(repo, '.git');
+  const stat = fs.lstatSync(metadata, { throwIfNoEntry: false });
+  if (!stat || stat.isSymbolicLink()) throw new Error('Specify a workspace-relative repository root with repo');
+  if (stat.isFile()) {
+    const gitdir = fs.readFileSync(metadata, 'utf8').trim().match(/^gitdir: (.+)$/)?.[1];
+    if (!gitdir) throw new Error('Invalid Git metadata');
+    const rel = path.relative(ROOT, fs.realpathSync(path.resolve(repo, gitdir)));
+    if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) throw new Error('Outside workspace');
+  }
+  return repo;
 }
 
 function intArg(args, key, fallback, min, max) {
@@ -73,35 +81,47 @@ function intArg(args, key, fallback, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
-function runGit(args) {
+function runGit(cwd, argv, args, numbered) {
+  const start = intArg(args, 'start', 1, 1, Number.MAX_SAFE_INTEGER);
+  const limit = intArg(args, 'limit', 200, 1, 500);
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1' };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) delete env[key];
   return new Promise((resolve, reject) => {
-    execFile(
-      'git',
-      args,
-      {
-        cwd: WORKSPACE,
-        maxBuffer: MAX_BUFFER,
-        timeout: GIT_TIMEOUT_MS,
-        windowsHide: true,
-        env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat', GIT_TERMINAL_PROMPT: '0' },
-      },
-      (err, stdout, stderr) => {
-        if (err) {
-          const tail = String(stderr || err.message || '')
-            .trim()
-            .split('\n')
-            .slice(-6)
-            .join('\n');
-          reject(new Error(`git_error: ${tail}`));
-          return;
-        }
-        resolve(clip(String(stdout || '')));
-      },
-    );
+    const child = spawn('git', ['--no-pager', '--literal-pathspecs', '-c', 'core.fsmonitor=false', ...argv],
+      { cwd, env, windowsHide: true, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    let text = '', err = '', line = 0, more = false;
+    child.on('error', reject);
+    child.stderr.on('data', (chunk) => { err = (err + chunk).slice(-1500); });
+    lines.on('line', (value) => {
+      if (more || ++line < start) return;
+      const row = (numbered ? line + ': ' : '') + value + '\n';
+      if (line - start >= limit || (text && text.length + row.length > OUTPUT_CAP)) {
+        more = true;
+        text += '… next start=' + line;
+        child.kill();
+      } else {
+        text += row.length > OUTPUT_CAP ? row.slice(0, OUTPUT_CAP) + '…（超长行截断）\n' : row;
+      }
+    });
+    child.on('close', (code) => {
+      if (!more && code !== 0) reject(new Error('git_error: ' + (err.trim() || 'Git timed out')));
+      else resolve(text);
+    });
   });
 }
 
 const TOOLS = [
+  {
+    name: 'git_file',
+    description: 'Read numbered source lines at an exact commit. Use next start for subsequent pages.',
+    inputSchema: {
+      type: 'object', properties: {
+        rev: { type: 'string', description: 'Full commit SHA' },
+        path: { type: 'string', description: 'Repository-relative file' },
+      }, required: ['rev', 'path'],
+    },
+  },
   {
     name: 'git_log',
     description:
@@ -110,7 +130,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         range: { type: 'string', description: 'Commit range, e.g. abc123..HEAD (optional)' },
-        path: { type: 'string', description: 'Limit to this file or folder (optional, workspace-relative)' },
+        path: { type: 'string', description: 'Limit to this file or folder (optional, repo-relative)' },
         max: { type: 'number', description: 'Max commits (default 20, up to 50)' },
       },
     },
@@ -143,7 +163,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'File path (workspace-relative)' },
+        path: { type: 'string', description: 'File path (repo-relative)' },
         lines: { type: 'string', description: 'Line range "start,end" (optional)' },
       },
       required: ['path'],
@@ -164,53 +184,49 @@ const TOOLS = [
   },
 ];
 
+for (const tool of TOOLS) {
+  tool.annotations = { readOnlyHint: true };
+  Object.assign(tool.inputSchema.properties, {
+    repo: { type: 'string', description: 'Workspace-relative repository root (default .)' },
+    start: { type: 'integer', description: 'First output line, 1-based' },
+    limit: { type: 'integer', description: 'Maximum lines, default 200, up to 500' },
+  });
+}
+
 async function callTool(name, args) {
+  const cwd = repository(args.repo ?? '.');
+  const file = path.relative(cwd, safePath(cwd, args.path ?? '')).split(path.sep).join('/');
+  const range = rangeArg(args);
+  const suffix = [...(range ? [range] : []), '--', ...(file ? [file] : [])];
+  const git = (...argv) => runGit(cwd, argv, args, name === 'git_file');
+  const diff = ['--no-ext-diff', '--no-textconv'];
   switch (name) {
-    case 'git_log': {
-      const range = rangeArg(args);
-      const p = pathArg(args);
-      const max = intArg(args, 'max', 20, 1, 50);
-      const argv = ['--no-pager', 'log', '--format=%h %ad %s', '--date=short', '-n', String(max)];
-      if (range) argv.push(range);
-      argv.push('--');
-      if (p) argv.push(p);
-      return runGit(argv);
+    case 'git_file': {
+      const rev = rangeArg(args, 'rev');
+      if (!file || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(rev)) throw new Error('Expected full SHA and file path');
+      return git('cat-file', 'blob', rev + '^{commit}:' + file);
     }
-    case 'git_diff': {
-      const range = rangeArg(args);
-      const p = pathArg(args);
-      const argv = ['--no-pager', 'diff'];
-      argv.push(args?.stat === true ? '--stat' : '-p');
-      if (range) argv.push(range);
-      argv.push('--');
-      if (p) argv.push(p);
-      return runGit(argv);
-    }
+    case 'git_log':
+      return git('log', ...diff, '--format=%H %ad %s', '--date=short', '-n', String(intArg(args, 'max', 20, 1, 50)), ...suffix);
+    case 'git_diff':
+      return git('diff', ...diff, args.stat === true ? '--stat' : '-p', ...suffix);
     case 'git_show': {
       const rev = rangeArg(args, 'rev');
       if (!rev) throw new Error('缺少 rev');
-      return runGit(['--no-pager', 'show', '--stat', '-p', rev]);
+      return git('show', ...diff, '--stat', '-p', rev, '--');
     }
     case 'git_blame': {
-      const p = pathArg(args);
-      if (!p) throw new Error('缺少 path');
+      if (!file) throw new Error('缺少 path');
       const lines = strArg(args, 'lines');
       if (lines && !LINES_RE.test(lines)) throw new Error('lines 必须是 "start,end" 形式');
-      const argv = ['--no-pager', 'blame'];
-      if (lines) argv.push(`-L`, lines);
-      argv.push('--', p);
-      return runGit(argv);
+      return git('blame', '--no-textconv', ...(lines ? ['-L', lines] : []), '--', file);
     }
     case 'git_status':
-      return runGit(['--no-pager', 'status', '--porcelain=v1', '-b']);
-    case 'git_names': {
-      const range = rangeArg(args);
-      const argv = ['--no-pager', 'diff', '--name-status'];
-      if (range) argv.push(range);
-      return runGit(argv);
-    }
+      return git('status', '--porcelain=v1', '-b');
+    case 'git_names':
+      return git('diff', ...diff, '--name-status', ...suffix);
     default:
-      throw new Error(`unknown tool: ${name}`);
+      throw new Error('unknown tool: ' + name);
   }
 }
 

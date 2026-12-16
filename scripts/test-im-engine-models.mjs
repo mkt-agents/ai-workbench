@@ -24,6 +24,15 @@ assert.equal(models.selectedDshModel({...catalog,current:'removed'},''),model,'a
 assert.equal(models.selectedDshModel(catalog,'missing'),'missing');
 assert.equal(models.dshModelAvailable(catalog,'missing'),false);
 assert.equal(models.dshModelAvailable(catalog,''),true);
+assert.equal(models.resolveCatalogModel(catalog,'["sub2api","gpt-6.1-sol"]'),model,'unique provider alias remaps like runtime');
+assert.equal(models.dshModelAvailable(catalog,'["sub2api","gpt-6.1-sol"]'),true);
+const ambiguous={current:model,groups:[
+  {group:'sub2',name:'sub2api-上海',options:[{value:model,name:'GPT-6.1 Sol',description:null}]},
+  {group:'openrouter',name:'OpenRouter',options:[{value:'["openrouter","gpt-6.1-sol"]',name:'openrouter',description:null}]},
+]};
+assert.equal(models.resolveCatalogModel(ambiguous,'["unknown-route","gpt-6.1-sol"]'),null,'ambiguous model id stays unavailable');
+assert.equal(models.dshModelAvailable(ambiguous,'["unknown-route","gpt-6.1-sol"]'),false);
+assert.equal(models.resolveCatalogModel(ambiguous,'["sub2api","gpt-6.1-sol"]'),model,'provider affinity still unique');
 const capabilities={model,status:'supported',effort:{current:'high',options:[{value:'high',name:'High'},{value:'low',name:'Low'}]},checkedAt:'2026-12-11T10:00:00Z'};
 assert.deepEqual(models.dshEffortOptions(model,capabilities).map(x=>x.value),['high','low']);
 assert.deepEqual(models.dshEffortOptions('different',capabilities),[],'cannot reuse one model capability for another');

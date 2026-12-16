@@ -5,6 +5,11 @@ import type { DshModelCatalog, GitScannedRepo } from "../core/types";
 export const REVERSE_DOC_UPDATED = "reverse-doc-updated";
 export const REVERSE_DOC_SCAN_DEPTH = 3;
 
+/** Same root the backend DSH job uses (`workspacePath`, else the doc repo). */
+export function reverseDocEngineWorkspace(config: { workspacePath?: string; repoPath: string }): string {
+  return config.workspacePath?.trim() || config.repoPath;
+}
+
 export async function scanReverseDocParent(path: string): Promise<GitScannedRepo[] | null> {
   if (await invocations.invokeGitIsRepo(path)) return null;
   const repos = await invocations.invokeGitScanRepos(path, REVERSE_DOC_SCAN_DEPTH);
@@ -42,6 +47,9 @@ export interface ReverseDocConfig {
   docSkill?: string;
   /** Attach enabled MCP servers. */
   mcpEnabled?: boolean;
+  mcpServerIds?: string[];
+  parallelAnalysis?: boolean;
+  autoRepair?: boolean;
   /** Allow git tools during documentation runs. */
   gitTools?: boolean;
   scheduleEnabled: boolean;
@@ -89,6 +97,46 @@ export interface ReverseDocRun {
   baselineMode?: string;
   /** Scene/engine-driven run (no host evidence packing). */
   engineDriven?: boolean;
+  /** Incremental started with empty checkpoints; HEAD was seeded, history was not scanned. */
+  startedWithoutCursors?: boolean;
+  actualEngine?: string;
+  actualModel?: string;
+  actualEffort?: string;
+  errorKind?: string;
+  summary?: string;
+  repairCount?: number;
+  verifiedSources?: number;
+  requiredSources?: number;
+}
+
+export interface ReverseDocProgress {
+  projectId: string;
+  runId: string;
+  phase: string;
+  detail: string;
+  done: number;
+  total: number;
+  recent?: { time: string; detail: string }[];
+}
+
+export function mergeRunProgress(previous: ReverseDocProgress | undefined, event: ReverseDocProgress, time: string): ReverseDocProgress {
+  const sameRun = previous?.runId === event.runId && previous.projectId === event.projectId;
+  const keepCount = sameRun && previous.phase === event.phase && previous.total > 0 && !event.total;
+  const recent = sameRun ? previous.recent ?? [] : [];
+  return {
+    ...event,
+    done: keepCount ? previous.done : event.done,
+    total: keepCount ? previous.total : event.total,
+    recent: event.detail && event.detail !== recent[0]?.detail
+      ? [{ time, detail: event.detail }, ...recent.slice(0, 2)] : recent,
+  };
+}
+
+export interface ReverseDocDetails {
+  summary: string;
+  logs: string[];
+  coverage: { path: string; sha: string; status: string; evidence: string }[];
+  deliveries: Record<string, string>;
 }
 
 export interface ReverseDocProject {
@@ -101,6 +149,10 @@ export interface ReverseDocProject {
 }
 
 export const reverseDoc = {
+  details: (projectId: string, runId: string) => tauriInvoke<ReverseDocDetails>("reverse_doc_details", { projectId, runId }),
+  preflight: (projectId: string) => tauriInvoke<string>("reverse_doc_preflight", { projectId }),
+  schedulePreview: (scheduleTime: string, cron: string) => tauriInvoke<string[]>("reverse_doc_schedule_preview", { scheduleTime, cron }),
+  tools: (ids: string[]) => tauriInvoke<Record<string, string[]>>("reverse_doc_tools", { ids }),
   promptDefaults: () => tauriInvoke<ReverseDocPromptDefaults>("reverse_doc_prompt_defaults"),
   testWebhook: (projectId: string, service: WebhookService, url: string | undefined, requestId: string) =>
     tauriInvoke<void>("reverse_doc_test_webhook", { projectId, service, url: url ?? null, requestId }),

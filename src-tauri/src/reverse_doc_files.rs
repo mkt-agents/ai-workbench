@@ -420,6 +420,25 @@ fn stored_bytes(snapshot: &Snapshot, file: &str) -> Result<Option<Vec<u8>>, Stri
     Ok(Some(content))
 }
 
+impl Snapshot {
+    pub(crate) fn has_markdown(&self) -> bool {
+        self.files.iter().any(|(path, file)| file.size > 0 && path.to_ascii_lowercase().ends_with(".md"))
+    }
+
+    pub(crate) fn append_citations(&self, changed: &[String], summary: &mut String) {
+        for file in changed {
+            if let Ok(Some(bytes)) = stored_bytes(self, file) {
+                for line in String::from_utf8_lossy(&bytes).lines() {
+                    if line.contains(":L") && line.contains('@') {
+                        summary.push('\n');
+                        summary.push_str(line);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn unified(path: &str, old: Option<&[u8]>, new: Option<&[u8]>) -> String {
     if old == new {
         return String::new();
