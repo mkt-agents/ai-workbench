@@ -426,7 +426,7 @@ impl DshEngine {
                 model: String::new(),
                 effort: String::new(),
                 runtime: None,
-                sessions: load_sessions(&tag),
+                sessions: if is_reverse_doc_tag(&tag) { HashMap::new() } else { load_sessions(&tag) },
                 active: ActiveSessions::default(),
                 applied: HashMap::new(),
                 unsupported_efforts: HashSet::new(),
@@ -561,6 +561,13 @@ impl DshEngine {
     pub(crate) async fn set_docgen_mcp(
         &self, workspace: &str, git_tools: bool, servers: Vec<crate::mcp::McpServerSpec>,
     ) -> Result<(), String> {
+        self.set_docgen_mcp_scoped(workspace, git_tools, servers, None).await
+    }
+
+    pub(crate) async fn set_docgen_mcp_scoped(
+        &self, workspace: &str, git_tools: bool, servers: Vec<crate::mcp::McpServerSpec>,
+        research: Option<crate::mcp::McpServerSpec>,
+    ) -> Result<(), String> {
         let mut mcp = Vec::new();
         let mut routes = Vec::new();
         if git_tools && !workspace.trim().is_empty() {
@@ -569,6 +576,13 @@ impl DshEngine {
                 routes.push(format!("mcp__docgen-git__{tool}"));
             }
             mcp.push(git);
+        }
+        if let Some(spec) = research {
+            let probe = spec.clone();
+            let tools = tokio::task::spawn_blocking(move || crate::mcp::docgen_tool_names(&probe))
+                .await.map_err(|e| e.to_string())??;
+            routes.extend(tools.iter().map(|tool| format!("mcp__{}__{tool}", spec.name)));
+            mcp.push(spec);
         }
         for spec in servers {
             let name = crate::mcp::sanitize_name(&spec.name);
@@ -970,6 +984,34 @@ impl DshEngine {
     }
 
     /// Forget only this key; serialize with acquisition so a late reply cannot restore it.
+    /// A writer lives in a dedicated engine. Rehydrate only its own compatible checkpoint.
+    /// The broker port and nonce rotate at startup, so ACP resume always receives the new
+    /// transport. Fingerprint the effective grants, never the ephemeral token.
+    pub(crate) async fn writer_scope(
+        &self,
+        writer: &crate::reverse_doc_model::Writer,
+        system: &str,
+    ) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        let mut g = self.inner.lock().await;
+        let Some((dir, false)) = &g.docgen_policy else {
+            return Err("文档主会话需要独立的写入范围".into());
+        };
+        let grants: Vec<_> = g.mcp.iter().map(|s| {
+            let args = if crate::reverse_doc::research::key(s).is_some() { "research" } else { &s.args };
+            json!([s.name, s.command, args])
+        }).collect();
+        let config = json!(["writer", writer.run, writer.version, g.workspace, dir, g.model, g.effort,
+            g.docgen_routes, grants, system]);
+        let scope = format!("writer-{:x}", Sha256::digest(config.to_string()));
+        if let Some(saved) = &writer.checkpoint {
+            if saved.scope == scope && !saved.id.is_empty() {
+                g.sessions.entry(scope.clone()).or_insert_with(|| saved.id.clone());
+            }
+        }
+        Ok(scope)
+    }
+
     pub async fn reset_channel_session(&self, key: &str) {
         let _guard = self.start_lock.lock().await;
         let mut g = self.inner.lock().await;
@@ -1096,6 +1138,15 @@ impl DshEngine {
         prompt_blocks: Vec<Value>,
     ) -> Result<DshTurn, String> {
         let (shared, writer) = self.parts().await?;
+        Self::send_prompt(&shared, writer, session_id, prompt_blocks)
+    }
+
+    fn send_prompt(
+        shared: &Arc<RuntimeShared>,
+        writer: mpsc::UnboundedSender<Value>,
+        session_id: &str,
+        prompt_blocks: Vec<Value>,
+    ) -> Result<DshTurn, String> {
         let (tx, rx) = mpsc::unbounded_channel();
         let rpc_id = shared.rpc.next_id();
         {
@@ -1314,6 +1365,8 @@ impl DshEngine {
     }
 
     async fn persist_sessions(&self) {
+        // Reverse-doc checkpoints belong to the job in SQLite, never a shared IM namespace.
+        if is_reverse_doc_tag(&self.tag) { return; }
         let map = {
             let g = self.inner.lock().await;
             g.sessions.clone()
@@ -3075,6 +3128,49 @@ mod tests {
         sessions.insert(key.into(), id.clone());
         active.record(key, &id, action);
         Ok((id, action))
+    }
+
+    #[tokio::test]
+    async fn reverse_doc_two_repairs_share_one_writer_and_only_send_feedback() {
+        use crate::reverse_doc_model::{SceneBrief, Writer, WriterCheckpoint};
+        let engine = DshEngine::with_tag("reverse-doc-test");
+        engine.configure_docgen_scope("D:/fixture".into(), "doc".into(), false, None).await;
+        let mut job = Writer::new("run-a", &SceneBrief::default(), None, false);
+        let scope = engine.writer_scope(&job, "system").await.unwrap();
+        let (shared, writer, calls, task) = mock_rpc(vec![
+            json!({"result":{"sessionId":"main"}}),
+            json!({"result":{}}),json!({"result":{}}),json!({"result":{}}),
+        ]);
+        let mut active = ActiveSessions::default();
+        active.started();
+        let mut sessions = HashMap::new();
+        for round in 0..3 {
+            *job.feedback.lock().unwrap() = format!("repair {round}");
+            let key = engine.writer_scope(&job, "system").await.unwrap();
+            let (id, action) = acquire_fixture(&mut active, &mut sessions, &key, &shared, &writer, json!([])).await.unwrap();
+            let text = crate::wecom_docgen::docgen_prompt(Some(&job), action, "system", "initial");
+            let mut turn = DshEngine::send_prompt(&shared, writer.clone(), &id, vec![acp_text_block(&text)]).unwrap();
+            assert!(matches!(turn.next().await, Some(DshEvent::Done(Ok(_)))));
+        }
+        task.abort();
+        let frames = calls.lock().unwrap().clone();
+        assert_eq!(frames.len(), 4);
+        assert_eq!(frames[0]["method"], "session/new");
+        for (i, frame) in frames[1..].iter().enumerate() {
+            assert_eq!(frame["method"], "session/prompt");
+            assert_eq!(frame["params"]["sessionId"], "main");
+            let prompt = frame["params"]["prompt"][0]["text"].as_str().unwrap();
+            if i == 0 { assert!(prompt.contains("initial")); }
+            else { assert_eq!(prompt, format!("repair {i}")); }
+        }
+        job.checkpoint = Some(WriterCheckpoint { scope: scope.clone(), id: "main".into() });
+        engine.writer_scope(&job, "system").await.unwrap();
+        assert_eq!(engine.inner.lock().await.sessions[&scope], "main");
+        assert_ne!(engine.writer_scope(&job, "changed").await.unwrap(), scope);
+        job.run = "run-b".into();
+        assert_ne!(engine.writer_scope(&job, "system").await.unwrap(), scope);
+        engine.configure_docgen_scope("D:/fixture".into(), "doc".into(), true, None).await;
+        assert!(engine.writer_scope(&job, "system").await.is_err());
     }
 
     #[tokio::test]

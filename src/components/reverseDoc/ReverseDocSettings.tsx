@@ -25,6 +25,13 @@ import { useConfirm } from "../ConfirmModal";
 
 type WebhookEdits = Partial<Record<WebhookService, string>>;
 
+// Exact snapshot of the previous built-in DEFAULT_SYSTEM_PROMPT. Even a one-character edit is custom.
+const previousSystemPrompt = [
+  "你负责维护一个业务项目的工程文档。工作区是单一项目下的多个微服务仓库，文档按业务域组织，不要按仓库名建一级目录。",
+  "用你自己的工具探索源码与 git 历史（可读整个工作区），在 `{doc_dir}/` 中新增或局部更新 Markdown。保持现有组织和书写风格。说明职责、入口、已验证的调用链、配置、数据流、边界和错误处理。未经源码确认的跨服务调用应注明待核实。",
+  "文档的重要事实附 `源码路径@完整SHA:L起始-L结束`（单行可用 `源码路径@完整SHA:L行号`）。使用可读的业务语言描述实际落盘的变化。",
+].join("\n");
+
 // Compare exactly what will be saved, before secret encryption adds random ciphertext.
 function settingsPayload(config: ReverseDocConfig, defaults: ReverseDocPromptDefaults | undefined,
   scheduleTime: string, promptEdits: Partial<ReverseDocPromptDefaults> = {}, webhookEdits: WebhookEdits = {}): ReverseDocConfig {
@@ -608,13 +615,27 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
                     const key = tab === "system" ? "systemPrompt" : "qualityPrompt";
                     const value = promptValue(key);
                     const builtIn = !value.trim() || value.trim() === promptDefaults?.[key];
+                    const upgrade = key === "systemPrompt" && !builtIn && initial.systemPrompt === previousSystemPrompt
+                      && value === previousSystemPrompt && promptDefaults?.systemPrompt;
                     return <div key={tab} id={`${promptId}-${tab}`} role="tabpanel" aria-labelledby={`${promptId}-${tab}-tab`} hidden={promptTab !== tab}>
-                      <div className="rd-prompt-toolbar">
+                      {upgrade ? <details className="rd-prompt-update">
+                        <summary>{t("settings.promptPreview")}</summary>
+                        <div className="rd-prompt-comparison">
+                          <div><b>− {t("settings.promptPrevious")}</b><p>{value}</p></div>
+                          <div><b>+ {t("settings.promptNew")}</b><p>{upgrade}</p></div>
+                        </div>
+                        <div className="rd-prompt-toolbar">
+                          <span>{t("settings.promptUpdateHint")}</span>
+                          <button type="button" className="btn btn-secondary btn-small" onClick={() => setPromptEdits(current => ({ ...current, systemPrompt: upgrade }))}>
+                            {t("settings.promptApply")}
+                          </button>
+                        </div>
+                      </details> : <div className="rd-prompt-toolbar">
                         <span>{promptDefaults ? t(builtIn ? "settings.promptBuiltIn" : "settings.promptCustom") : !promptError && t("settings.promptLoading")}</span>
                         <button type="button" className="rd-model-action" disabled={!promptDefaults || value === promptDefaults[key]} onClick={() => setPromptEdits((current) => ({ ...current, [key]: promptDefaults?.[key] }))}>
                           <RotateCcw size={13} />{t("settings.promptRestore")}
                         </button>
-                      </div>
+                      </div>}
                       <textarea className="input-field" aria-label={t(`field.${key}`)} aria-describedby={`${promptId}-${tab}-hint`} rows={15} disabled={!promptDefaults} value={value} placeholder={t("settings.defaultPrompt")} onChange={(event) => setPromptEdits((current) => ({ ...current, [key]: event.target.value }))} />
                       <div className="rd-prompt-footer">
                         <p className="rd-engine-hint" id={`${promptId}-${tab}-hint`}>{t(tab === "system" ? "settings.promptHint" : draft.qualityCheck ? "settings.qualityPromptHint" : "settings.qualityPromptDisabled")}</p>

@@ -421,6 +421,25 @@ fn stored_bytes(snapshot: &Snapshot, file: &str) -> Result<Option<Vec<u8>>, Stri
 }
 
 impl Snapshot {
+    /// Live self-check reads the working tree without publishing a checkpoint.
+    pub(crate) fn live_citations(&self, summary: &mut String) -> Result<(bool, usize), String> {
+        let (root, docs) = document_root(self.repo.to_str().ok_or("文档路径无效")?, &self.doc_dir)?;
+        same_location(self, &root, &self.doc_dir)?;
+        let current = scan(&root, docs, None)?;
+        let changed = changes(&self.files, &current);
+        for file in &changed {
+            if !current.contains_key(file) { continue; }
+            let path = doc_file(&root, &self.doc_dir, file)?;
+            if current[file].size <= TEXT_LIMIT {
+                if let Some(content) = bytes(&path)? {
+                    append_reference_lines(&content, summary);
+                }
+            }
+        }
+        let markdown = current.iter().any(|(path, file)| file.size > 0 && path.to_ascii_lowercase().ends_with(".md"));
+        Ok((markdown, changed.len()))
+    }
+
     pub(crate) fn has_markdown(&self) -> bool {
         self.files.iter().any(|(path, file)| file.size > 0 && path.to_ascii_lowercase().ends_with(".md"))
     }
@@ -428,13 +447,17 @@ impl Snapshot {
     pub(crate) fn append_citations(&self, changed: &[String], summary: &mut String) {
         for file in changed {
             if let Ok(Some(bytes)) = stored_bytes(self, file) {
-                for line in String::from_utf8_lossy(&bytes).lines() {
-                    if line.contains(":L") && line.contains('@') {
-                        summary.push('\n');
-                        summary.push_str(line);
-                    }
-                }
+                append_reference_lines(&bytes, summary);
             }
+        }
+    }
+}
+
+fn append_reference_lines(bytes: &[u8], summary: &mut String) {
+    for line in String::from_utf8_lossy(bytes).lines() {
+        if line.contains(":L") && line.contains('@') {
+            summary.push('\n');
+            summary.push_str(line);
         }
     }
 }
@@ -1097,6 +1120,18 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn self_check_reads_live_edits_without_overwriting_the_start_checkpoint() {
+        let f = Fixture::new();
+        f.write("repo/doc/a.md", b"initial");
+        let before = snapshot(f.repo(), "doc", &f.0.join("storage")).unwrap();
+        f.write("repo/doc/a.md", b"entry@123:L1");
+        let mut citations = String::new();
+        assert_eq!(before.live_citations(&mut citations).unwrap(), (true, 1));
+        assert!(citations.contains("entry@123:L1"));
+        assert_eq!(stored_bytes(&before, "doc/a.md").unwrap().unwrap(), b"initial");
     }
 
     #[test]

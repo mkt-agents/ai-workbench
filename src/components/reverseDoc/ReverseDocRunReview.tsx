@@ -8,6 +8,7 @@ import {
   formatReverseDocDshModel, type ReverseDocDetails, type ReverseDocProgress, type ReverseDocRun, type ReverseDocRunAction,
 } from "../../lib/reverseDoc";
 import { useDiffView, type DiffMode } from "../git/useDiffView";
+import ReverseDocResearch, { ResearchPreview, SessionStatus } from "./ReverseDocResearch";
 
 type DiffState = { text: string; error: string } | null;
 const ignoreApply = () => { /* The document review is read-only. */ };
@@ -110,7 +111,7 @@ function FileDiffPanel({ projectId, runId, path }: { projectId: string; runId: s
   );
 }
 
-const reviewTabs = ["overview", "files", "coverage", "quality", "logs"] as const;
+const reviewTabs = ["overview", "research", "files", "coverage", "quality", "logs"] as const;
 type ReviewTab = typeof reviewTabs[number];
 
 function TechnicalDetails({ detail }: { detail: string }) {
@@ -136,7 +137,12 @@ function TechnicalDetails({ detail }: { detail: string }) {
   );
 }
 
-function RunProgress({ run, progress, now }: { run: ReverseDocRun; progress: ReverseDocProgress | null; now: number }) {
+function RunProgress({ run, progress, now, onResearch }: {
+  run: ReverseDocRun;
+  progress: ReverseDocProgress | null;
+  now: number;
+  onResearch?: (trigger: HTMLButtonElement) => void;
+}) {
   const { t } = useTranslation("reverseDoc");
   const phase = progress?.phase || run.phase;
   const label = t(`desk.phases.${phase}`, { defaultValue: t(`progress.phase.${phase}`, { defaultValue: t("run.running") }) });
@@ -148,6 +154,12 @@ function RunProgress({ run, progress, now }: { run: ReverseDocRun; progress: Rev
   const count = known && (progress ? t("desk.units", { done, total })
     : t(run.totalFiles ? "progress.files" : "review.batch", { done, total }));
   const duration = reverseDocRunDurationMs(run, now);
+  const preview = onResearch && !!(run.researchPlan || run.researchTasks?.length || run.findingCount);
+  const activity = progress?.recent?.length ? <ol className="rd-activity" aria-label={t("desk.recent")}>
+    {progress.recent.map(({ time, detail }, index) => <li key={index}>
+      <time>{time}</time><span title={detail}>{detail}</span>
+    </li>)}
+  </ol> : run.detail && <p className="rd-run-detail">{run.detail}</p>;
   const eta = legacy && duration && run.completedBatches > 0 && run.totalBatches > run.completedBatches
     ? formatEta(duration / run.completedBatches * (run.totalBatches - run.completedBatches), t) : null;
   return (
@@ -161,11 +173,16 @@ function RunProgress({ run, progress, now }: { run: ReverseDocRun; progress: Rev
         <span className="rd-run-progress-fill" style={{ width: known ? `${done / total * 100}%` : "35%" }} />
       </div>
       {eta && <p className="rd-run-progress-eta">{t("progress.eta", { eta })}</p>}
-      {progress?.recent?.length ? <ol className="rd-activity" aria-label={t("desk.recent")}>
-        {progress.recent.map(({ time, detail }, index) => <li key={index}>
-          <time>{time}</time><span title={detail}>{detail}</span>
-        </li>)}
-      </ol> : run.detail && <p className="rd-run-detail">{run.detail}</p>}
+      <SessionStatus run={run} onOpen={preview ? undefined : onResearch} />
+      {preview ? <div className="rd-research-live">
+        <div>
+          {run.researchPlan && <div className="rd-research-focus">
+            <b>{t("research.plan")}</b><span title={run.researchPlan}>{run.researchPlan}</span>
+          </div>}
+          {activity}
+        </div>
+        <ResearchPreview run={run} onOpen={onResearch} />
+      </div> : activity}
     </div>
   );
 }
@@ -228,7 +245,7 @@ function Coverage({ run, details }: { run: ReverseDocRun; details: ReverseDocDet
   );
 }
 
-export default function ReverseDocRunReview({ projectId, run, busy, actionsBlocked, compact, onAction, onDetails,
+export default function ReverseDocRunReview({ projectId, run, busy, actionsBlocked, compact, onAction, onDetails, initialTab,
   progress, onChangeModel, onRefreshModels, refreshingCatalog, catalogMessage }: {
   projectId: string;
   run: ReverseDocRun;
@@ -237,7 +254,8 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
   compact: boolean;
   progress: ReverseDocProgress | null;
   onAction: (action: ReverseDocRunAction) => void;
-  onDetails?: (trigger: HTMLButtonElement) => void;
+  initialTab: "overview" | "research";
+  onDetails?: (trigger: HTMLButtonElement, section?: "overview" | "research") => void;
   onChangeModel: (trigger: HTMLButtonElement) => void;
   onRefreshModels?: () => void;
   refreshingCatalog: boolean;
@@ -246,7 +264,7 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
   const { t, i18n } = useTranslation("reverseDoc");
   const describeError = useInvokeErrorTranslator();
   const language = i18n.resolvedLanguage || i18n.language;
-  const [tab, setTab] = useState<ReviewTab>("overview");
+  const [tab, setTab] = useState<ReviewTab>(initialTab);
   const [details, setDetails] = useState<ReverseDocDetails | null>(null);
   const [readError, setReadError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -277,6 +295,9 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
   const summary = details?.summary || run.summary;
   const timestamp = compact && run.finishedAt ? run.finishedAt : run.startedAt;
   const phase = progress?.phase || run.phase;
+  // The project list refreshes regularly. Re-read task bodies only at saved checkpoints.
+  const researchStamp = tab === "research" && running
+    ? [run.researchRevision, run.findingCount, ...run.researchTasks?.map(task => task.id + task.status) ?? []].join("|") : "";
   useEffect(() => {
     if (compact) return;
     let current = true;
@@ -286,7 +307,7 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
       error => { if (current) setReadError(describeError(error) || t("error.load")); },
     );
     return () => { current = false; };
-  }, [attempt, compact, describeError, phase, projectId, run.id, run.status, run.notifyStatus, t]);
+  }, [attempt, compact, describeError, phase, projectId, run.id, run.status, run.notifyStatus, researchStamp, t]);
   useEffect(() => {
     if (!running) return;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
@@ -335,6 +356,7 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
           <div className="rd-review-meta">
             <h3>{t("history.completedTask", { task: t(reverseDocRunKindKey(run)) })}</h3>
             <span>{t(run.files.length ? "review.fileCount" : seeded ? "history.seededCursors" : "history.noChanges", { count: run.files.length })}</span>
+            {!!run.findingCount && <span>{t("research.findings", { count: run.findingCount })}</span>}
             <time dateTime={timestamp}>{formatReverseDocDate(timestamp, language)}</time>
             {durationMs !== null && <span>{t("review.duration", { duration: formatReverseDocDuration(durationMs) })}</span>}
           </div>
@@ -380,11 +402,14 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
         {run.skippedFiles > 0 && !run.engineDriven && <span>{t(run.baselineMode === "atlas" ? "review.atlasSkipped" : "review.skipped", { count: run.skippedFiles })}</span>}
         {(completed || !!run.files.length) && <span>{t(run.files.length ? "review.fileCount" : run.startedWithoutCursors ? "history.seededCursors" : "history.noChanges", { count: run.files.length })}</span>}
         {!!run.requiredSources && <span>{t("desk.verified", { done: run.verifiedSources ?? 0, total: run.requiredSources })}</span>}
+        {!!run.findingCount && <span>{t("research.findings", { count: run.findingCount })}</span>}
         {!!run.repairCount && <span>{t("desk.repairs", { count: run.repairCount })}</span>}
         {completed && run.pushStatus && run.pushStatus !== "not-run" && <span>{t("review.push", { status: t(`delivery.${run.pushStatus}`, { defaultValue: run.pushStatus }) })}</span>}
         {completed && run.notifyStatus && run.notifyStatus !== "not-run" && <span className={notifyFailed ? "rd-error" : undefined}>{t("review.notify", { status: t(`delivery.${run.notifyStatus}`, { defaultValue: run.notifyStatus }) })}</span>}
       </div>
-      {running && <RunProgress run={run} progress={progress} now={nowMs} />}
+      {running && <RunProgress run={run} progress={progress} now={nowMs}
+        onResearch={onDetails && (trigger => onDetails(trigger, "research"))} />}
+      {!running && <SessionStatus run={run} onOpen={onDetails && (trigger => onDetails(trigger, "research"))} />}
       {pending && <p className="rd-muted" role="status"><Loader2 size={13} className="spin" /> {t("run.delivering")}</p>}
       {directoryError && <p className="rd-error" role="alert">{directoryError}</p>}
       {!compact && <>
@@ -424,6 +449,7 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
           </div>)}
         </>}
       </>}
+      {tab === "research" && details && <ReverseDocResearch run={run} details={details} />}
       {tab === "files" && <ReviewFiles run={run} projectId={projectId} />}
       {tab === "coverage" && <Coverage run={run} details={details} />}
       {tab === "quality" && <p className="rd-run-detail">{run.quality || t("desk.noQuality")}</p>}

@@ -891,31 +891,43 @@ fn changed_candidates(repo: &str, commits: &[String]) -> Result<FileCandidates, 
     Ok(files)
 }
 
-/// Short subjects for the scene prompt index. Failures return empty rather than aborting prepare.
-pub(crate) fn commit_subjects(repo: &str, commits: &[String], limit: usize) -> Result<Vec<String>, String> {
-    if commits.is_empty() || limit == 0 {
+/// Read just the requested page. Keep titles paired with their own commit even on merges.
+pub(crate) fn history_page(repo: &str, commits: &[String]) -> Result<Vec<serde_json::Value>, String> {
+    if commits.is_empty() {
         return Ok(Vec::new());
     }
-    let mut args = vec!["log", "--format=%s", "--no-walk=sorted"];
-    let selected: Vec<&str> = commits.iter().take(limit).map(String::as_str).collect();
-    args.extend(selected);
-    let text = line(checked(run(repo, &args)?, "无法读取提交说明")?)?;
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect())
+    if !commits.iter().all(|id| oid(id)) {
+        return Err("Git 提交 SHA 无效".into());
+    }
+    let args = ["log", "--no-walk=unsorted", "--stdin", "--no-show-signature", "--no-notes", "--format=%H %cI %s"];
+    let data = checked(with_commits(repo, &args, commits)?, "无法读取提交说明")?;
+    String::from_utf8_lossy(&data).lines().map(|row| {
+        let mut parts = row.splitn(3, ' ');
+        let sha = parts.next().filter(|id| oid(id)).ok_or("提交 SHA 无效")?;
+        let date = parts.next().ok_or("缺少提交时间")?;
+        let subject = parts.next().unwrap_or_default().chars().take(300).collect::<String>();
+        Ok(serde_json::json!({"sha":sha, "date":date, "subject":subject}))
+    }).collect()
 }
 
+#[cfg(test)]
 pub(crate) fn incremental(
     snapshot: &SourceSnapshot,
     before: &str,
     doc_dir: Option<&str>,
 ) -> Result<Evidence, String> {
+    validate_incremental(snapshot, before)?;
+    let commits = scene_commits(snapshot, Some(before))?;
+    changes(&snapshot.path, commits, doc_dir)
+}
+
+pub(crate) fn validate_incremental(snapshot: &SourceSnapshot, before: &str) -> Result<(), String> {
     const REWRITTEN: &str = "源分支历史已改写，上次提交不在当前分支历史中";
     if !oid(before) {
         return Err("需要有效的完整 Git 提交 SHA".into());
+    }
+    if snapshot.sha == before {
+        return Ok(());
     }
     commit_exists(&snapshot.path, &snapshot.sha)?;
     if commit_exists(&snapshot.path, before).is_err()
@@ -923,13 +935,26 @@ pub(crate) fn incremental(
     {
         return Err(REWRITTEN.into());
     }
-    let range = format!("{before}..{}", snapshot.sha);
+    Ok(())
+}
+
+pub(crate) fn scene_commits(snapshot: &SourceSnapshot, before: Option<&str>) -> Result<Vec<String>, String> {
+    if !oid(&snapshot.sha) || before.is_some_and(|sha| !oid(sha)) {
+        return Err("Git 提交 SHA 无效".into());
+    }
+    let range = match before {
+        Some(base) => format!("{base}..{}", snapshot.sha),
+        None => snapshot.sha.clone(),
+    };
     let text = line(checked(
         run(&snapshot.path, &["rev-list", "--topo-order", &range])?,
         "无法遍历 Git 提交",
     )?)?;
-    let commits: Vec<String> = text.lines().map(str::to_owned).collect();
-    changed_candidates(&snapshot.path, &commits)?.finish(&snapshot.path, commits, doc_dir)
+    Ok(text.lines().map(str::to_owned).collect())
+}
+
+pub(crate) fn changes(repo: &str, commits: Vec<String>, doc_dir: Option<&str>) -> Result<Evidence, String> {
+    changed_candidates(repo, &commits)?.finish(repo, commits, doc_dir)
 }
 
 pub(crate) fn date_range(start: &str, end: &str) -> Result<(NaiveDate, NaiveDate), String> {
@@ -948,12 +973,21 @@ pub(crate) fn date_range(start: &str, end: &str) -> Result<(NaiveDate, NaiveDate
     Ok(dates)
 }
 
+#[cfg(test)]
 pub(crate) fn backfill(
     snapshot: &SourceSnapshot,
     start: NaiveDate,
     end: NaiveDate,
     doc_dir: Option<&str>,
 ) -> Result<Evidence, String> {
+    changes(&snapshot.path, backfill_commits(snapshot, start, end)?, doc_dir)
+}
+
+pub(crate) fn backfill_commits(
+    snapshot: &SourceSnapshot,
+    start: NaiveDate,
+    end: NaiveDate,
+) -> Result<Vec<String>, String> {
     if start > end {
         return Err("开始日期不能晚于结束日期".into());
     }
@@ -979,7 +1013,7 @@ pub(crate) fn backfill(
             commits.push(sha.to_owned());
         }
     }
-    changed_candidates(&snapshot.path, &commits)?.finish(&snapshot.path, commits, doc_dir)
+    Ok(commits)
 }
 
 fn tree_blob(repo: &str, sha: &str, path: &str) -> Result<Option<String>, String> {
@@ -1531,6 +1565,31 @@ pub(crate) fn file_diff(repo: &str, base: &str, head: &str, path: &str) -> Resul
     literal_diff(repo, Some(base), head, path, MAX_DIFF_BYTES)
 }
 
+/// A commit selected from the pinned history is compared with its first parent.
+/// An explicit incremental base compares both fixed tips instead.
+pub(crate) fn scene_diff(repo: &str, before: Option<&str>, head: &str, path: &str) -> Result<String, String> {
+    if !eligible_path(path, None) || !oid(head) || before.is_some_and(|sha| !oid(sha)) {
+        return Err("差异路径或版本无效".into());
+    }
+    if let Some(base) = before {
+        return literal_diff(repo, Some(base), head, path, MAX_DIFF_BYTES);
+    }
+    let row = line(checked(
+        run(repo, &["rev-list", "--parents", "-1", head])?,
+        "无法读取提交的父版本",
+    )?)?;
+    literal_diff(repo, row.split_ascii_whitespace().nth(1), head, path, MAX_DIFF_BYTES)
+}
+
+/// A single-file tool query should not enumerate the entire source tree.
+pub(crate) fn scene_text(repo: &str, sha: &str, path: &str) -> Result<String, String> {
+    if !eligible_path(path, None) || !oid(sha) {
+        return Err("文件路径或版本无效".into());
+    }
+    let blob = tree_blob(repo, sha, path)?.ok_or("指定版本没有此普通文件")?;
+    BlobReader::new(repo)?.text(&blob)?.ok_or_else(|| "需要不超过 8 MiB 的 UTF-8 文本".into())
+}
+
 pub(crate) fn history_evidence(
     repo: &str,
     commits: &[String],
@@ -1782,6 +1841,29 @@ mod tests {
         assert_eq!(files[3].as_ref().unwrap().text, "甲乙丙\n");
         assert!(!files[3].as_ref().unwrap().truncated);
         assert!(source_files(&snapshot, &paths, &[]).is_err());
+    }
+
+    #[test]
+    fn pinned_project_queries_ignore_checkout_and_keep_paged_commit_ids() {
+        let repo = Repo::new();
+        repo.write("source.rs", "first\nsecond\n");
+        let start = repo.commit("initial", None);
+        repo.write("source.rs", "first\nmodified\n");
+        let middle = repo.commit("edit", None);
+        repo.write("source.rs", "published\nmodified\n");
+        let end = repo.commit("publish", None);
+        repo.git(&["checkout", "--detach", &start]);
+        assert_eq!(scene_text(repo.path(), &end, "source.rs").unwrap(), "published\nmodified\n");
+        assert!(scene_text(repo.path(), &end, "../source.rs").is_err());
+        assert!(scene_text(repo.path(), "HEAD", "source.rs").is_err());
+        let diff = scene_diff(repo.path(), None, &end, "source.rs").unwrap();
+        assert!(diff.contains("+published") && !diff.contains("+modified"));
+        let all = scene_diff(repo.path(), Some(&start), &end, "source.rs").unwrap();
+        assert!(all.contains("+published") && all.contains("+modified"));
+        let rows = history_page(repo.path(), &[middle.clone(), end.clone()]).unwrap();
+        assert_eq!(rows[0]["sha"], middle);
+        assert_eq!(rows[0]["subject"], "edit");
+        assert_eq!(rows[1]["sha"], end);
     }
 
     #[test]

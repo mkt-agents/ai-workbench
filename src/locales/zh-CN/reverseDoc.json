@@ -1,4 +1,32 @@
 {
+  "research": {
+    "plan": "主 Agent 计划",
+    "parallel": "并行研究",
+    "active": "{{count}} / {{limit}} 运行中",
+    "view": "查看研究记录",
+    "more": "另有 {{count}} 个任务",
+    "tasks": "研究任务（{{count}}）",
+    "findings": "{{count}} 条研究发现",
+    "services": "关联服务",
+    "references": "查看源码依据与关联文档",
+    "legacy": "历史分析笔记",
+    "noResult": "暂无研究结论。",
+    "empty": "本次运行暂无研究记录。",
+    "status": { "queued": "等待中", "running": "研究中", "completed": "已完成", "failed": "失败", "interrupted": "已中断" },
+    "impact": { "business": "业务影响", "maintenance": "维护性变更", "pending": "待核实", "note": "备注（不阻断）" }
+  },
+  "session": {
+    "writer": "主 Agent · {{count}} 轮",
+    "reused": "复用会话 {{count}} 次",
+    "hits": "知识命中 {{count}} 条",
+    "pending": "待核实 {{count}} 项",
+    "timeline": "会话时间线",
+    "phase": { "generate": "生成文档", "repair": "修订文档", "quality": "独立质检（只读）" },
+    "action": { "new": "新建会话", "reuse": "复用会话", "resume": "恢复会话", "checkpoint": "从检查点继续" },
+    "sources": "已核验 {{count}} 个来源",
+    "running": "进行中",
+    "incomplete": "未完成"
+  },
   "desk": {
     "lockedSources": "请先处理当前运行，再更改来源、分支或文档目录。",
     "resetHint": "清除所有来源的采集点，保留基线、文档和运行历史。下次增量更新只记录各仓库当前提交。要补齐历史变更，请按日期回填。",
@@ -32,6 +60,7 @@
     "noLogs": "本次运行没有日志记录。",
     "tabs": {
       "overview": "概览",
+      "research": "研究记录",
       "files": "文件差异",
       "coverage": "来源覆盖",
       "quality": "质量检查",
@@ -39,6 +68,7 @@
     },
     "source": {
       "verified": "已核验",
+      "maintenance": "维护性变更",
       "pending": "待核验",
       "unchanged": "无变更",
       "analyzed": "已分析"
@@ -162,8 +192,8 @@
     "saveResume": "保存并继续",
     "dshCapabilities": "DeepSeek Harness 在工作区内读取代码，使用文档技能、Git 和选中的 MCP 工具。模型和思考强度由本机引擎提供。",
     "tianjiCapabilities": "天玑使用模型广场中的模型，可调用文档技能、只读 Git 和选中的 MCP 工具。",
-    "parallel": "并行分析",
-    "parallelHint": "最多同时开启 3 个只读会话，分别探索各自的范围。",
+    "parallel": "允许 Agent 自主委派研究任务",
+    "parallelHint": "主 Agent 可按需分配最多 3 个并行只读任务，由主 Agent 统一更新文档。",
     "projectMcp": "本项目使用的 MCP 服务",
     "checkTools": "检查只读工具",
     "noneSelected": "未选择服务，本项目不使用额外的 MCP 工具。",
@@ -196,6 +226,11 @@
     "gitToolsHint": "只读 git：diff / 历史（天玑 git_read · DSH git MCP）。",
     "mcpHint": "仅使用下方所选服务的只读工具。",
     "promptBuiltIn": "内置版本", "promptCustom": "自定义版本", "promptRestore": "还原内置", "promptLoading": "正在读取内置提示词…",
+    "promptPreview": "当前使用旧版内置提示词，查看新版差异",
+    "promptPrevious": "当前版本",
+    "promptNew": "新版内置提示词",
+    "promptUpdateHint": "应用后，保存设置即可使用新版。",
+    "promptApply": "应用新版",
     "promptLoadFailed": "读取内置提示词失败。", "promptRetry": "重试", "promptTooLong": "每段提示词最多 {{count}} 个字符，请缩短后保存。",
     "scheduleHint": "AI Workbench 打开时自动运行，并更新本地文档。", "cronHint": "按分钟、小时、日、月、星期填写五段表达式。", "scheduleRequired": "请选择每日时间或填写 Cron 表达式。",
     "autoPushHint": "有文档变更时，在文档仓当前分支只提交文档目录，再 push 到 origin。默认关，改动留在工作区。推送失败时本地提交仍保留，采集点照常推进。",

@@ -4,11 +4,11 @@ use crate::db_commands::SqlRow;
 use chrono::TimeZone;
 use serde_json::json;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Coverage {
-    path: String,
-    sha: String,
-    status: String,
+    pub(super) path: String,
+    pub(super) sha: String,
+    pub(super) status: String,
     evidence: String,
 }
 
@@ -96,7 +96,12 @@ pub(super) fn selected_rows(rows: Vec<SqlRow>, ids: &[String]) -> Vec<SqlRow> {
                 && r.columns
                     .get("name")
                     .and_then(|v| v.as_str())
-                    .is_some_and(|s| !s.trim().eq_ignore_ascii_case("docgen-git"))
+                    .is_some_and(|s| {
+                        !matches!(
+                            crate::mcp::sanitize_name(s).as_str(),
+                            "docgen_git" | "docgen_research"
+                        )
+                    })
         })
         .collect()
 }
@@ -174,7 +179,8 @@ pub(super) fn details(run: &Run) -> serde_json::Value {
             })
             .collect();
     }
-    json!({"summary":summary,"logs":run.logs,"coverage":coverage,"deliveries":run.deliveries})
+    json!({"summary":summary,"logs":run.logs,"coverage":coverage,"deliveries":run.deliveries,
+        "results":run.research.results,"findings":run.research.findings,"legacyAnalysis":run.analysis})
 }
 
 fn catalog_selection(
@@ -268,7 +274,51 @@ pub(super) async fn check_model(
 fn reporter(guard: &JobGuard, run_id: &str, phase: &'static str) -> model::TurnReport {
     let (app, id, run) = (guard.app.clone(), guard.id.clone(), run_id.to_owned());
     Arc::new(move |kind, value| {
-        if kind == "selection" {
+        if kind == "writer" {
+            if let Ok(saved) = serde_json::from_str(value) {
+                let _ = edit_run(&app, &id, &run, |r| {
+                    r.writer_session = Some(saved);
+                    Ok(())
+                });
+            }
+        } else if kind == "session" {
+            let _ = edit_run(&app, &id, &run, |r| {
+                let reason = if phase == "repair" {
+                    &r.pending_repair
+                } else {
+                    &r.view.detail
+                };
+                let reason = crate::wecom_sanitize::redact_diagnostic(reason)
+                    .chars()
+                    .take(280)
+                    .collect();
+                let execution = &mut r.view.execution;
+                let action = if value == "new"
+                    && phase != "quality"
+                    && (phase == "repair"
+                        || execution.session_turns.iter().any(|t| t.phase != "quality"))
+                {
+                    "checkpoint"
+                } else {
+                    value
+                };
+                execution.session_turns.push(SessionTurn {
+                    phase: phase.into(),
+                    action: action.into(),
+                    at: Local::now().format("%H:%M:%S").to_string(),
+                    reason,
+                    ..Default::default()
+                });
+                execution.research_revision += 1;
+                Ok(())
+            });
+        } else if kind == "plan" {
+            let _ = edit_run(&app, &id, &run, |r| {
+                r.view.execution.research_plan = crate::wecom_sanitize::redact_diagnostic(value);
+                r.view.execution.research_revision += 1;
+                Ok(())
+            });
+        } else if kind == "selection" {
             if matches!(phase, "generate" | "repair") {
                 if let Ok((model, effort)) = serde_json::from_str::<(String, String)>(value) {
                     let _ = edit_run(&app, &id, &run, |r| {
@@ -302,117 +352,6 @@ fn required(brief: &SceneBrief, source: &SceneSource) -> bool {
         || source.base.as_ref().is_some_and(|sha| sha != &source.sha)
 }
 
-fn analysis_groups(brief: &SceneBrief) -> Vec<SceneBrief> {
-    let mut sources: Vec<_> = brief
-        .sources
-        .iter()
-        .filter(|s| required(brief, s))
-        .cloned()
-        .collect();
-    if sources.len() < 2 {
-        return Vec::new();
-    }
-    sources.sort_by_key(|source| std::cmp::Reverse(source.change_files.len()));
-    let count = sources.len().min(3);
-    let mut groups = vec![Vec::new(); count];
-    for (index, source) in sources.into_iter().enumerate() {
-        groups[index % count].push(source);
-    }
-    groups
-        .into_iter()
-        .map(|sources| SceneBrief {
-            sources,
-            ..brief.clone()
-        })
-        .collect()
-}
-
-async fn analyze(
-    guard: &JobGuard,
-    run_id: &str,
-    settings: &ModelSettings,
-    brief: &SceneBrief,
-    run: &mut Run,
-) -> Result<(), String> {
-    use futures_util::stream::{FuturesUnordered, StreamExt};
-    let (app, id) = (&guard.app, &guard.id);
-    let groups = analysis_groups(brief);
-    if groups.is_empty() {
-        return Ok(());
-    }
-    let total = groups.iter().map(|g| g.sources.len()).sum();
-    let mut done = 0;
-    let mut jobs = FuturesUnordered::new();
-    for group in &groups {
-        let key = group
-            .sources
-            .iter()
-            .map(|s| model::source_key(group, s))
-            .collect::<Vec<_>>()
-            .join("、");
-        if run.analysis.contains_key(&key) {
-            done += group.sources.len();
-            continue;
-        }
-        jobs.push(async move {
-            let result = model::analyze_sources(
-                app,
-                settings,
-                group,
-                guard.flag.clone(),
-                reporter(guard, run_id, "analyze"),
-            )
-            .await;
-            (key, group, result)
-        });
-    }
-    if jobs.is_empty() {
-        return Ok(());
-    }
-    update_phase(
-        app,
-        id,
-        run_id,
-        "analyze",
-        &format!("正在并行分析来源仓（{} 个只读任务）", jobs.len()),
-    )?;
-    let mut model_error = None;
-    while let Some((key, group, result)) = jobs.next().await {
-        if guard.flag.load(Ordering::Acquire) {
-            continue;
-        }
-        match result {
-            Ok(notes) => {
-                done += group.sources.len();
-                let detail = format!("已分析 {key}");
-                let notes = notes.chars().take(12000).collect::<String>();
-                edit_run(app, id, run_id, |r| {
-                    r.analysis.insert(key.clone(), notes.clone());
-                    r.log(&detail);
-                    Ok(())
-                })?;
-                run.analysis.insert(key, notes);
-                progress(app, id, run_id, "analyze", &detail, done, total);
-            }
-            Err(e) => {
-                if failure_kind("analyze", &e) == "model" {
-                    model_error = Some(e);
-                    continue;
-                }
-                let detail = format!("只读分析未完成，已交由主代理串行核实：{key}");
-                edit_run(app, id, run_id, |r| {
-                    r.log(&detail);
-                    Ok(())
-                })?;
-                progress(app, id, run_id, "analyze", &detail, done, total);
-            }
-        }
-    }
-    cancelled(guard)?;
-    model_error.map_or(Ok(()), Err)
-}
-
-// Verify at least one citation against an actual blob and line range per working source.
 fn evidence(brief: &SceneBrief, summary: &str) -> Vec<Coverage> {
     let pattern =
         regex::Regex::new(r"(?:`[^`\r\n]+|[^`\s]+)@[a-fA-F0-9]{40,64}:L[0-9]+(?:-L[0-9]+)?")
@@ -479,6 +418,152 @@ fn evidence(brief: &SceneBrief, summary: &str) -> Vec<Coverage> {
         .collect()
 }
 
+/// Verify evidence for each linked service, including unchanged dependencies.
+fn finding_proofs(
+    brief: &SceneBrief,
+    finding: &research::Finding,
+) -> (HashMap<String, String>, Vec<String>) {
+    let mut proofs = HashMap::new();
+    let mut invalid = Vec::new();
+    let scope = SceneBrief {
+        kind: "baseline".into(),
+        workspace: brief.workspace.clone(),
+        sources: brief
+            .sources
+            .iter()
+            .filter(|source| finding.services.contains(&model::source_key(brief, source)))
+            .cloned()
+            .collect(),
+        ..Default::default()
+    };
+    for raw in &finding.evidence {
+        let rows = evidence(&scope, &format!("`{raw}`"));
+        if let Some((src, _)) = scope
+            .sources
+            .iter()
+            .zip(rows)
+            .find(|(_, r)| r.status == "verified" && r.evidence == *raw)
+        {
+            proofs.insert(model::source_key(brief, src), raw.clone());
+        } else {
+            invalid.push(raw.clone());
+        }
+    }
+    (proofs, invalid)
+}
+
+pub(super) fn finding_verified(brief: &SceneBrief, finding: &research::Finding) -> bool {
+    let (proofs, invalid) = finding_proofs(brief, finding);
+    invalid.is_empty()
+        && !finding.services.is_empty()
+        && finding.services.iter().all(|s| proofs.contains_key(s))
+}
+
+struct Assessment {
+    rows: Vec<Coverage>,
+    issues: Vec<String>,
+}
+
+fn assess(brief: &SceneBrief, summary: &str, findings: &[research::Finding]) -> Assessment {
+    let mut rows = evidence(brief, summary);
+    let mut issues = Vec::new();
+    let mut blocked = HashSet::new();
+    for finding in findings {
+        let topic = &finding.topic;
+        let (proofs, invalid) = if finding.impact == "business" {
+            finding_proofs(brief, finding)
+        } else {
+            Default::default()
+        };
+        for raw in invalid {
+            issues.push(format!(
+                "「{topic}」引用无效，请核对仓路径、固定版本和行号 {raw}"
+            ));
+        }
+        for (src, row) in brief.sources.iter().zip(&mut rows) {
+            let key = model::source_key(brief, src);
+            if !finding.services.contains(&key) {
+                continue;
+            }
+            match finding.impact.as_str() {
+                "maintenance"
+                    if !brief.kind.starts_with("baseline")
+                        && !finding.conclusion.trim().is_empty()
+                        && row.status == "pending" =>
+                {
+                    row.status = "maintenance".into();
+                    row.evidence = finding.conclusion.clone();
+                }
+                "business" => {
+                    if let Some(raw) = proofs.get(&key) {
+                        if row.status != "unchanged" {
+                            row.status = "verified".into();
+                            row.evidence = raw.clone();
+                        }
+                    } else {
+                        issues.push(format!("「{topic}」缺少 {key} 的有效源码依据"));
+                        blocked.insert(key);
+                    }
+                }
+                "pending" => {
+                    issues.push(format!("「{topic}」{key} 待核实：{}", finding.conclusion));
+                    blocked.insert(key);
+                }
+                _ => {}
+            }
+        }
+    }
+    for (src, row) in brief.sources.iter().zip(&mut rows) {
+        let key = model::source_key(brief, src);
+        if blocked.contains(&key) {
+            // Preserve valid evidence even when another topic is unresolved.
+            if row.status != "unchanged" {
+                row.status = "pending".into();
+            }
+        } else if row.status == "pending" {
+            issues.push(format!("{key} 缺少源码依据或维护性变化说明"));
+        }
+    }
+    Assessment { rows, issues }
+}
+
+fn check_run(brief: &SceneBrief, run: &Run, summary: &str, markdown: bool) -> Assessment {
+    let mut result = assess(brief, summary, &run.research.findings);
+    if run.request.kind == Kind::Baseline && !markdown {
+        result
+            .issues
+            .push("请在目标目录写入有效的 Markdown 基线文档".into());
+    }
+    if !run.research.unread.is_empty() {
+        result.issues.push(format!(
+            "用 research_results 按 id 整合子任务结果，失败项自行核实：{}",
+            run.research.unread.join("、")
+        ));
+    }
+    result
+}
+
+pub(super) fn research_check(brief: &SceneBrief, run: &Run) -> Result<serde_json::Value, String> {
+    let mut summary = run.result_summary.clone();
+    let (markdown, files) = run
+        .before_documents
+        .as_ref()
+        .ok_or("缺少初始文档快照")?
+        .live_citations(&mut summary)?;
+    let result = check_run(brief, run, &summary, markdown);
+    let sources: Vec<_> = brief
+        .sources
+        .iter()
+        .zip(&result.rows)
+        .filter(|(_, row)| row.status != "unchanged")
+        .map(|(src, row)| json!({"service":model::source_key(brief,src),"status":row.status}))
+        .collect();
+    Ok(
+        json!({"ready":result.issues.is_empty(), "issues":result.issues, "sources":sources, "changedFiles":files,
+        "notes":run.research.findings.iter().filter(|f| f.impact == "note").map(|f| &f.topic).collect::<Vec<_>>() }),
+    )
+}
+
 fn quality_passed(raw: &str) -> bool {
     !model::quality_blocks(raw)
         && raw.lines().any(|line| {
@@ -487,13 +572,32 @@ fn quality_passed(raw: &str) -> bool {
         })
 }
 
+fn finish_turn(run: &mut Run, quality: bool) {
+    let execution = &mut run.view.execution;
+    if let Some(turn) = execution.session_turns.last_mut() {
+        if !turn.finished && (turn.phase == "quality") == quality {
+            turn.evidence_count = execution.verified_sources;
+            turn.files = run.view.files.len();
+            turn.finished = true;
+            execution.research_revision += 1;
+        }
+    }
+}
+
 fn notes(run: &Run) -> String {
     let mut notes = String::new();
-    for (key, body) in &run.analysis {
-        notes.push_str(&format!("\n只读分析线索（{key}，自行复核）：\n{body}"));
+    if run.pending_repair.is_empty()
+        && (!run.analysis.is_empty()
+            || !run.research.results.is_empty()
+            || !run.research.findings.is_empty())
+    {
+        notes.push_str("已有研究记录可用 research_results 按需查询，旧笔记见 legacy。\n");
     }
     if !run.pending_repair.is_empty() {
-        notes.push_str(&format!("\n当前处于补读/修订阶段。复查现有文档，针对以下问题修订，保留正确内容。输出本轮完整合并摘要及所有仓的有效引用。\n问题：{}\n前次摘要：{}",run.pending_repair,run.result_summary));
+        notes.push_str(&format!(
+            "定向修订以下问题，保留正确内容。完成后简述本次任务的整体成果。\n{}",
+            run.pending_repair
+        ));
     }
     notes
 }
@@ -505,46 +609,45 @@ async fn verify(
     run: &mut Run,
 ) -> Result<(), String> {
     let brief = brief.clone();
-    let mut summary = run.result_summary.clone();
-    let changed = run.view.files.clone();
-    let latest = run.latest_documents.clone();
-    let coverage = tokio::task::spawn_blocking(move || {
-        if let Some(snapshot) = latest {
-            snapshot.append_citations(&changed, &mut summary);
+    let saved = run.clone();
+    let Assessment {
+        rows: coverage,
+        issues,
+    } = tokio::task::spawn_blocking(move || {
+        let mut summary = saved.result_summary.clone();
+        if let Some(snapshot) = &saved.latest_documents {
+            snapshot.append_citations(&saved.view.files, &mut summary);
         }
-        evidence(&brief, &summary)
+        check_run(
+            &brief,
+            &saved,
+            &summary,
+            saved
+                .latest_documents
+                .as_ref()
+                .is_some_and(Snapshot::has_markdown),
+        )
     })
     .await
     .map_err(|e| e.to_string())?;
-    let missing = coverage
-        .iter()
-        .filter(|row| row.status == "pending")
-        .map(|row| row.path.as_str())
-        .collect::<Vec<_>>();
-    let reason = if run.request.kind == Kind::Baseline
-        && !run
-            .latest_documents
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.has_markdown())
-    {
-        "覆盖核验发现目标目录中没有有效的 Markdown 文档，请先写入基线。".into()
-    } else if missing.is_empty() {
+    let reason = if issues.is_empty() {
         String::new()
     } else {
         format!(
-            "覆盖核验缺少可复查的固定提交引用，请补读：{}",
-            missing.join("、")
+            "覆盖核验发现以下问题，请按原 topic 更新 research_findings，保留已核实内容。\n{}",
+            issues.join("\n")
         )
     };
     *run = edit_run(&guard.app, &guard.id, run_id, |r| {
         r.view.execution.verified_sources = coverage
             .iter()
-            .filter(|row| row.status == "verified")
+            .filter(|row| matches!(row.status.as_str(), "verified" | "maintenance"))
             .count();
         r.view.execution.required_sources = coverage
             .iter()
             .filter(|row| row.status != "unchanged")
             .count();
+        finish_turn(r, false);
         r.coverage = coverage;
         r.pending_repair = reason;
         Ok(r.clone())
@@ -560,10 +663,24 @@ pub(super) async fn execute(
     run: &mut Run,
 ) -> Result<(), String> {
     let (app, id) = (&guard.app, &guard.id);
-    if run.config.parallel_analysis && run.view.completed_batches == 0 {
-        analyze(guard, run_id, settings, brief, run).await?;
-    }
+    let broker = research::Broker::start(guard, run_id, settings, brief, run).await?;
+    let custom;
+    let brief = if settings.system_prompt.contains("{files}")
+        || settings.system_prompt.contains("{file_count}")
+    {
+        custom = broker.materialize().await?;
+        &custom
+    } else {
+        brief
+    };
     let mut session = ModelSession::new(settings);
+    session.research = Some(broker.spec(true));
+    session.writer = Some(model::Writer::new(
+        run_id,
+        brief,
+        run.writer_session.clone(),
+        run.view.completed_batches > 0 || !run.view.execution.session_turns.is_empty(),
+    ));
     let mut attempts = 0;
     let mut write = run.view.completed_batches == 0 || !run.pending_repair.is_empty();
     if run.result_summary.is_empty() && !run.summaries.is_empty() {
@@ -575,6 +692,15 @@ pub(super) async fn execute(
     }
     loop {
         cancelled(guard)?;
+        let before = if write && !run.pending_repair.is_empty() {
+            Some((
+                run.pending_repair.clone(),
+                run.latest_documents.clone(),
+                run.coverage.clone(),
+            ))
+        } else {
+            None
+        };
         if write {
             let repair = !run.pending_repair.is_empty();
             let phase = if repair { "repair" } else { "generate" };
@@ -619,13 +745,16 @@ pub(super) async fn execute(
                     return Err(format!("引擎文档任务失败\n{}", friendly_turn_error(&e)));
                 }
             };
+            // Until the delegated work has settled, a restart must return to the writer.
+            broker.drain().await?;
             *run = checkpoint_documents(app, id, run_id, Some((0, summary))).await?;
             if recovered {
                 wait_while_running(guard, TRANSIENT_COOLDOWN_SECS).await?;
             }
         }
         cancelled(guard)?;
-        verify(guard, run_id, brief, run).await?;
+        let resolved = broker.materialize().await?;
+        verify(guard, run_id, &resolved, run).await?;
         if run.pending_repair.is_empty() {
             update_phase(
                 app,
@@ -638,10 +767,10 @@ pub(super) async fn execute(
                     "正在整理文档变更"
                 },
             )?;
-            // Each DSH process is configured with a fixed permission tier.
-            // Release its workspace lease before opening the read-only reviewer.
-            session.stop().await;
+            // The reviewer owns a read-only process. The writer stays idle with its lease.
             let mut reviewer = ModelSession::new(settings);
+            reviewer.reader = true;
+            reviewer.research = Some(broker.spec(false));
             reviewer.report = Some(reporter(guard, run_id, "quality"));
             let quality = model::quality_scene(
                 app,
@@ -658,6 +787,7 @@ pub(super) async fn execute(
             cancelled(guard)?;
             let blocked = model::quality_blocks(&quality);
             *run = edit_run(app, id, run_id, |r| {
+                finish_turn(r, true);
                 r.view.quality = quality.clone();
                 if blocked {
                     r.pending_repair = quality.clone();
@@ -668,8 +798,17 @@ pub(super) async fn execute(
                 if settings.quality_check && !quality_passed(&quality) {
                     return Err("质检未返回明确结论，文档已保留，可继续质检".into());
                 }
+                session.stop().await;
                 return Ok(());
             }
+        }
+        if before.is_some_and(|(reason, docs, coverage)| {
+            reason == run.pending_repair && docs == run.latest_documents && coverage == run.coverage
+        }) {
+            return Err(format!(
+                "本次修订未解决相同问题，已保留文档。\n{}",
+                run.pending_repair
+            ));
         }
         if !run.config.auto_repair || attempts >= 2 {
             return Err(format!("文档已保留，待继续修订。\n{}", run.pending_repair));
@@ -711,6 +850,7 @@ mod tests {
         for key in [
             "logs",
             "analysis",
+            "research",
             "coverage",
             "deliveries",
             "result_summary",
@@ -739,7 +879,7 @@ mod tests {
     }
 
     #[test]
-    fn analysis_partitions_28_repositories_once_and_skips_inactive_sources() {
+    fn initial_coverage_in_28_repositories_skips_inactive_sources() {
         let mut scene = SceneBrief {
             workspace: "prod".into(),
             sources: (0..28)
@@ -758,14 +898,10 @@ mod tests {
                 scene.sources[0].commits = vec!["a".repeat(40)];
                 scene.sources[1].change_files = vec!["src/lib.rs".into()];
             }
-            let groups = analysis_groups(&scene);
-            assert_eq!(groups.len(), if baseline { 3 } else { 2 });
-            let paths: std::collections::BTreeSet<_> = groups
-                .iter()
-                .flat_map(|g| &g.sources)
-                .map(|s| model::source_key(&scene, s))
-                .collect();
-            assert_eq!(paths.len(), if baseline { 28 } else { 2 });
+            assert_eq!(
+                scene.sources.iter().filter(|s| required(&scene, s)).count(),
+                if baseline { 28 } else { 2 }
+            );
             let rows = evidence(&scene, "## 覆盖\n所有来源仓都已覆盖");
             assert_eq!(rows[0].status, "pending");
             assert_eq!(
@@ -815,6 +951,41 @@ mod tests {
             ..Default::default()
         };
         let summary = format!("纯重构，无业务变化。`order model.rs@{sha}:L1`");
+        let mut item = research::Finding {
+            services: vec![".".into()],
+            impact: "maintenance".into(),
+            conclusion: "仅重命名内部局部变量".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            assess(&scene, "", &[item.clone()]).rows[0].status,
+            "maintenance"
+        );
+        item.impact = "pending".into();
+        assert_eq!(
+            assess(&scene, &summary, &[item.clone()]).rows[0].status,
+            "pending"
+        );
+        item.impact = "business".into();
+        item.evidence = vec![format!("order model.rs@{sha}:L1")];
+        assert_eq!(
+            assess(&scene, "自然语言摘要", &[item.clone()]).rows[0].status,
+            "verified"
+        );
+        assert!(finding_verified(&scene, &item));
+        let mut pair = scene.clone();
+        pair.sources.push(SceneSource {
+            path: format!("{}/other", pair.workspace),
+            ..pair.sources[0].clone()
+        });
+        let mut chain = item.clone();
+        chain.services.push("other".into());
+        let check = assess(&pair, "", &[chain.clone()]);
+        assert_eq!(check.rows[0].status, "verified");
+        assert_eq!(check.rows[1].status, "pending");
+        assert!(!finding_verified(&pair, &chain));
+        item.evidence = vec![format!("order model.rs@{sha}:L22")];
+        assert_eq!(assess(&scene, &summary, &[item]).rows[0].status, "pending");
         assert_eq!(evidence(&scene, &summary)[0].status, "verified");
         assert_eq!(
             evidence(&scene, &summary.replace(":L1", ":L99"))[0].status,
@@ -825,6 +996,51 @@ mod tests {
             "pending"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn backfill_28_sources_only_requests_four_missing_assessments() {
+        let brief = SceneBrief {
+            kind: "backfill".into(),
+            workspace: "prod".into(),
+            sources: (0..28)
+                .map(|n| SceneSource {
+                    path: format!("prod/service-{n}"),
+                    sha: format!("{n:040x}"),
+                    commits: if n < 14 {
+                        vec![format!("{n:040x}")]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut finding = research::Finding {
+            impact: "maintenance".into(),
+            conclusion: "仅更新注释".into(),
+            services: (0..10).map(|n| format!("service-{n}")).collect(),
+            ..Default::default()
+        };
+        let note = research::Finding {
+            impact: "note".into(),
+            ..finding.clone()
+        };
+        let check = assess(&brief, "", &[finding.clone(), note]);
+        assert_eq!(check.issues.len(), 4);
+        assert_eq!(
+            check
+                .rows
+                .iter()
+                .filter(|row| row.status == "maintenance")
+                .count(),
+            10
+        );
+        finding
+            .services
+            .extend((10..14).map(|n| format!("service-{n}")));
+        assert!(assess(&brief, "", &[finding]).issues.is_empty());
     }
 
     #[test]

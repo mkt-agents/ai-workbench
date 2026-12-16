@@ -69,6 +69,32 @@ export type ReverseDocRunRequest =
 export type ReverseDocRunStatus = "running" | "draft" | "completed" | "failed" | "cancelled" | "discarded";
 export type ReverseDocRunAction = "cancel" | "retry" | "finish" | "discard";
 
+export interface ReverseDocResearchTask {
+  id: string;
+  goal: string;
+  services: string[];
+  status: "queued" | "running" | "completed" | "failed" | "interrupted";
+}
+
+export interface ReverseDocFinding {
+  topic: string;
+  conclusion: string;
+  services: string[];
+  impact: "business" | "maintenance" | "pending" | "note";
+  evidence: string[];
+  documents: string[];
+}
+
+export interface ReverseDocSessionTurn {
+  phase: "generate" | "repair" | "quality";
+  action: "new" | "reuse" | "resume" | "checkpoint";
+  at: string;
+  reason: string;
+  evidenceCount: number;
+  files: number;
+  finished: boolean;
+}
+
 export interface ReverseDocRun {
   id: string;
   kind: ReverseDocRunKind;
@@ -107,6 +133,14 @@ export interface ReverseDocRun {
   repairCount?: number;
   verifiedSources?: number;
   requiredSources?: number;
+  researchPlan?: string;
+  researchTasks?: ReverseDocResearchTask[];
+  researchLimit?: number;
+  findingCount?: number;
+  pendingCount?: number;
+  knowledgeHits?: number;
+  sessionTurns?: ReverseDocSessionTurn[];
+  researchRevision?: number;
 }
 
 export interface ReverseDocProgress {
@@ -137,6 +171,9 @@ export interface ReverseDocDetails {
   logs: string[];
   coverage: { path: string; sha: string; status: string; evidence: string }[];
   deliveries: Record<string, string>;
+  results?: Record<string, string>;
+  findings?: ReverseDocFinding[];
+  legacyAnalysis?: Record<string, string>;
 }
 
 export interface ReverseDocProject {

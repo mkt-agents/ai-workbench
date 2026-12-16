@@ -336,7 +336,7 @@ fn readonly_tools(result: &Value) -> Result<Vec<McpTool>, String> {
 }
 
 fn document_session(spec: &McpServerSpec) -> Result<Session, String> {
-    if sanitize_name(&spec.name).is_empty() || sanitize_name(&spec.name) == "docgen_git"
+    if sanitize_name(&spec.name).is_empty() || matches!(sanitize_name(&spec.name).as_str(), "docgen_git" | "docgen_research")
         || spec.args.contains("--docgen-readonly-mcp") {
         return Err("MCP 服务名称无效或与文档内置服务冲突".into());
     }
@@ -350,6 +350,14 @@ fn list_readonly(session: &mut Session) -> Result<Vec<McpTool>, String> {
 }
 
 pub(crate) fn docgen_tools(spec: &McpServerSpec) -> Result<Vec<McpTool>, String> {
+    if let Some(key) = crate::reverse_doc::research::key(spec) {
+        let result = crate::reverse_doc::research::send(key, &json!({"method":"tools/list"}))?;
+        return Ok(result["tools"].as_array().ok_or("项目工具不可用")?.iter().map(|v| McpTool {
+            name: v["name"].as_str().unwrap_or_default().into(),
+            description: v["description"].as_str().unwrap_or_default().into(),
+            schema: v["inputSchema"].clone(),
+        }).collect());
+    }
     list_readonly(&mut document_session(spec)?)
 }
 
@@ -365,6 +373,11 @@ fn readonly_call(session: &mut Session, tool: &str, args: &Value) -> Result<Valu
 }
 
 pub(crate) fn call_docgen_tool(spec: &McpServerSpec, tool: &str, args: &Value) -> Result<String, String> {
+    if let Some(key) = crate::reverse_doc::research::key(spec) {
+        return tool_result(crate::reverse_doc::research::send(key, &json!({
+            "method":"tools/call", "params":{"name":tool,"arguments":args}
+        }))?);
+    }
     tool_result(readonly_call(&mut document_session(spec)?, tool, args)?)
 }
 
@@ -427,6 +440,9 @@ fn bridge_request(key: &str, request: &Value) -> Result<Value, String> {
             "serverInfo":{"name":"document-readonly", "version":env!("CARGO_PKG_VERSION")}
         })),
         Some("ping") => Ok(json!({})),
+        Some("tools/list" | "tools/call") if key.starts_with("research.") => {
+            crate::reverse_doc::research::send(key, request)
+        }
         Some("tools/list") => {
             let tools = enabled_docgen_server(key).and_then(|spec| docgen_tools(&spec).ok())
                 .unwrap_or_default().into_iter().map(|tool| json!({

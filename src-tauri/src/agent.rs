@@ -3890,9 +3890,57 @@ pub(crate) async fn agent_run_task(
     saved.and(result)
 }
 
+/// Kept in the writing job only. Replay provider-neutral messages through the existing
+/// budget fitter, with complete tool pairs and bounded older outputs.
+#[derive(Clone, Default)]
+pub(crate) struct DocumentHistory(std::sync::Arc<std::sync::Mutex<Vec<crate::agent_protocol::Message>>>);
+
+impl DocumentHistory {
+    pub fn messages(&self) -> Vec<crate::agent_protocol::Message> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn save(&self, mut messages: Vec<crate::agent_protocol::Message>, answer: &str) {
+        messages.push(crate::agent_protocol::Message::text("assistant", answer));
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = messages;
+    }
+}
+
+fn remember_document_tools(
+    history: &mut Vec<crate::agent_protocol::Message>,
+    calls: &[ToolCall],
+    results: &[(String, ToolOutput)],
+) {
+    use crate::agent_protocol::{Block, Message};
+    if calls.is_empty() || calls.len() != results.len() { return; }
+    let mut requests = Vec::new();
+    let mut replies = Vec::new();
+    for call in calls {
+        let Some((_, output)) = results.iter().find(|(id, _)| *id == call.id) else { return; };
+        let Ok(input) = serde_json::from_str(&call.arguments) else { return; };
+        requests.push(Block::ToolUse { id: call.id.clone(), name: call.name.clone(), input });
+        replies.push(Block::ToolResult {
+            tool_use_id: call.id.clone(),
+            output: output.text.chars().take(2048).collect(),
+            is_error: false,
+        });
+    }
+    history.push(Message { role: "assistant".into(), blocks: requests, meta: None });
+    history.push(Message { role: "user".into(), blocks: replies, meta: None });
+    // Retain all user goals and final answers. Evict old tool exchanges as pairs.
+    if history.len() > 48 {
+        if let Some(i) = history.iter().position(|m| matches!(m.blocks.first(), Some(Block::ToolUse { .. }))) {
+            history.drain(i..i+2);
+        }
+    }
+}
+
 /// 内部文档任务入口；范围由宿主传入，不接受前端的权限扩展字段。
-pub(crate) async fn agent_run_document(app: AppHandle, req: AgentRunRequest, doc_dir: String) -> Result<(), String> {
-    agent_run_inner(app, req, Some(DocumentScope { dir: doc_dir, evidence: None }), None, false, None).await
+pub(crate) async fn agent_run_document(
+    app: AppHandle, req: AgentRunRequest, doc_dir: String, history: Option<DocumentHistory>,
+) -> Result<(), String> {
+    let scope = DocumentScope { dir: doc_dir, evidence: None, history };
+    agent_run_inner(app, req, Some(scope), None, false, None).await
 }
 
 pub(crate) async fn agent_run_document_evidence(
@@ -3901,10 +3949,11 @@ pub(crate) async fn agent_run_document_evidence(
     doc_dir: String,
     evidence_dir: String,
 ) -> Result<(), String> {
-    agent_run_inner(app, req, Some(DocumentScope { dir: doc_dir, evidence: Some(evidence_dir) }), None, false, None).await
+    agent_run_inner(app, req, Some(DocumentScope { dir: doc_dir, evidence: Some(evidence_dir), history: None }), None, false, None).await
 }
 
 struct DocumentScope {
+    history: Option<DocumentHistory>,
     dir: String,
     evidence: Option<String>,
 }
@@ -4045,7 +4094,9 @@ async fn agent_run_inner(
         system.push_str("\n完成代码修改后运行合适的测试、构建或检查，并在 run_command 标注 verification=true。未运行验证或验证失败时明确说明。");
     }
     // 上下文管道：项目文档 / 长期记忆 / 技能索引 / `@` 引用，全部只读且不越出工作区。
-    if !evidence_only {
+    // The reverse-document scene already carries the selected skill and offers on-demand context.
+    let project_tools = document_dir.is_some() && req.mcp.iter().any(|s| crate::reverse_doc::research::key(s).is_some());
+    if !evidence_only && !project_tools {
         let context_bundle = crate::agent_context::collect(&harness_config, root.as_deref(), &last_ask);
         if !context_bundle.text.is_empty() {
             system.push_str(&context_bundle.text);
@@ -4156,6 +4207,9 @@ async fn agent_run_inner(
     } else {
         Vec::new()
     };
+    if project_tools && !mcp_servers.iter().any(|(s, _)| crate::reverse_doc::research::key(s).is_some()) {
+        return Err("本轮项目工具连接失败，请重试".into());
+    }
     // 两个数值项：0 / 缺省 = 保持改动前的常量，给了值就夹在安全区间里
     let context_tokens = if req.context_tokens == 0 {
         crate::agent_budget::CONTEXT_TOKENS
@@ -4202,6 +4256,8 @@ async fn agent_run_inner(
         req.messages.clone()
     };
     let mut messages = crate::agent_protocol::provider_messages(&protocol_messages, anthropic, &system);
+    let document_history = document_dir.as_ref().and_then(|scope| scope.history.as_ref());
+    let mut remembered = protocol_messages;
 
     let mut final_text = String::new();
     let mut rounds = 0usize;
@@ -4424,6 +4480,9 @@ async fn agent_run_inner(
                 let msg = "这个模型没有返回文本，也没有调用工具。";
                 emit_err(&app, &request_id, msg);
                 return Err(msg.into());
+            }
+            if let Some(history) = document_history {
+                history.save(remembered, &final_text);
             }
             crate::agent_session_log::log_assistant(&request_id, &final_text);
             finish_hooks(&harness_config.hooks, &scope, permission, checkpoint, plan_locked).await?;
@@ -4987,7 +5046,13 @@ async fn agent_run_inner(
         if round_is_action(&turn.calls.iter().map(|c| c.name.clone()).collect::<Vec<_>>()) {
             action_steps += 1;
         }
+        if document_history.is_some() {
+            remember_document_tools(&mut remembered, &turn.calls, &tool_results);
+        }
         messages.extend(tool_result_messages(anthropic, tool_results));
+    }
+    if let Some(history) = document_history {
+        history.save(remembered, "已到执行上限，从已完成的工具结果继续。");
     }
     let msg = limit_message(action_steps >= MAX_ACTION_STEPS, &notes);
     emit_text(&app, &request_id, &msg);

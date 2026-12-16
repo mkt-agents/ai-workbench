@@ -197,6 +197,7 @@ export default function ReverseDocPage() {
     return next;
   });
   const [reviewId, setReviewId] = useState("");
+  const [reviewSection, setReviewSection] = useState<"overview" | "research">("overview");
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -422,9 +423,10 @@ export default function ReverseDocPage() {
     }, action === "discard" ? t("notice.discarded") : undefined);
   };
 
-  const openRun = (run: ReverseDocRun, trigger: HTMLButtonElement) => {
+  const openRun = (run: ReverseDocRun, trigger: HTMLButtonElement, section: "overview" | "research" = "overview") => {
     panelTrigger.current = trigger;
     setReviewId(run.id);
+    setReviewSection(section);
     setView("review");
     setActionError("");
     setNotice("");
@@ -507,7 +509,8 @@ export default function ReverseDocPage() {
     <ReverseDocRunReview key={run.id} projectId={config.id} run={run} compact={compact} busy={workspaceBusy}
       progress={run.status === "running" && progress?.runId === run.id ? progress : null}
       actionsBlocked={deliveryPending || (!!activeRun && run.id !== activeRun.id)}
-      onDetails={compact ? (trigger) => openRun(run, trigger) : undefined}
+      initialTab={compact ? "overview" : reviewSection}
+      onDetails={compact ? (trigger, section) => openRun(run, trigger, section) : undefined}
       onChangeModel={(trigger) => openSettings("engine", trigger, run.id)}
       onRefreshModels={enginePath ? () => void loadCatalog(true) : undefined}
       refreshingCatalog={refreshingCatalog} catalogMessage={catalogMessage}

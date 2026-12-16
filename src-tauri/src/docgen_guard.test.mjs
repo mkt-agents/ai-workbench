@@ -25,7 +25,7 @@ test('document guard allows only scoped writes and readonly review', () => {
     for (const name of ['bash', 'pwsh', 'apply_patch', 'subagent', 'unknown']) assert.ok(check(name));
     const git = ['git_log', 'git_diff', 'git_show', 'git_file', 'git_blame', 'git_status', 'git_names'];
     for (const name of git) assert.ok(check(`mcp__docgen-git__${name}`));
-    const mcpTools = [...git.map((name) => `mcp__docgen-git__${name}`), 'mcp__docs__search'];
+    const mcpTools = [...git.map((name) => `mcp__docgen-git__${name}`), 'mcp__docs__search', 'mcp__docgen_research__service_file'];
     apply(ctx, { workspace: root, docDir: 'doc', readonly: true, mcpTools });
     for (const name of git) {
       assert.ok(check(name));
@@ -34,6 +34,9 @@ test('document guard allows only scoped writes and readonly review', () => {
     }
     assert.equal(check('mcp__docs__search'), undefined);
     assert.ok(check('mcp__docs__save'));
+    assert.equal(check('mcp__docgen_research__service_file'), undefined);
+    assert.ok(check('mcp__docgen_research__research_delegate'));
+    assert.ok(check('mcp__docgen_research__research_findings'));
     assert.ok(check('git_push'));
     assert.ok(check('mcp__docgen-git__git_commit'));
     assert.ok(check('write', { file_path: 'doc/a.md', sandbox_permissions: 'require_escalated' }));

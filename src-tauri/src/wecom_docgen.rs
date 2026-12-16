@@ -3168,6 +3168,7 @@ async fn update_docs_with_agent(
             UPDATE_TURN_TIMEOUT,
             &turn_timeout_label(),
             None,
+            None,
         )
         .await?
     };
@@ -3259,11 +3260,12 @@ async fn quality_check_with_agent(
         QUALITY_TURN_TIMEOUT,
         &qc_label,
         None,
+        None,
     )
     .await
 }
 
-/// DSH 档的会话键：每轮开始都重置，别让上下文一直滚。
+/// 旧版独立批次与只读会话使用固定键，场景主会话按运行和授权范围隔离。
 const DOCGEN_SESSION: &str = "docgen";
 const DOCGEN_QC_SESSION: &str = "docgen-qc";
 
@@ -3299,7 +3301,7 @@ async fn dsh_turn(
     timeout_label: &str,
 ) -> Result<String, String> {
     let dsh = docgen_dsh_engine(app, bot).await?;
-    dsh_turn_scoped(&dsh, workspace, doc_dir, None, session_key == DOCGEN_QC_SESSION, system, user, cancel, timeout, timeout_label, false, None).await
+    dsh_turn_scoped(&dsh, workspace, doc_dir, None, session_key == DOCGEN_QC_SESSION, system, user, cancel, timeout, timeout_label, false, None, None).await
 }
 
 pub(crate) async fn dsh_turn_scoped(
@@ -3314,6 +3316,7 @@ pub(crate) async fn dsh_turn_scoped(
     timeout: Duration,
     timeout_label: &str,
     reuse_process: bool,
+    writer: Option<&crate::reverse_doc_model::Writer>,
     report: Option<crate::reverse_doc_model::TurnReport>,
 ) -> Result<String, String> {
     let session_key = if readonly { DOCGEN_QC_SESSION } else { DOCGEN_SESSION };
@@ -3329,7 +3332,7 @@ pub(crate) async fn dsh_turn_scoped(
             tokio::select! {
                 biased;
                 result = cancelled => result,
-                result = dsh_turn_inner(dsh, session_key, system, user, timeout, timeout_label, report) => result,
+                result = dsh_turn_inner(dsh, session_key, writer, system, user, timeout, timeout_label, report) => result,
             }
         },
     )
@@ -3338,7 +3341,7 @@ pub(crate) async fn dsh_turn_scoped(
         Ok(result) => result,
         Err(_) => Err(format!("DSH 文档任务超过整轮 {label} 期限，未确认完成")),
     };
-    // A later batch always opens a fresh ACP session. Only a completed turn
+    // Process lifetime and conversation lifetime are independent. Only a completed turn
     // may leave its process running: errors, timeouts and cancellations retire it.
     if !reuse_process || result.is_err() {
         dsh.stop().await;
@@ -3346,22 +3349,49 @@ pub(crate) async fn dsh_turn_scoped(
     result
 }
 
+pub(crate) fn docgen_prompt(
+    writer: Option<&crate::reverse_doc_model::Writer>,
+    action: &str,
+    system: &str,
+    user: &str,
+) -> String {
+    if let Some(writer) = writer {
+        if matches!(action, "reuse" | "resume") {
+            return writer.feedback();
+        }
+        return format!("{}\n{system}\n\n---\n\n{user}", writer.title);
+    }
+    format!("{system}\n\n---\n\n{user}")
+}
+
 async fn dsh_turn_inner(
     dsh: &crate::wecom_dsh::DshEngine,
     session_key: &str,
+    writer: Option<&crate::reverse_doc_model::Writer>,
     system: &str,
     user: &str,
     timeout: Duration,
     timeout_label: &str,
     report: Option<crate::reverse_doc_model::TurnReport>,
 ) -> Result<String, String> {
-    dsh.reset_channel_session(session_key).await;
+    let key = if let Some(writer) = writer {
+        dsh.writer_scope(writer, system).await?
+    } else {
+        dsh.reset_channel_session(session_key).await;
+        session_key.to_owned()
+    };
     dsh.ensure_ready().await?;
     dsh.verify_docgen_guard().await?;
-    let session = dsh.acquire_session(session_key).await?;
+    let (session, action) = dsh.acquire_session_with_action(&key).await?;
     let (model,effort)=dsh.apply_selection(&session).await.map_err(|e| format!("文档任务模型选择失败，未继续：{e}"))?;
-    if let Some(report)=&report {report("selection", &serde_json::json!([model,effort]).to_string());}
-    let prompt = format!("{system}\n\n---\n\n{user}");
+    if let Some(report) = &report {
+        report("selection", &serde_json::json!([model, effort]).to_string());
+        if writer.is_some() {
+            report("writer", &serde_json::json!({"scope": key, "id": session}).to_string());
+        }
+        report("session", &action);
+    }
+    let prompt = docgen_prompt(writer, &action, system, user);
     let mut turn = dsh
         .prompt(&session, vec![crate::wecom_dsh::acp_text_block(&prompt)])
         .await?;
@@ -3451,6 +3481,7 @@ pub(crate) async fn run_agent_collect(
     timeout: Duration,
     timeout_label: &str,
     evidence_dir: Option<&str>,
+    history: Option<crate::agent::DocumentHistory>,
 ) -> Result<String, String> {
     let mut rx = crate::agent::subscribe_agent_bridge(&request_id);
     let deadline = tokio::time::Instant::now() + timeout;
@@ -3487,7 +3518,7 @@ pub(crate) async fn run_agent_collect(
         if let Some(dir) = evidence_dir {
             crate::agent::agent_run_document_evidence(app.clone(), req, doc_dir.into(), dir.into()).await
         } else {
-            crate::agent::agent_run_document(app.clone(), req, doc_dir.into()).await
+            crate::agent::agent_run_document(app.clone(), req, doc_dir.into(), history).await
         }
     })
     .await

@@ -23,6 +23,10 @@ use crate::wecom_docgen::{self, WebhookKind};
 use crate::wecom_dsh::{friendly_turn_error, is_transient_turn_error};
 use crate::wecom_orchestrator::WecomAgentConfig;
 
+#[path = "reverse_doc_queries.rs"]
+mod queries;
+#[path = "reverse_doc_research.rs"]
+pub(crate) mod research;
 #[path = "reverse_doc_scene.rs"]
 mod scene;
 use scene::{Coverage, progress};
@@ -34,8 +38,6 @@ const BATCH_FILES: usize = 48;
 const BATCH_BYTES: usize = 160_000;
 /// 3 = engine-driven scene runs (no host evidence packing).
 const BATCH_PLAN_VERSION: u32 = 3;
-/// Cap only how many commit subjects appear in the scene prompt index.
-const COMMIT_SUBJECT_CAP_PER_SOURCE: usize = 8;
 
 fn default_doc_skill() -> String {
     "reverse-doc".into()
@@ -288,9 +290,13 @@ struct RunView {
 #[derive(Clone, Deserialize, Serialize)]
 struct Run {
     #[serde(default)]
+    writer_session: Option<model::WriterCheckpoint>,
+    #[serde(default)]
     logs: Vec<String>,
     #[serde(default)]
     analysis: BTreeMap<String, String>,
+    #[serde(default)]
+    research: research::Records,
     #[serde(default)]
     coverage: Vec<Coverage>,
     #[serde(default)]
@@ -337,6 +343,14 @@ struct Run {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Execution {
+    knowledge_hits: usize,
+    pending_count: usize,
+    session_turns: Vec<SessionTurn>,
+    research_tasks: Vec<research::Task>,
+    research_plan: String,
+    research_limit: usize,
+    research_revision: usize,
+    finding_count: usize,
     actual_engine: String,
     actual_model: String,
     actual_effort: String,
@@ -345,6 +359,18 @@ struct Execution {
     verified_sources: usize,
     required_sources: usize,
     summary: String,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct SessionTurn {
+    phase: String,
+    action: String,
+    at: String,
+    reason: String,
+    evidence_count: usize,
+    files: usize,
+    finished: bool,
 }
 
 impl Run {
@@ -1435,6 +1461,7 @@ pub(crate) async fn reverse_doc_context(
 
 fn new_run(config: ProjectConfig, request: Request) -> Run {
     Run {
+        writer_session: None,
         view: RunView {
             execution: Execution::default(),
             id: format!("{:032x}", rand::random::<u128>()),
@@ -1494,6 +1521,7 @@ fn new_run(config: ProjectConfig, request: Request) -> Run {
         pending_repair: String::new(),
         logs: Vec::new(),
         analysis: BTreeMap::new(),
+        research: research::Records::default(),
         deliveries: BTreeMap::new(),
         coverage: Vec::new(),
         scene_brief: None,
@@ -1622,6 +1650,7 @@ fn spawn_job(guard: JobGuard, run_id: String) {
             };
             let result = guard.terminal(|| {
                 edit_run(&guard.app, &guard.id, &run_id, |run| {
+                    research::interrupt(run);
                     run.view.status = status;
                     if status == Status::Failed {
                         run.view.execution.error_kind = scene::failure_kind(&run.view.phase, &error).into();
@@ -2394,10 +2423,9 @@ fn prepare(
     let cfg = &run.config;
     let request = &run.request;
     let date = request.date_label(&run.view.started_at);
-    let dates = (request.kind == Kind::Backfill)
-        .then(|| request.dates())
-        .transpose()?;
-    let change_mode = matches!(request.kind, Kind::Incremental | Kind::Backfill);
+    if request.kind == Kind::Backfill {
+        request.dates()?;
+    }
     let mut result = Preparation {
         base: String::new(),
         expected: None,
@@ -2409,7 +2437,8 @@ fn prepare(
             workspace: engine_workspace(cfg),
             sources: Vec::new(),
             change_hints: Vec::new(),
-            has_work: request.kind == Kind::Baseline,
+            // Only incremental runs can be skipped by comparing pinned tips alone.
+            has_work: request.kind != Kind::Incremental,
         },
         skipped: 0,
     };
@@ -2426,12 +2455,11 @@ fn prepare(
         if same {
             result.base = snapshot.sha.clone();
         }
-        let docs = same.then_some(cfg.doc_dir.as_str());
         let stored_cursor = project.cursors.get(&source.path);
         let branch_matches = project.cursor_branches.get(&source.path) == Some(&source.branch);
         let prior = stored_cursor.filter(|_| branch_matches);
-        let (evidence, base) = match (request.kind, prior) {
-            (Kind::Baseline, _) => (git::baseline(&snapshot, docs)?, None),
+        let base = match (request.kind, prior) {
+            (Kind::Baseline | Kind::Backfill, _) => None,
             (Kind::Incremental, None) => {
                 if stored_cursor.is_some() && !branch_matches {
                     let previous = project
@@ -2448,17 +2476,10 @@ fn prepare(
                     return Err("尚无全量基线：请先生成概览或完整基线，再跑增量更新。".into());
                 }
                 // Seed checkpoints at HEAD only — do not pretend the whole tree is an incremental.
-                (
-                    git::Evidence {
-                        files: Vec::new(),
-                        skipped: 0,
-                        commits: Vec::new(),
-                    },
-                    None,
-                )
+                None
             }
             (Kind::Incremental, Some(sha)) => {
-                let evidence = git::incremental(&snapshot, sha, docs).map_err(|error| {
+                git::validate_incremental(&snapshot, sha).map_err(|error| {
                     if error.contains("历史已改写") {
                         format!(
                             "{} 的 {}：{error}。请丢弃本轮，然后重新全量建档。",
@@ -2468,43 +2489,16 @@ fn prepare(
                         error
                     }
                 })?;
-                (evidence, Some(sha.clone()))
-            }
-            (Kind::Backfill, _) => {
-                let (start, end) = dates.ok_or("缺少补录日期")?;
-                (git::backfill(&snapshot, start, end, docs)?, None)
+                result.brief.has_work |= sha != &snapshot.sha;
+                Some(sha.clone())
             }
         };
-        result.skipped += evidence.skipped;
-        if change_mode && (!evidence.files.is_empty() || !evidence.commits.is_empty()) {
-            result.brief.has_work = true;
-        }
-        let change_files = if change_mode {
-            evidence.files
-        } else {
-            // Baseline: engine explores freely; host does not ship a path whitelist.
-            Vec::new()
-        };
-        let commit_subjects = if change_mode && !evidence.commits.is_empty() {
-            git::commit_subjects(
-                &snapshot.path,
-                &evidence.commits,
-                COMMIT_SUBJECT_CAP_PER_SOURCE,
-            )
-            .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let change_kind = model::classify_change_kind(&change_files);
         result.brief.sources.push(SceneSource {
             path: snapshot.path.clone(),
             branch: snapshot.branch.clone(),
             sha: snapshot.sha.clone(),
             base,
-            change_files,
-            commits: evidence.commits,
-            commit_subjects,
-            change_kind,
+            ..Default::default()
         });
         result.snapshots.push(snapshot);
         on_source(result.snapshots.len(), &source.path);
@@ -3001,6 +2995,7 @@ async fn run_job_legacy_batches(
 }
 
 fn release_evidence(run: &mut Run) {
+    run.writer_session = None;
     run.analysis.clear();
     run.batches.clear();
     run.summaries.clear();
@@ -3161,7 +3156,7 @@ async fn complete_direct(guard: &JobGuard, run_id: &str) -> Result<(), String> {
                 Path::new(&engine_workspace(&result_run.config)),
                 &result_run.config.doc_dir,
                 &result_run.batches,
-                &result_run.summaries,
+                &research::references(&result_run),
                 sources,
             )?;
         }
@@ -3247,7 +3242,7 @@ fn notification_body(run: &Run) -> String {
         run.request.kind.name(),
         run.request.start_date.as_deref().or(date),
         run.request.end_date.as_deref().or(date),
-        &run.summaries,
+        &research::delivery(run),
         &run.view.files,
         &run.view.quality,
         &uncovered,
@@ -3365,6 +3360,7 @@ pub(crate) async fn recover(app: &AppHandle) -> Result<(), String> {
                 if run.view.status != Status::Running {
                     continue;
                 }
+                research::interrupt(run);
                 run.view.status = Status::Failed;
                 run.view.detail = "应用上次退出时任务尚未完成，可以继续已保存的任务".into();
                 run.view.finished_at = Some(now_text());
