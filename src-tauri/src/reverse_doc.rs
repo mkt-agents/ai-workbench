@@ -23,6 +23,8 @@ use crate::wecom_docgen::{self, WebhookKind};
 use crate::wecom_dsh::{friendly_turn_error, is_transient_turn_error};
 use crate::wecom_orchestrator::WecomAgentConfig;
 
+#[path = "reverse_doc_collect.rs"]
+mod collect;
 #[path = "reverse_doc_queries.rs"]
 mod queries;
 #[path = "reverse_doc_research.rs"]
@@ -1116,6 +1118,11 @@ pub(crate) async fn reverse_doc_dsh_models(
             String::new(),
         )
         .await;
+    if !refresh {
+        if let Some(catalog) = engine.cached_models().await {
+            return Ok(catalog);
+        }
+    }
     let result = match engine.ensure_ready().await {
         Ok(()) => engine.models(refresh).await,
         Err(error) => Err(error),
@@ -1975,6 +1982,9 @@ async fn checkpoint_documents(
                     .take(260)
                     .collect();
                 run.pending_repair.clear();
+                if model::quality_blocks(&run.view.quality) {
+                    run.research.last_blockers = std::mem::take(&mut run.view.quality);
+                }
                 run.view.quality.clear();
             }
             run.summaries.push(summary);
@@ -2418,7 +2428,7 @@ fn prepare(
     project: &Project,
     run: &Run,
     flag: &AtomicBool,
-    on_source: impl Fn(usize, &str),
+    on_source: impl Fn(usize, &str) + Sync,
 ) -> Result<Preparation, String> {
     let cfg = &run.config;
     let request = &run.request;
@@ -2442,19 +2452,12 @@ fn prepare(
         },
         skipped: 0,
     };
-    for source in &cfg.sources {
-        if flag.load(Ordering::Acquire) {
-            return Err("已停止采集".into());
-        }
+    let prepared = collect::sources(&cfg.sources, flag, on_source, |source| {
         let snapshot = if cfg.git_tools {
             git::resolve_scene_source(source, true)?
         } else {
             git::resolve_source(source)?
         };
-        let same = source.path == cfg.repo_path;
-        if same {
-            result.base = snapshot.sha.clone();
-        }
         let stored_cursor = project.cursors.get(&source.path);
         let branch_matches = project.cursor_branches.get(&source.path) == Some(&source.branch);
         let prior = stored_cursor.filter(|_| branch_matches);
@@ -2489,10 +2492,16 @@ fn prepare(
                         error
                     }
                 })?;
-                result.brief.has_work |= sha != &snapshot.sha;
                 Some(sha.clone())
             }
         };
+        Ok((snapshot, base))
+    })?;
+    for (snapshot, base) in prepared {
+        if snapshot.path == cfg.repo_path {
+            result.base = snapshot.sha.clone();
+        }
+        result.brief.has_work |= base.as_ref().is_some_and(|sha| sha != &snapshot.sha);
         result.brief.sources.push(SceneSource {
             path: snapshot.path.clone(),
             branch: snapshot.branch.clone(),
@@ -2501,7 +2510,6 @@ fn prepare(
             ..Default::default()
         });
         result.snapshots.push(snapshot);
-        on_source(result.snapshots.len(), &source.path);
     }
     if result.base.is_empty() {
         git::checked_repo_root(&cfg.repo_path)?;
@@ -2679,7 +2687,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     // Incrementals may only seed cursors or have no work at all.
     let early_settings =
         if run.engine_driven && run.request.kind != Kind::Incremental && !run.prepared {
-            Some(scene::check_model(guard, run_id, &run.config).await?)
+            Some(scene::check_model(guard, run_id, &run).await?)
         } else {
             None
         };
@@ -2771,7 +2779,7 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     run = ensure_direct_documents(guard, run_id).await?;
     let settings = match early_settings {
         Some(settings) => settings,
-        None => scene::check_model(guard, run_id, &run.config).await?,
+        None => scene::check_model(guard, run_id, &run).await?,
     };
     scene::execute(guard, run_id, &settings, &brief, &mut run).await?;
     cancelled(guard)?;

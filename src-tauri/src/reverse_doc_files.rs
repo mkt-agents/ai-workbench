@@ -44,7 +44,7 @@ fn error(action: &str, path: &Path, error: io::Error) -> String {
     format!("{action} {}：{error}", path.display())
 }
 
-fn linked(metadata: &Metadata) -> bool {
+pub(crate) fn linked(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

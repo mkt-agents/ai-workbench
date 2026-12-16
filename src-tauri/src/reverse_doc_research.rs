@@ -77,6 +77,8 @@ pub(super) struct Records {
     pub results: BTreeMap<String, String>,
     pub findings: Vec<Finding>,
     pub unread: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub last_blockers: String,
 }
 
 pub(super) fn interrupt(run: &mut Run) {
@@ -175,8 +177,8 @@ fn definitions(writer: bool, parallel: bool, git: bool) -> Vec<Value> {
     let mut tools = queries::tools(git);
     let string = json!({"type":"string"});
     let list = json!({"type":"array","items":string});
-    tools.push(json!({"name":"research_results","description":"查询研究计划、子任务和未读结果。传 id 取结论，可 waitSeconds 等待。section=knowledge 按需查项目记忆，仅 reusable=true 可复用，其他线索须按本轮版本核实。findings 查本轮发现，coverage 查上次核验，legacy 查旧笔记，previous 查上轮摘要。offset 从 0 或上页 next 开始。",
-        "inputSchema":{"type":"object","properties":{"id":string,"section":string,"waitSeconds":{"type":"integer"},"offset":{"type":"integer","minimum":0}}}}));
+    tools.push(json!({"name":"research_results","description":"查询计划和子任务，传 id 取结论，可 waitSeconds 等待。section=files 列最近检查点变更文档，diff 加 path（files 原路径）取本轮快照差异，findings 查发现，coverage 查核验，legacy 查旧笔记，previous 查摘要，knowledge 查项目记忆（仅 reusable=true 可复用）。offset 从 0 或上页 next 开始。",
+        "inputSchema":{"type":"object","properties":{"id":string,"section":string,"path":string,"waitSeconds":{"type":"integer"},"offset":{"type":"integer","minimum":0}}}}));
     tools.push(json!({"name":"research_check","description":"只读检查当前文档与研究发现，定位待补证据、未解决问题和未整合任务。可在交付前按需复查。",
         "inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}));
     if writer {
@@ -184,7 +186,7 @@ fn definitions(writer: bool, parallel: bool, git: bool) -> Vec<Value> {
             tools.push(json!({"name":"research_delegate","description":"按需异步委派只读研究。多个独立问题或跨仓链路可连续委派并行核实，简单问题可直接研究。services 为相关仓相对路径。followUpTo 传本轮已完成任务 id 追问，自动附原目标与结论。委派后可继续工作，结束前用 research_results 逐项取回并整合。",
                 "inputSchema":{"type":"object","required":["goal"],"properties":{"goal":string,"services":list,"followUpTo":string}}}));
         }
-        tools.push(json!({"name":"research_findings","description":"单传 plan 更新计划。按 topic 保存或修订发现，services 为关联仓相对路径。business 逐仓附固定版本证据（工作区相对路径@完整SHA:L起始-L结束），maintenance 说明无业务影响依据，pending 标明影响结论的疑点，解决后按原 topic 修订，note 记录不阻断交付的旁注。documents 为关联文档。",
+        tools.push(json!({"name":"research_findings","description":"单传 plan 更新计划。按 topic 修订发现，services 为关联仓相对路径。business 逐仓附固定版本证据（工作区相对路径@完整SHA:L起始-L结束），maintenance 可合并多仓说明无业务影响依据（同主题同结论自动合并），pending 标明疑点，解决后按原 topic 修订，note 记录旁注。documents 为关联文档。",
             "inputSchema":{"type":"object","properties":{"plan":string,"topic":string,"impact":{"type":"string","enum":["business","maintenance","pending","note"]},"conclusion":string,"services":list,"evidence":list,"documents":list}}}));
     }
     tools
@@ -368,6 +370,42 @@ impl Broker {
     }
 }
 
+fn save_finding(findings: &mut Vec<Finding>, finding: Finding) {
+    let Some(old) = findings.iter_mut().find(|old| old.topic == finding.topic) else {
+        findings.push(finding);
+        return;
+    };
+    if old.impact != "maintenance" || finding.impact != "maintenance"
+        || old.conclusion.trim() != finding.conclusion.trim()
+    {
+        *old = finding;
+        return;
+    }
+    for (saved, additions) in [
+        (&mut old.services, finding.services),
+        (&mut old.documents, finding.documents),
+        (&mut old.evidence, finding.evidence),
+    ] {
+        for item in additions {
+            if !saved.contains(&item) {
+                saved.push(item);
+            }
+        }
+    }
+}
+
+fn review_diff(run: &Run, path: &str, offset: usize) -> Result<Value, String> {
+    if !run.view.files.iter().any(|file| file == path) {
+        return Err("请使用 section=files 中的变更文档路径".into());
+    }
+    let diff = documents::snapshot_diff(
+        run.before_documents.as_ref().ok_or("缺少初始文档快照")?,
+        run.latest_documents.as_ref().ok_or("缺少本轮文档快照")?,
+        path,
+    )?;
+    Ok(fragment(&diff, offset))
+}
+
 impl Host {
     fn check(&self) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) || self.cancelled.load(Ordering::Acquire) {
@@ -464,11 +502,7 @@ impl Host {
             }
             if !finding.topic.is_empty() {
                 let findings = &mut run.research.findings;
-                if let Some(old) = findings.iter_mut().find(|f| f.topic == finding.topic) {
-                    *old = finding;
-                } else {
-                    findings.push(finding);
-                }
+                save_finding(findings, finding);
                 run.view.execution.finding_count = findings.len();
                 run.view.execution.pending_count =
                     findings.iter().filter(|f| f.impact == "pending").count();
@@ -625,6 +659,9 @@ impl Host {
                 return Ok(json!(task));
             }
             return Ok(match args["section"].as_str() {
+                Some("files") => page(&run.view.files, offset),
+                Some("review") => fragment(&run.research.last_blockers, offset),
+                Some("diff") => return review_diff(run, args["path"].as_str().unwrap_or(""), offset),
                 Some("findings") => page(&run.research.findings, offset),
                 Some("knowledge") => self.knowledge(&project, run, offset)?,
                 Some("coverage") => page(&run.coverage, offset),
@@ -653,6 +690,60 @@ fn page<T: Serialize>(items: &[T], offset: usize) -> Value {
 mod tests {
     use super::super::tests::fixture_config;
     use super::*;
+
+    #[test]
+    fn review_only_reads_changed_files_at_the_checkpoint() {
+        let root = std::env::temp_dir().join(format!("review-{}", rand::random::<u64>()));
+        let repo = root.join("repo");
+        let file = repo.join("doc/topic.md");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let capture = || documents::snapshot(repo.to_str().unwrap(), "doc", &root.join("store")).unwrap();
+        let mut run = new_run(
+            fixture_config("prod"),
+            Request {
+                kind: Kind::Baseline,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        );
+        std::fs::write(&file, "before\n").unwrap();
+        run.before_documents = Some(capture());
+        std::fs::write(&file, format!("{}\ncheckpoint\n", "订单".repeat(3500))).unwrap();
+        run.latest_documents = Some(capture());
+        std::fs::write(&file, "later\n").unwrap();
+        let path = "doc/topic.md";
+        assert!(review_diff(&run, path, 0).is_err());
+        run.view.files.push(path.into());
+        assert!(review_diff(&run, "../topic.md", 0).is_err());
+        let first = review_diff(&run, path, 0).unwrap();
+        assert!(first["text"].as_str().unwrap().contains("-before"));
+        assert_eq!(first["next"], 6000);
+        let last = review_diff(&run, path, 6000).unwrap();
+        assert!(last["text"].as_str().unwrap().contains("+checkpoint"));
+        assert!(last["next"].is_null());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn maintenance_batches_accumulate_until_the_conclusion_changes() {
+        let mut findings = Vec::new();
+        let mut batch = Finding {
+            topic: "注释".into(), impact: "maintenance".into(), conclusion: "仅更新注释".into(),
+            services: vec!["a".into()], ..Default::default()
+        };
+        save_finding(&mut findings, batch.clone());
+        batch.services = vec!["b".into()];
+        save_finding(&mut findings, batch.clone());
+        save_finding(&mut findings, batch.clone());
+        assert_eq!(findings[0].services, ["a", "b"]);
+        batch.conclusion = "仅格式化".into();
+        save_finding(&mut findings, batch.clone());
+        assert_eq!(findings[0].services, ["b"]);
+        batch.impact = "pending".into();
+        save_finding(&mut findings, batch);
+        assert_eq!(findings[0].impact, "pending");
+    }
 
     #[test]
     fn project_tools_are_role_scoped() {

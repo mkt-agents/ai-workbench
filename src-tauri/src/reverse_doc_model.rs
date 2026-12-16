@@ -1606,7 +1606,6 @@ pub(crate) async fn generate_scene(
     if settings.subagents {
         user.push_str("\n独立业务问题可用 research_delegate 并行研究，期间继续自己的分析。");
     }
-    user.push_str("\n可按需查询项目记忆，完成前用 research_check 自查证据与遗漏。");
     if session.writer.as_ref().is_some_and(|writer| writer.recovering) || !notes.is_empty() {
         user.push_str("\n请从已有文档和 research_results 的 previous、findings 接续工作。");
     }
@@ -1634,14 +1633,35 @@ pub(crate) async fn generate_scene(
 }
 
 /// Optional quality pass without packing evidence batches.
+fn review_request(template: &str, files: &[String], summary: &str, previous: &str) -> String {
+    let mut request = String::from(
+        "核实变更中的业务结论、跨服务影响和遗漏。用 research_results 按需查 files、diff（path 用 files 原值）、findings、coverage 和 previous（完整摘要）。实质错误用 [阻断] 附文档位置和源码依据，通过请单独写一行 未发现过时或矛盾。",
+    );
+    if !previous.is_empty() {
+        let blockers = quality_lines(previous).filter(|line| is_blocker(line)).collect::<Vec<_>>();
+        request.push_str("\n优先复核下列问题及修订影响，详见 section=review。\n");
+        request.push_str(&cap(&blockers.join("\n"), 1800));
+    }
+    if !template.contains("{files}") {
+        request.push_str(&format!("\n变更文档共 {} 份\n", files.len()));
+        request.push_str(&cap(&files.join("、"), 1200));
+    }
+    if !template.contains("{summary}") {
+        request.push_str("\n本轮成果\n");
+        request.push_str(&cap(summary, 2400));
+    }
+    request
+}
+
 pub(crate) async fn quality_scene(
     app: &AppHandle,
     settings: &ModelSettings,
     session: &ModelSession,
     brief: &SceneBrief,
     summary: &str,
-    coverage: &str,
+    coverage: &impl Serialize,
     files: &[String],
+    previous: &str,
     stop: Arc<AtomicBool>,
 ) -> Result<String, String> {
     if !settings.quality_check {
@@ -1649,22 +1669,23 @@ pub(crate) async fn quality_scene(
     }
     cancelled(&stop)?;
     let template = prompt_template(&settings.quality_prompt, DEFAULT_QUALITY_PROMPT);
+    let coverage = if template.contains("{coverage}") {
+        serde_json::to_string(coverage).map_err(|e| e.to_string())?
+    } else {
+        String::new()
+    };
+    let paths = if template.contains("{files}") { files.join("\n") } else { String::new() };
     let system = wecom_docgen::fill_docgen_template(
         &template,
         &[
             ("doc_dir", &brief.doc_dir),
-            ("files", &files.join("\n")),
+            ("files", &paths),
             ("summary", summary),
-            ("coverage", coverage),
+            ("coverage", &coverage),
             ("index", &format!("{}/", brief.doc_dir)),
         ],
     );
-    let user = format!(
-        "独立核对业务描述、跨服务关系、遗漏和无依据的推断，用项目工具查询研究记录与源码。实质错误用 [阻断] 附文档位置和源码依据，通过请单独写一行 未发现过时或矛盾。\n本轮文档变更：{}\n成果：{}\n来源：{}",
-        if template.contains("{files}") { String::new() } else { files.join("、") },
-        if template.contains("{summary}") { "" } else { summary },
-        if template.contains("{coverage}") { String::new() } else { format!("{} 个，详见 research_results", brief.sources.len()) }
-    );
+    let user = review_request(&template, files, summary, previous);
     let root = PathBuf::from(&brief.workspace);
     let services = Vec::new();
     run_turn(
@@ -1882,12 +1903,43 @@ pub(crate) async fn generate(
 }
 
 fn quality_lines(raw: &str) -> impl Iterator<Item = &str> {
-    raw.lines()
-        .map(|line| line.trim().trim_start_matches(['-', '*']).trim())
+    // Only read leading verdicts, ignoring examples in fenced code and block quotes.
+    let mut fence = None;
+    raw.lines().filter_map(move |line| {
+        let line = line.trim();
+        if let Some(marker) = fence {
+            if line.starts_with(marker) {
+                fence = None;
+            }
+            return None;
+        }
+        if let Some(marker) = ["```", "~~~"].into_iter().find(|&m| line.starts_with(m)) {
+            fence = Some(marker);
+            return None;
+        }
+        let line = line.trim_start_matches(['#', '-', '*', '+', ' ', '\t']);
+        let numbered = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        let line = if numbered.len() < line.len() {
+            numbered.strip_prefix(['.', ')', '、']).unwrap_or(line)
+        } else {
+            line
+        };
+        Some(line.trim_start_matches([' ', '\t', '*', '_', '`']))
+    })
+}
+
+fn is_blocker(line: &str) -> bool {
+    line.starts_with("[阻断]") || line.starts_with("[block]")
 }
 
 pub(crate) fn quality_blocks(raw: &str) -> bool {
-    quality_lines(raw).any(|line| line.starts_with("[阻断]") || line.starts_with("[block]"))
+    quality_lines(raw).any(is_blocker)
+}
+
+pub(crate) fn quality_passed(raw: &str) -> bool {
+    !quality_blocks(raw) && quality_lines(raw).any(|line| {
+        line.trim_end_matches([' ', '*', '_', '`', '。', '.', '！', '!']) == "未发现过时或矛盾"
+    })
 }
 
 fn quality_verdict(
@@ -1898,14 +1950,10 @@ fn quality_verdict(
     if raw.len() > SUMMARY_CAP {
         return Err("质检输出超出长度限制".into());
     }
-    if !quality_blocks(&raw)
-        && !quality_lines(&raw).any(|line| line.starts_with("未发现过时或矛盾"))
-    {
+    if !quality_blocks(&raw) && !quality_passed(&raw) {
         return Err("质检未返回明确结论，请重试本轮质检".into());
     }
-    for line in
-        quality_lines(&raw).filter(|line| line.starts_with("[阻断]") || line.starts_with("[block]"))
-    {
+    for line in quality_lines(&raw).filter(|line| is_blocker(line)) {
         let mut segments = line.split('`').skip(1).step_by(2);
         let doc = segments.next().ok_or("质检阻断缺少可核对的文档位置")?;
         let source = segments.next().ok_or("质检阻断缺少可核对的源码引用")?;
@@ -2157,6 +2205,19 @@ fn scene_citation_path<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_focuses_on_prior_blockers_without_repeating_template_inputs() {
+        let files = vec!["doc/订单.md".to_owned(); 500];
+        let summary = "已修订订单规则".repeat(2000);
+        let previous = "## [阻断] 调用顺序错误\n[建议] 排版";
+        let request = review_request(DEFAULT_QUALITY_PROMPT, &files, &summary, previous);
+        assert!(request.contains("调用顺序错误") && request.contains("section=review"));
+        assert!(request.contains("doc/订单.md") && request.contains("已修订订单规则"));
+        assert!(!request.contains("排版") && request.len() < 5000);
+        let custom = review_request("{files} {summary}", &files, &summary, "");
+        assert!(!custom.contains("订单") && !custom.contains("section=review"));
+    }
 
     #[test]
     fn catalog_doc_skill_injects_custom_body_and_honors_disabled_source() {

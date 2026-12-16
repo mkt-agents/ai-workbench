@@ -346,15 +346,9 @@ fn quality_note(quality: &str) -> &'static str {
     if quality.trim().is_empty() {
         return "";
     }
-    let mut lines = quality
-        .lines()
-        .map(|line| line.trim().trim_start_matches(['-', '*']).trim());
-    if lines
-        .clone()
-        .any(|line| line.starts_with("[阻断]") || line.starts_with("[block]"))
-    {
+    if crate::reverse_doc_model::quality_blocks(quality) {
         "\n\n质量检查：未通过"
-    } else if lines.any(|line| line.starts_with("未发现过时或矛盾")) {
+    } else if crate::reverse_doc_model::quality_passed(quality) {
         "\n\n质量检查：已通过"
     } else {
         "\n\n质量检查：未完成"

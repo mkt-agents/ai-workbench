@@ -234,6 +234,13 @@ pub(super) async fn preflight(
     })
     .await
     .map_err(|error| error.to_string())??;
+    select_model(app, cfg).await
+}
+
+async fn select_model(
+    app: &AppHandle,
+    cfg: &ProjectConfig,
+) -> Result<(ModelSettings, String), String> {
     let settings = model_settings(app, cfg).await?;
     if let Some(agent) = &settings.agent {
         let active = &agent.config;
@@ -262,11 +269,22 @@ pub(super) async fn preflight(
 pub(super) async fn check_model(
     guard: &JobGuard,
     run_id: &str,
-    cfg: &ProjectConfig,
+    run: &Run,
 ) -> Result<ModelSettings, String> {
     let (app, id) = (&guard.app, &guard.id);
     update_phase(app, id, run_id, "preflight", "核验执行模型与文档目录")?;
-    let (settings, _) = preflight(app, cfg).await?;
+    // pin_snapshots and ensure_direct_documents just validated these roots on this attempt.
+    let roots_checked = run.prepared
+        && !run.snapshots.is_empty()
+        && run.snapshots.len() == run.config.sources.len()
+        && run.snapshots.iter().zip(&run.config.sources).all(|(snap, src)| {
+            snap.path == src.path && snap.branch == src.branch && !src.branch.trim().is_empty()
+        });
+    let (settings, _) = if roots_checked {
+        select_model(app, &run.config).await?
+    } else {
+        preflight(app, &run.config).await?
+    };
     cancelled(guard)?;
     Ok(settings)
 }
@@ -352,11 +370,15 @@ fn required(brief: &SceneBrief, source: &SceneSource) -> bool {
         || source.base.as_ref().is_some_and(|sha| sha != &source.sha)
 }
 
-fn evidence(brief: &SceneBrief, summary: &str) -> Vec<Coverage> {
-    let pattern =
+// Line counts are shared only within one assessment. Never cache a verdict for a line range.
+type LineCounts = HashMap<(String, String, String), usize>;
+
+fn evidence(brief: &SceneBrief, summary: &str, counts: &mut LineCounts) -> Vec<Coverage> {
+    static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?:`[^`\r\n]+|[^`\s]+)@[a-fA-F0-9]{40,64}:L[0-9]+(?:-L[0-9]+)?")
-            .unwrap();
-    let references: Vec<_> = pattern
+            .unwrap()
+    });
+    let references: Vec<_> = PATTERN
         .find_iter(summary)
         .filter_map(|m| {
             let raw = m.as_str().trim_start_matches('`');
@@ -400,17 +422,20 @@ fn evidence(brief: &SceneBrief, summary: &str) -> Vec<Coverage> {
                 {
                     continue;
                 }
-                let snapshot = SourceSnapshot {
-                    path: source.path.clone(),
-                    sha: sha.to_string(),
-                    branch: source.branch.clone(),
-                };
-                if let Ok(Some(file)) = git::source_file(&snapshot, relative, 4 * 1024 * 1024) {
-                    if *end <= file.text.lines().count() {
-                        row.status = "verified".into();
-                        row.evidence = raw.to_string();
-                        break;
-                    }
+                let file_key = (source.path.clone(), sha.to_string(), relative.to_owned());
+                let lines = counts.entry(file_key).or_insert_with(|| {
+                    let snapshot = SourceSnapshot {
+                        path: source.path.clone(),
+                        sha: sha.to_string(),
+                        branch: source.branch.clone(),
+                    };
+                    git::source_file(&snapshot, relative, 4 * 1024 * 1024)
+                        .ok().flatten().map_or(0, |file| file.text.lines().count())
+                });
+                if *end <= *lines {
+                    row.status = "verified".into();
+                    row.evidence = raw.to_string();
+                    break;
                 }
             }
             row
@@ -422,6 +447,7 @@ fn evidence(brief: &SceneBrief, summary: &str) -> Vec<Coverage> {
 fn finding_proofs(
     brief: &SceneBrief,
     finding: &research::Finding,
+    counts: &mut LineCounts,
 ) -> (HashMap<String, String>, Vec<String>) {
     let mut proofs = HashMap::new();
     let mut invalid = Vec::new();
@@ -437,7 +463,7 @@ fn finding_proofs(
         ..Default::default()
     };
     for raw in &finding.evidence {
-        let rows = evidence(&scope, &format!("`{raw}`"));
+        let rows = evidence(&scope, &format!("`{raw}`"), counts);
         if let Some((src, _)) = scope
             .sources
             .iter()
@@ -453,7 +479,7 @@ fn finding_proofs(
 }
 
 pub(super) fn finding_verified(brief: &SceneBrief, finding: &research::Finding) -> bool {
-    let (proofs, invalid) = finding_proofs(brief, finding);
+    let (proofs, invalid) = finding_proofs(brief, finding, &mut LineCounts::new());
     invalid.is_empty()
         && !finding.services.is_empty()
         && finding.services.iter().all(|s| proofs.contains_key(s))
@@ -465,13 +491,14 @@ struct Assessment {
 }
 
 fn assess(brief: &SceneBrief, summary: &str, findings: &[research::Finding]) -> Assessment {
-    let mut rows = evidence(brief, summary);
+    let mut counts = LineCounts::new();
+    let mut rows = evidence(brief, summary, &mut counts);
     let mut issues = Vec::new();
     let mut blocked = HashSet::new();
     for finding in findings {
         let topic = &finding.topic;
         let (proofs, invalid) = if finding.impact == "business" {
-            finding_proofs(brief, finding)
+            finding_proofs(brief, finding, &mut counts)
         } else {
             Default::default()
         };
@@ -513,6 +540,7 @@ fn assess(brief: &SceneBrief, summary: &str, findings: &[research::Finding]) -> 
             }
         }
     }
+    let mut missing = Vec::new();
     for (src, row) in brief.sources.iter().zip(&mut rows) {
         let key = model::source_key(brief, src);
         if blocked.contains(&key) {
@@ -521,8 +549,15 @@ fn assess(brief: &SceneBrief, summary: &str, findings: &[research::Finding]) -> 
                 row.status = "pending".into();
             }
         } else if row.status == "pending" {
-            issues.push(format!("{key} 缺少源码依据或维护性变化说明"));
+            missing.push(key);
         }
+    }
+    if !missing.is_empty() {
+        let mut message = format!("请补充源码依据（{}）", missing.join("、"));
+        if !brief.kind.starts_with("baseline") {
+            message.push_str("。若多仓仅有同类维护性变化，可用一条 maintenance 记录列出 services 并说明无业务影响的依据");
+        }
+        issues.push(message);
     }
     Assessment { rows, issues }
 }
@@ -562,14 +597,6 @@ pub(super) fn research_check(brief: &SceneBrief, run: &Run) -> Result<serde_json
         json!({"ready":result.issues.is_empty(), "issues":result.issues, "sources":sources, "changedFiles":files,
         "notes":run.research.findings.iter().filter(|f| f.impact == "note").map(|f| &f.topic).collect::<Vec<_>>() }),
     )
-}
-
-fn quality_passed(raw: &str) -> bool {
-    !model::quality_blocks(raw)
-        && raw.lines().any(|line| {
-            line.trim_start_matches([' ', '-', '*'])
-                .starts_with("未发现过时或矛盾")
-        })
 }
 
 fn finish_turn(run: &mut Run, quality: bool) {
@@ -778,8 +805,9 @@ pub(super) async fn execute(
                 &reviewer,
                 brief,
                 &run.result_summary,
-                &serde_json::to_string(&run.coverage).map_err(|e| e.to_string())?,
+                &run.coverage,
                 &run.view.files,
+                &run.research.last_blockers,
                 guard.flag.clone(),
             )
             .await?;
@@ -791,11 +819,13 @@ pub(super) async fn execute(
                 r.view.quality = quality.clone();
                 if blocked {
                     r.pending_repair = quality.clone();
+                } else if model::quality_passed(&quality) || !settings.quality_check {
+                    r.research.last_blockers.clear();
                 }
                 Ok(r.clone())
             })?;
             if !blocked {
-                if settings.quality_check && !quality_passed(&quality) {
+                if settings.quality_check && !model::quality_passed(&quality) {
                     return Err("质检未返回明确结论，文档已保留，可继续质检".into());
                 }
                 session.stop().await;
@@ -822,6 +852,7 @@ pub(super) async fn execute(
 mod tests {
     use super::super::tests::fixture_config;
     use super::*;
+    use model::quality_passed;
 
     #[test]
     fn historical_task_decodes_without_scene_fields() {
@@ -902,7 +933,7 @@ mod tests {
                 scene.sources.iter().filter(|s| required(&scene, s)).count(),
                 if baseline { 28 } else { 2 }
             );
-            let rows = evidence(&scene, "## 覆盖\n所有来源仓都已覆盖");
+            let rows = evidence(&scene, "## 覆盖\n所有来源仓都已覆盖", &mut LineCounts::new());
             assert_eq!(rows[0].status, "pending");
             assert_eq!(
                 rows[27].status,
@@ -986,13 +1017,15 @@ mod tests {
         assert!(!finding_verified(&pair, &chain));
         item.evidence = vec![format!("order model.rs@{sha}:L22")];
         assert_eq!(assess(&scene, &summary, &[item]).rows[0].status, "pending");
-        assert_eq!(evidence(&scene, &summary)[0].status, "verified");
+        let mut counts = LineCounts::new();
+        assert_eq!(evidence(&scene, &summary, &mut counts)[0].status, "verified");
         assert_eq!(
-            evidence(&scene, &summary.replace(":L1", ":L99"))[0].status,
+            evidence(&scene, &summary.replace(":L1", ":L99"), &mut counts)[0].status,
             "pending"
         );
+        assert_eq!(counts.len(), 1);
         assert_eq!(
-            evidence(&scene, &summary.replace(&sha, &"a".repeat(40)))[0].status,
+            evidence(&scene, &summary.replace(&sha, &"a".repeat(40)), &mut counts)[0].status,
             "pending"
         );
         std::fs::remove_dir_all(dir).unwrap();
@@ -1028,7 +1061,9 @@ mod tests {
             ..finding.clone()
         };
         let check = assess(&brief, "", &[finding.clone(), note]);
-        assert_eq!(check.issues.len(), 4);
+        assert_eq!(check.issues.len(), 1);
+        assert!(check.issues[0].contains("service-10、service-11、service-12、service-13）"));
+        assert_eq!(check.rows.iter().filter(|row| row.status == "pending").count(), 4);
         assert_eq!(
             check
                 .rows
@@ -1041,6 +1076,19 @@ mod tests {
             .services
             .extend((10..14).map(|n| format!("service-{n}")));
         assert!(assess(&brief, "", &[finding]).issues.is_empty());
+    }
+
+    #[test]
+    fn quality_markdown_blocker_routes_back_to_writer() {
+        let report = "## 质检结论\n\n发现 **1 项阻断问题**。\n\n### [阻断] 模型回落规则已变化";
+        assert!(model::quality_blocks(report));
+        assert!(model::quality_blocks("1. **[阻断]** 描述过时"));
+        assert!(model::quality_blocks("- **[block]** stale"));
+        assert!(!quality_passed(&format!("未发现过时或矛盾\n{report}")));
+        assert!(quality_passed("### **未发现过时或矛盾**。"));
+        assert!(!model::quality_blocks("### [建议] 说明 [阻断] 的含义"));
+        assert!(!quality_passed("```md\n未发现过时或矛盾\n```"));
+        assert!(!quality_passed("未发现过时或矛盾的依据仍不足"));
     }
 
     #[test]
