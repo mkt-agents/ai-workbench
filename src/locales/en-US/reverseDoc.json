@@ -229,7 +229,7 @@
     "dshModelUnverified": "DeepSeek Harness · unverified",
     "dshEffortHint": "Enter a supported reasoning effort, or leave it blank to use the DeepSeek Harness default.", "engineDefault": "Auto · engine default",
     "promptTabs": "Prompt settings", "qualityPromptHint": "Used to check generated documents after saving. Supports {doc_dir}, {files}, {summary}, and {coverage}. Evidence lists and the review result format are added at runtime.", "qualityPromptDisabled": "You can edit and save now. Enable document quality checks to apply this prompt.",
-    "promptHint": "Optional notes. The main flow uses the documentation skill and engine exploration. Supports {doc_dir}, {branch}, {files}, and similar variables. Clear to use the built-in version.", "defaultPrompt": "Clear to use the built-in prompt", "qualityHint": "Check generated documents. Files are kept if the quality check fails.",
+    "promptHint": "Supports {doc_dir}, {branch}, {files} and other variables. Clear to use the built-in prompt. With group notifications configured, the main agent summarizes features, changes and impact. You can specify the audience and tone here, e.g. “Focus on workflow changes for buyers and sales staff.”", "defaultPrompt": "Clear to use the built-in prompt", "qualityHint": "Check generated documents. Files are kept if the quality check fails.",
     "docSkillHint": "Project .ai-workbench/skills or built-in reverse-doc.",
     "gitToolsHint": "Read-only git for diffs and history (Tianji git_read · DSH git MCP).",
     "mcpHint": "Attach read-only tools from the selected servers.",

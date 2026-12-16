@@ -221,7 +221,7 @@
     "dshModelUnverified": "DeepSeek Harness · 未核验",
     "dshEffortHint": "填写 DeepSeek Harness 支持的思考强度，留空使用默认值。", "engineDefault": "自动 · 引擎默认",
     "promptTabs": "提示词设置", "qualityPromptHint": "保存后用于生成文档的质量检查。支持 {doc_dir}、{files}、{summary}、{coverage}，运行时会补充证据清单和质检结果格式。", "qualityPromptDisabled": "可先编辑并保存，开启「检查文档质量」后生效。",
-    "promptHint": "补充说明（可选）。主流程由文档技能与引擎自行探索；支持 {doc_dir}、{branch}、{files} 等变量。清空后使用内置版本。", "defaultPrompt": "清空后使用内置提示词", "qualityHint": "检查已生成的文档。质检未通过时，已写入的文件会保留。",
+    "promptHint": "支持 {doc_dir}、{branch}、{files} 等变量。清空后使用内置版本。配置群通知后，主 Agent 会按功能、变化和影响整理清单。可在此指定读者和语气，例如「优先说明采购和销售的操作变化」。", "defaultPrompt": "清空后使用内置提示词", "qualityHint": "检查已生成的文档。质检未通过时，已写入的文件会保留。",
     "docSkillHint": "项目 .ai-workbench/skills 或内置 reverse-doc。",
     "gitToolsHint": "只读 git：diff / 历史（天玑 git_read · DSH git MCP）。",
     "mcpHint": "仅使用下方所选服务的只读工具。",

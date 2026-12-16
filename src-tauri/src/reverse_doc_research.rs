@@ -129,31 +129,12 @@ fn initialize(run: &mut Run, brief: &SceneBrief) {
     };
 }
 
-pub(super) fn delivery(run: &Run) -> Vec<String> {
-    if !run
-        .research
-        .findings
-        .iter()
-        .any(|f| matches!(f.impact.as_str(), "business" | "maintenance"))
-    {
-        return run.summaries.clone();
-    }
-    let mut text = String::from("## 业务更新\n");
-    for item in &run.research.findings {
-        if !matches!(item.impact.as_str(), "business" | "maintenance") {
-            continue;
-        }
-        let what = if item.impact == "maintenance" {
-            "文档维护说明（无业务变化）"
-        } else {
-            &item.topic
-        };
-        text.push_str(&format!(
-            "- {what}：{}\n",
-            item.conclusion.replace(['\r', '\n'], " ")
-        ));
-    }
-    vec![text]
+pub(super) fn maintenance_only(run: &Run) -> bool {
+    let findings = &run.research.findings;
+    run.request.kind != Kind::Baseline
+        && !findings.iter().any(|f| matches!(f.impact.as_str(), "business" | "pending"))
+        && findings.iter().any(|f| f.impact == "maintenance" && !f.conclusion.trim().is_empty())
+        && run.coverage.iter().all(|row| matches!(row.status.as_str(), "maintenance" | "unchanged"))
 }
 
 pub(super) fn references(run: &Run) -> Vec<String> {
@@ -802,7 +783,7 @@ mod tests {
         }
         initialize(&mut run, &brief);
         assert_eq!(run.view.execution.pending_count, 1);
-        assert!(delivery(&run).is_empty());
+        assert!(!maintenance_only(&run));
     }
 
     #[test]

@@ -4,18 +4,13 @@ const NOTICE_CHARS: usize = 2_200;
 // The existing WeCom and DingTalk transports enforce this UTF-8 byte limit.
 const NOTICE_BYTES: usize = 4_096;
 const MAX_ITEMS: usize = 10;
-const ITEM_CHARS: usize = 150;
 pub(crate) const FEATURE_HEADING: &str = "群通知功能清单";
 
-pub(crate) fn compose(
+fn notice_header(
     workspace: &str,
     kind: &str,
     start: Option<&str>,
     end: Option<&str>,
-    summaries: &[String],
-    changed_files: &[String],
-    quality: &str,
-    uncovered: &[String],
 ) -> String {
     let title = match kind {
         "backfill" => "历史功能补充",
@@ -40,6 +35,104 @@ pub(crate) fn compose(
         _ => {}
     }
 
+    notice
+}
+
+fn business_heading(kind: &str) -> &'static str {
+    match kind {
+        "baseline" => "项目已有功能",
+        "backfill" => "历史功能与规则变化",
+        _ => "本次功能与规则变化",
+    }
+}
+
+/// Only the final writer response is addressed to readers. Research notes can contain
+/// internal identifiers and tentative conclusions even after a successful review.
+pub(crate) fn business_notice(
+    workspace: &str,
+    kind: &str,
+    start: Option<&str>,
+    end: Option<&str>,
+    summary: &str,
+    file_count: usize,
+    quality: &str,
+    maintenance_only: bool,
+) -> String {
+    let mut notice = notice_header(workspace, kind, start, end);
+    let quality = quality_note(quality);
+    notice.push_str(&format!("\n\n本次更新 {file_count} 份文档。"));
+    let mut section = "";
+    let mut features = Vec::new();
+    let mut fallback = Vec::new();
+    let mut explicit_none = false;
+    for line in summary.lines().map(str::trim) {
+        if let Some(heading) = heading_title(line) {
+            section = heading;
+            continue;
+        }
+        let item = list_item(line).unwrap_or(line).trim_matches('*').trim();
+        let (items, text) = match section {
+            FEATURE_HEADING => {
+                if item.trim_end_matches(['。', '.']) == "无" {
+                    explicit_none = true;
+                    continue;
+                }
+                let Some(text) = business_feature(item, kind == "baseline") else {
+                    continue;
+                };
+                (&mut features, text)
+            }
+            "业务更新" | "业务摘要" | "功能点" | "功能清单" => {
+                let text = plain_text(item);
+                if !business_change(&text) || document_update(item, &text)
+                    || leading_document_operation(item).is_some() || item.contains(['｜', '|'])
+                {
+                    continue;
+                }
+                (&mut fallback, text)
+            }
+            _ => continue,
+        };
+        if items.len() < MAX_ITEMS && reader_facing(&text)
+            && !items.iter().any(|saved: &String| dedupe_key(saved) == dedupe_key(&text))
+        {
+            items.push(text);
+        }
+    }
+    if features.is_empty() && explicit_none && maintenance_only {
+        notice.push_str("\n\n本次仅涉及维护，未发现业务变化。");
+    } else {
+        let items = if features.is_empty() { &fallback } else { &features };
+        if append_section(&mut notice, business_heading(kind), items, MAX_ITEMS, quality) == 0 {
+            notice.push_str("\n\n本次更新的具体内容请查看项目文档。");
+        }
+    }
+    notice.push_str(quality);
+    notice
+}
+
+fn reader_facing(text: &str) -> bool {
+    static INTERNAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?:^|[^A-Za-z])[a-z]+[A-Z][a-z]|[A-Za-z0-9]_[A-Za-z0-9]|[a-z]+\.[a-z]+|",
+            r"POM|源码|待核实|补证|采集点|依赖升级|仓库提交|研究记录|模型调用|工作树|提交哈希|固定提交"
+        )).unwrap()
+    });
+    !text.is_empty() && !INTERNAL.is_match(text)
+}
+
+/// Historical batch jobs can have several independent summaries and partial coverage.
+pub(crate) fn compose(
+    workspace: &str,
+    kind: &str,
+    start: Option<&str>,
+    end: Option<&str>,
+    summaries: &[String],
+    changed_files: &[String],
+    quality: &str,
+    uncovered: &[String],
+) -> String {
+    let mut notice = notice_header(workspace, kind, start, end);
     let (business, mut docs) = summary_items(summaries, kind == "baseline");
     let fallback = business.is_empty() && docs.is_empty();
     if fallback {
@@ -65,13 +158,8 @@ pub(crate) fn compose(
         notice.push_str("\n\n部分来源尚未覆盖，未能确认是否有功能或规则变化。");
     }
 
-    let business_heading = match kind {
-        "baseline" => "项目已有功能",
-        "backfill" => "历史功能与规则变化",
-        _ => "本次功能与规则变化",
-    };
     let business_count =
-        append_section(&mut notice, business_heading, &business, MAX_ITEMS, quality);
+        append_section(&mut notice, business_heading(kind), &business, MAX_ITEMS, quality);
     let docs_heading = if fallback {
         "本次更新的文档"
     } else {
@@ -213,7 +301,7 @@ fn preferred_commit_subject(subjects: &[String]) -> &str {
 
 fn business_feature(item: &str, baseline: bool) -> Option<String> {
     let mut fields = item
-        .splitn(4, ['｜', '|'])
+        .split(['｜', '|'])
         .map(|field| plain_text(field.trim()));
     let (kind, name, change, impact) = (
         fields.next()?,
@@ -229,7 +317,7 @@ fn business_feature(item: &str, baseline: bool) -> Option<String> {
             "新增" | "优化" | "规则调整" | "修复" | "下线"
         )
     };
-    if !allowed || name.is_empty() || change.is_empty() || impact.is_empty() {
+    if !allowed || name.is_empty() || change.is_empty() || impact.is_empty() || fields.next().is_some() {
         return None;
     }
     let pause = if change.ends_with(['。', '！', '？', '.', '!', '?']) {
@@ -512,11 +600,11 @@ fn append_section(
         } else {
             String::new()
         };
-        let line = format!("{heading}\n- {}", shorten(item, ITEM_CHARS));
+        let line = format!("{heading}\n- {item}");
         if out.len() + line.len() + suffix.len() > NOTICE_BYTES
             || out.chars().count() + line.chars().count() + suffix.chars().count() > NOTICE_CHARS
         {
-            break;
+            continue;
         }
         out.push_str(&line);
         count += 1;
@@ -703,6 +791,39 @@ fn markdown_link(value: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_checklist_skips_incomplete_items_and_preserves_business_terms() {
+        let summary = "## 业务摘要\n- 支持旧摘要\n### 群通知功能清单\n\
+            - 新增｜报价｜缺少业务影响\n\
+            - 修复｜商品导入｜按批次统计失败数｜运营可核对 Excel 导入结果\n\
+            - 修复 | 商品导入 | 按批次统计失败数 | 运营可核对 Excel 导入结果。\n\
+            - 规则调整｜积分｜调整为1.2倍｜会员可获得额外积分\n\
+            - 规则调整｜积分｜调整为12倍｜会员可获得额外积分\n\
+            - 已有｜历史功能｜提供查询｜采购可查看\n\
+            ## 研究记录\n- 修复｜内部说明｜技术细节｜仅供核实";
+        let notice = business_notice("prod", "incremental", None, None, summary, 3, "", false);
+        assert_eq!(notice.matches("【修复】商品导入").count(), 1, "{notice}");
+        assert_eq!(notice.matches("【规则调整】积分").count(), 2);
+        assert!(!notice.contains("旧摘要") && !notice.contains("内部说明"));
+        assert!(!notice.contains("历史功能") && !notice.contains("缺少业务影响"));
+        let baseline = business_notice("prod", "baseline", None, None, summary, 3, "", false);
+        assert!(baseline.contains("【已有】历史功能") && !baseline.contains("【修复】"));
+    }
+
+    #[test]
+    fn business_notice_only_delivers_whole_items_within_transport_limits() {
+        let summary = format!("## 群通知功能清单\n- 新增｜过长｜{}｜尾部\n{}",
+            "甲".repeat(1600),
+            (0..15).map(|n| format!("- 新增｜方案{n}｜{}｜完整结尾", "乙".repeat(175)))
+                .collect::<Vec<_>>().join("\n"));
+        let body = business_notice("prod", "backfill", None, None, &summary, 16, "未发现过时或矛盾", false);
+        assert!(body.len() <= NOTICE_BYTES && body.chars().count() <= NOTICE_CHARS);
+        assert!(!body.contains("过长") && !body.contains('…'));
+        assert!((1..=MAX_ITEMS).contains(&body.matches("【新增】").count()));
+        assert!(body.lines().filter(|line| line.starts_with("- ")).all(|line| line.ends_with("完整结尾")));
+        assert!(body.ends_with("质量检查：已通过"));
+    }
 
     #[test]
     fn baseline_lists_existing_capabilities_before_document_titles() {

@@ -2660,6 +2660,7 @@ async fn model_settings(app: &AppHandle, config: &ProjectConfig) -> Result<Model
         dsh_model: config.dsh_model.clone(),
         dsh_effort: config.dsh_effort.clone(),
         system_prompt: config.system_prompt.clone(),
+        business_notice: config.webhooks.configured(),
         quality_prompt: config.quality_prompt.clone(),
         quality_check: config.quality_check,
         doc_skill: config.doc_skill.clone(),
@@ -3237,6 +3238,25 @@ async fn publish_written_docs(run: &Run) -> Result<PublishOutcome, String> {
 
 fn notification_body(run: &Run) -> String {
     let date = run.view.started_at.get(..10);
+    let start = run.request.start_date.as_deref().or(date);
+    let end = run.request.end_date.as_deref().or(date);
+    if run.engine_driven {
+        let summary = if run.result_summary.trim().is_empty() {
+            run.summaries.last().map(String::as_str).unwrap_or_default()
+        } else {
+            &run.result_summary
+        };
+        return crate::reverse_doc_notice::business_notice(
+            &run.config.name,
+            run.request.kind.name(),
+            start,
+            end,
+            summary,
+            run.view.files.len(),
+            &run.view.quality,
+            research::maintenance_only(run),
+        );
+    }
     let uncovered = run
         .scene_brief
         .as_ref()
@@ -3248,9 +3268,9 @@ fn notification_body(run: &Run) -> String {
     crate::reverse_doc_notice::compose(
         &run.config.name,
         run.request.kind.name(),
-        run.request.start_date.as_deref().or(date),
-        run.request.end_date.as_deref().or(date),
-        &research::delivery(run),
+        start,
+        end,
+        &run.summaries,
         &run.view.files,
         &run.view.quality,
         &uncovered,
@@ -3559,6 +3579,49 @@ mod tests {
         assert_eq!(all.len(), 20);
         assert!(planned.iter().all(|batch| batch.source.sha == source.sha));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn notification_uses_final_business_list_even_with_technical_findings() {
+        let mut run = new_run(
+            fixture_config("notice"),
+            Request {
+                kind: Kind::Backfill,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: Some("2026-12-10".into()),
+                end_date: Some("2026-12-16".into()),
+            },
+        );
+        run.view.files.push("doc/报价.md".into());
+        run.view.quality = "未发现过时或矛盾".into();
+        run.summaries.push("## 群通知功能清单\n- 新增｜旧版｜错误结论｜旧规则".into());
+        run.research.findings.push(research::Finding {
+            topic: "追溯".into(), impact: "business".into(),
+            conclusion: "调整 inquirySendTime 为 addTime".into(),
+            ..Default::default()
+        });
+        run.research.findings.push(research::Finding {
+            topic: "维护".into(), impact: "maintenance".into(),
+            conclusion: "父 POM 版本更新".into(),
+            ..Default::default()
+        });
+        run.result_summary = "## 功能点\n- 补充技术说明\n## 群通知功能清单\n- 新增｜报价追溯｜可查看原始询价｜采购可核实报价来源\n- 修复｜重复报价｜同一报价仅展示一次｜采购可准确核对数量".into();
+        let body = notification_body(&run);
+        assert!(body.contains("【新增】报价追溯 · 可查看原始询价。采购可核实报价来源"), "{body}");
+        assert!(body.contains("【修复】重复报价") && body.contains("质量检查：已通过"));
+        for text in ["旧版", "技术说明", "addTime", "POM", "维护说明"] {
+            assert!(!body.contains(text), "{body}");
+        }
+        run.result_summary = "## 业务摘要\n- 支持按日期查询报价\n- 调整 inquirySendTime 为 addTime\n## 群通知功能清单\n无".into();
+        let body = notification_body(&run);
+        assert!(body.contains("支持按日期查询报价") && !body.contains("addTime"), "{body}");
+        run.result_summary = "## 群通知功能清单\n无".into();
+        let body = notification_body(&run);
+        assert!(!body.contains("未发现业务变化") && !body.contains("addTime"), "{body}");
+        run.research.findings.remove(0);
+        let body = notification_body(&run);
+        assert!(body.contains("本次仅涉及维护，未发现业务变化。"), "{body}");
+        assert!(!body.contains("POM") && !body.contains("旧版"));
     }
 
     #[test]

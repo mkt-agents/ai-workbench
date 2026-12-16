@@ -132,6 +132,7 @@ pub(crate) struct ModelSettings {
     pub dsh_model: String,
     pub dsh_effort: String,
     pub system_prompt: String,
+    pub business_notice: bool,
     pub quality_prompt: String,
     pub quality_check: bool,
     pub agent: Option<WecomAgentConfig>,
@@ -1078,23 +1079,28 @@ fn batch_prompt(
 fn business_notice_rules(kind: &str) -> String {
     let scope = match kind {
         "baseline" | "baseline-atlas" => {
-            "这是基线建档。覆盖本轮有源码证据的主要业务域，每项类型用「已有」，说明用户今天能用的具体功能或规则。"
+            "基线只用「已有」，说明已核实的主要功能。"
         }
         "backfill" => {
-            "这是历史回填。只列日期区间内有证据的功能或规则变化，并用当前固定源码核实其现状；已下线的能力明确标「下线」。类型可选「新增、优化、规则调整、修复、下线」。"
+            "只列区间内有证据的历史变化，结合当前源码核实现状。类型用新增、优化、规则调整、修复或下线。"
         }
         _ => {
-            "这是增量更新。对比本轮起点和固定提交，只列证据确认的功能、流程或规则变化。缺少对比证据时不要把已有能力写成本次变化。类型可选「新增、优化、规则调整、修复、下线」。只有全部有变更的来源仓都核实后，才允许在本节写「无」。"
+            "只列对比起点与固定提交后确认的变化。类型用新增、优化、规则调整、修复或下线。"
         }
     };
     let heading = crate::reverse_doc_notice::FEATURE_HEADING;
     format!(
         r#"## {heading}
-直接写给业务和产品读者。{scope}
-按业务重要性排序，一个具体功能或规则一条。每条独占一行，使用 `- 类型｜功能名｜现在能做什么或具体改了什么｜涉及谁及在什么场景下有何影响` 的四栏格式。最多 10 条，每条约 100 字以内。
-写清操作、适用条件或结果，使用读者认识的业务词。文档标题、内部模块名、纯构建/依赖维护、源码路径、提交号和上线推测都不属于此节；但若版本升级伴随可确认的业务能力或规则变化，必须写入此节而不是只记版本号。
-证据支持多少就列多少；只有文档维护、且已核实全部有变更来源后仍没有可确认功能时，在本节写「无」。"#
+每行写 `- 类型｜功能名｜具体变化｜谁在什么场景下受到什么影响`。{scope}
+面向业务、产品和运营，按影响排序，跨服务同一功能合并，最多10条，每条建议40～90字。用业务术语讲清前后差异、修复结果、适用条件和例外。省略代码、仓库、维护细节和研究过程，避免推测上线状态。经核实仅有维护时单写「无」。"#
     )
+}
+
+fn append_notice_request(prompt: &mut String, kind: &str, enabled: bool) {
+    if enabled {
+        prompt.push_str("\n在最终回复末尾单列以下章节，修订后仍汇总本次任务的完整成果。\n");
+        prompt.push_str(&business_notice_rules(kind));
+    }
 }
 
 fn quality_prompt(
@@ -1590,6 +1596,8 @@ pub(crate) async fn generate_scene(
         } else {
             notes.into()
         };
+        // Both engines send only feedback when resuming the writer conversation.
+        append_notice_request(&mut feedback, &brief.kind, settings.business_notice);
     }
     let mut system = scene_system_prompt(settings, brief);
     let workspace = {
@@ -1613,6 +1621,7 @@ pub(crate) async fn generate_scene(
         user.push('\n');
         user.push_str(notes);
     }
+    append_notice_request(&mut user, &brief.kind, settings.business_notice);
     let services = Vec::new();
     let root = PathBuf::from(&brief.workspace);
     let summary = run_turn(
@@ -2231,12 +2240,17 @@ mod tests {
     }
 
     #[test]
-    fn scene_goals_are_distinct_and_delivery_format_is_not_injected() {
+    fn only_configured_writers_request_the_full_business_list() {
         for (kind, goal) in [("baseline-atlas", "概览基线"), ("baseline", "完整基线"),
                              ("incremental", "增量更新"), ("backfill", "日期回填")] {
-            let prompt = scene_user_prompt(&SceneBrief {kind:kind.into(), ..Default::default()});
+            let mut prompt = scene_user_prompt(&SceneBrief {kind:kind.into(), ..Default::default()});
+            append_notice_request(&mut prompt, kind, false);
             assert!(prompt.contains(goal));
             assert!(!prompt.contains("群通知") && !prompt.contains("/skill:"));
+            append_notice_request(&mut prompt, kind, true);
+            assert_eq!(prompt.matches("## 群通知功能清单").count(), 1);
+            assert!(prompt.contains("完整成果") && prompt.contains("类型｜功能名｜具体变化｜"));
+            assert_eq!(prompt.contains("「已有」"), kind.starts_with("baseline"));
         }
     }
 
@@ -2301,6 +2315,7 @@ mod tests {
             dsh_model: String::new(),
             dsh_effort: String::new(),
             system_prompt: String::new(),
+            business_notice: false,
             quality_prompt: String::new(),
             quality_check: true,
             agent: None,
@@ -2699,6 +2714,7 @@ mod tests {
             dsh_model: String::new(),
             dsh_effort: String::new(),
             system_prompt: String::new(),
+            business_notice: false,
             quality_prompt: String::new(),
             quality_check: true,
             agent: None,
