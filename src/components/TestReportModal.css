@@ -884,7 +884,7 @@
   box-shadow: var(--surface-highlight), var(--float-shadow);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .tr-multiselect-menu {
+[data-theme="silver"] .tr-multiselect-menu {
   backdrop-filter: blur(16px) saturate(1.08);
   -webkit-backdrop-filter: blur(16px) saturate(1.08);
   border-color: var(--overlay-3);

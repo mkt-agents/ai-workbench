@@ -73,14 +73,14 @@
   background: var(--bg-hover);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .repos-accounts-modal .account-card,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .repos-accounts-modal .account-card:hover {
+[data-theme="silver"] .repos-accounts-modal .account-card,
+[data-theme="silver"] .repos-accounts-modal .account-card:hover {
   border-radius: 0;
   border-color: transparent;
   background: transparent;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .repos-accounts-modal .account-card:hover {
+[data-theme="silver"] .repos-accounts-modal .account-card:hover {
   background: var(--bg-hover);
 }
 

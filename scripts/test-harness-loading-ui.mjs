@@ -70,7 +70,7 @@ try {
     if (phase === 'stopping') await evaluate('harnessFixture.finishStart().then(() => harnessFixture.stop())');
     for (const [width, height] of [[1600, 1000], [800, 560]]) {
       await command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-      for (const theme of ['dark', 'light', 'glass', 'ice', 'silver']) {
+      for (const theme of ['dark', 'light', 'silver']) {
         await evaluate(`document.documentElement.dataset.theme='${theme}'`);
         await delay(550);
         const state = await evaluate('harnessFixture.metrics()');
@@ -89,7 +89,7 @@ try {
   assert(await evaluate('!!document.querySelector(".dsh-empty-state") && !document.querySelector(".dsh-iframe-container [aria-busy=true]")'), 'completed stop restores idle UI');
   await evaluate('harnessFixture.testLateLogin()');
   console.log('Harness late login: no unauthenticated iframe while waiting, late URL opened in embedded view without clicking refresh');
-  console.log('Harness loading: real start/stop flow, bounded logo, orbital animation, five themes, two viewport sizes and reduced motion passed');
+  console.log('Harness loading: real start/stop flow, bounded logo, orbital animation, three palettes, two viewport sizes and reduced motion passed');
   console.log(`Screenshots: ${scratch}`);
 } catch (error) {
   if (command) {

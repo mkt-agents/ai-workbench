@@ -125,7 +125,7 @@
 }
 
 /* 一组操作共用一层玻璃，按钮只在交互时浮起。 */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-toolbar-buttons {
+[data-theme="silver"] .aq-toolbar-buttons {
   position: relative;
   isolation: isolate;
   gap: 2px;
@@ -135,7 +135,7 @@
   box-shadow: var(--glass-control-edge), var(--shadow-md);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-toolbar-buttons::before {
+[data-theme="silver"] .aq-toolbar-buttons::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -147,7 +147,7 @@
   backdrop-filter: var(--glass-frost);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-toolbar-buttons .btn-secondary {
+[data-theme="silver"] .aq-toolbar-buttons .btn-secondary {
   padding-inline: var(--space-3);
   min-height: 28px;
   background: transparent;
@@ -155,7 +155,7 @@
   box-shadow: none;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+[data-theme="silver"]
   .aq-toolbar-buttons .btn-secondary:is(:hover, :focus-visible, [aria-expanded="true"]):not(:disabled) {
   background: var(--glass-control-sheen) var(--overlay-2);
   border-color: var(--glass-rim);
@@ -206,7 +206,7 @@
   box-sizing: border-box;
 }
 
-:is([data-theme="dark"], [data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-pop {
+:is([data-theme="dark"], [data-theme="silver"]) .aq-pop {
   --aq-pop-base: #15171b;
 }
 
@@ -349,7 +349,7 @@
 }
 
 /* 密集卡片使用较实的透色底，内沿留一层轻反光。 */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+[data-theme="silver"]
   .quota-page .card.aq-card {
   background: var(--surface-sheen) var(--glass-panel);
   border-color: var(--glass-rim);
@@ -357,12 +357,12 @@
   box-shadow: var(--surface-highlight), var(--shadow-xs);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+[data-theme="silver"]
   .quota-page .card.aq-card:is(:hover, :focus-within) {
   border-color: var(--glass-rim-active);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+[data-theme="silver"]
   .quota-page .card.aq-card.is-drop-target {
   border-color: var(--accent);
 }
@@ -882,7 +882,7 @@
   transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-track-fill {
+[data-theme="silver"] .aq-track-fill {
   background: linear-gradient(
     90deg,
     color-mix(in srgb, var(--meter) 42%, transparent),
@@ -904,7 +904,7 @@
 }
 
 .aq-track-fill.is-empty::after,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-track-fill::after {
+[data-theme="silver"] .aq-track-fill::after {
   display: none;
 }
 
@@ -1202,7 +1202,7 @@
   box-shadow: var(--surface-highlight);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+[data-theme="silver"]
   :is(.aq-rail-panel, .aq-rail-mini-list) {
   background: var(--glass-control-sheen) var(--glass-control-fill);
   border: 1px solid var(--glass-rim);
@@ -1211,7 +1211,7 @@
   backdrop-filter: var(--glass-frost);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-rail-panel {
+[data-theme="silver"] .aq-rail-panel {
   border-radius: var(--radius-xl);
 }
 
@@ -1600,7 +1600,7 @@
   list-style: none;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .aq-rail-mini-list {
+[data-theme="silver"] .aq-rail-mini-list {
   padding: var(--space-1) 2px;
   border-radius: var(--radius-full);
 }

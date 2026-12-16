@@ -1090,7 +1090,7 @@
 }
 
 @media not (prefers-color-scheme: dark) {
-  :root:not([data-theme="dark"]):not([data-theme="glass"]):not([data-theme="ice"]):not([data-theme="silver"]) .ai-model-item.default {
+  :root:not([data-theme="dark"]):not([data-theme="silver"]) .ai-model-item.default {
     background:
       linear-gradient(
         135deg,

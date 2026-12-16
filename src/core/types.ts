@@ -80,7 +80,7 @@ export interface GitPendingCommits {
   truncated: boolean;
 }
 
-export type AppTheme = 'light' | 'dark' | 'system' | 'glass' | 'ice' | 'silver';
+export type AppTheme = 'light' | 'dark' | 'system' | 'silver';
 
 /** 桌宠形象 id：换装顺序与帧清单在 lib/petSkins，这里只定设置项能存的取值。 */
 export type PetSkinId = 'panda' | 'orb' | 'custom';

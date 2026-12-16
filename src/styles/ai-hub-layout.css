@@ -279,16 +279,16 @@
 }
 
 /* Keep existing frosted surfaces; replace the heavy rim and top sheen with a quiet edge. */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .qa-input-card {
+[data-theme="silver"] .qa-input-card {
   border-color: var(--border);
   box-shadow: var(--shadow-sm);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .qa-input-card::before {
+[data-theme="silver"] .qa-input-card::before {
   background: var(--bg-3);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .qa-input-card:focus-within {
+[data-theme="silver"] .qa-input-card:focus-within {
   border-color: var(--accent-border);
   box-shadow: 0 0 0 2px var(--accent-dim), var(--shadow-sm);
 }

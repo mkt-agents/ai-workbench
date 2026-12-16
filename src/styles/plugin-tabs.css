@@ -553,7 +553,7 @@
   pointer-events: none;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .userscript-actions {
+[data-theme="silver"] .userscript-actions {
   border-color: var(--overlay-3);
   backdrop-filter: blur(16px) saturate(1.08);
   -webkit-backdrop-filter: blur(16px) saturate(1.08);

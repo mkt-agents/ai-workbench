@@ -1,29 +1,29 @@
 /* A shared light field extends behind the chrome and the contents. */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) body {
-  background: var(--glass-atmosphere) var(--glass-canvas);
+:root body {
+  background: var(--glass-atmosphere) var(--canvas);
   background-attachment: fixed;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .app-layout::after {
+:root .app-layout::after {
   background: var(--chrome-line);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+:root
   :is(.sidebar, .titlebar, .plugin-command-bar) {
   backdrop-filter: var(--glass-frost);
   -webkit-backdrop-filter: var(--glass-frost);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) :is(.sidebar, .titlebar) {
+:root :is(.sidebar, .titlebar) {
   background: var(--surface-sheen) var(--chrome-bg);
   box-shadow: var(--surface-highlight);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .sidebar {
+:root .sidebar {
   border-right: none;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .sidebar::after {
+:root .sidebar::after {
   top: var(--titlebar-h);
   background: linear-gradient(
     180deg,
@@ -34,36 +34,36 @@
   );
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .sidebar-logo {
+:root .sidebar-logo {
   border-bottom: none;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .sidebar-logo-text {
+:root .sidebar-logo-text {
   color: var(--text-1);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .titlebar {
+:root .titlebar {
   border-bottom: none;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .right-area {
+:root .right-area {
   background: transparent;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+:root
   :is(.card, .plugin-command-bar) {
   background: var(--surface-sheen) var(--glass-panel);
   border-color: var(--glass-rim);
   box-shadow: var(--surface-highlight), var(--card-shadow);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .plugin-command-bar {
+:root .plugin-command-bar {
   background: var(--glass-control-sheen) var(--glass-control-fill);
   border-radius: var(--radius-xl);
   box-shadow: var(--glass-control-edge), var(--shadow-md);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .card-title {
+:root .card-title {
   border-bottom-color: var(--overlay-2);
   color: var(--text-1);
   font-size: 12px;
@@ -71,18 +71,18 @@
   letter-spacing: 0.02em;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .main-content,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .main-header {
+:root .main-content,
+:root .main-header {
   background: transparent;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .main-header h1 {
+:root .main-header h1 {
   color: var(--text-0);
   font-weight: 600;
   letter-spacing: -0.02em;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .btn-primary {
+:root .btn-primary {
   background: var(--glass-control-sheen) var(--accent);
   color: var(--on-accent);
   border: 1px solid transparent;
@@ -90,83 +90,62 @@
   border-radius: var(--radius-full);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .btn-primary:hover:not(:disabled) {
+:root .btn-primary:hover:not(:disabled) {
   background-color: var(--accent-strong);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .btn-secondary {
+:root .btn-secondary {
   background: var(--glass-control-sheen) var(--glass-control-fill);
   border-color: var(--glass-rim);
   border-radius: var(--radius-full);
   box-shadow: var(--glass-control-edge), var(--shadow-xs);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .btn-secondary:hover:not(:disabled) {
+:root .btn-secondary:hover:not(:disabled) {
   background-color: color-mix(in srgb, var(--glass-light) 14%, var(--chrome-bg));
   border-color: var(--glass-rim-active);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
-  .settings-nav-item.active {
-  background: var(--glass-control-sheen) color-mix(in srgb, var(--accent) 12%, var(--chrome-bg));
-  border-radius: var(--radius-full);
-  box-shadow: var(--glass-control-edge), var(--shadow-xs);
-}
-
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+:root
   :is(.settings-nav-item, .btn-primary, .btn-secondary):active:not(:disabled) {
   box-shadow: var(--glass-control-edge), inset 0 0 0 1px var(--glass-rim-active);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+:root
   :is(.plugin-tab-group, .plugin-view-toggle, .plugin-sort-toggle, .usage-trend-switch) {
   background: var(--input-bg);
   border-radius: var(--radius-full);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+:root
   :is(.plugin-tab, .plugin-view-btn, .plugin-sort-btn, .usage-trend-switch-btn) {
   border-radius: var(--radius-full);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+:root
   :is(.plugin-tab.active, .plugin-view-btn.active, .plugin-sort-btn.active, .usage-trend-switch-btn.is-active) {
   background: var(--glass-control-sheen) var(--glass-control-fill);
   color: var(--text-0);
   box-shadow: var(--glass-control-edge);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .btn-danger {
+:root .btn-danger {
   background: color-mix(in srgb, var(--red) 10%, transparent);
   color: var(--red);
   border: 1px solid color-mix(in srgb, var(--red) 22%, transparent);
   border-radius: var(--radius-md);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .btn-danger:hover:not(:disabled) {
+:root .btn-danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--red) 15%, transparent);
   border-color: color-mix(in srgb, var(--red) 32%, transparent);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .input-field {
-  background: var(--overlay-2);
-  border: 1px solid var(--overlay-3);
-  border-radius: var(--radius-md);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
-  transition: border-color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
-}
-
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .input-field:focus {
-  border-color: var(--accent-border);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2), 0 0 0 3px var(--accent-dim);
-  background: var(--overlay-2);
-}
-
 /* Native select popup: force readable options (WebView often uses light chrome) */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) select option,
+[data-theme="silver"] select option,
 [data-theme="dark"] select option,
 .dark select option,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) select optgroup,
+[data-theme="silver"] select optgroup,
 [data-theme="dark"] select optgroup,
 .dark select optgroup {
   background-color: #1a1c20; /* token-ok: native option list ignores variables and needs a solid floor */
@@ -174,128 +153,106 @@
 }
 
 /* 选中 / hover 那一条是系统画的浅色高亮：不给它自己的深底就等于白字压白底 */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) select option:checked,
+[data-theme="silver"] select option:checked,
 [data-theme="dark"] select option:checked,
 .dark select option:checked {
   background-color: #2f3a47; /* token-ok: 系统高亮层的实底，变量在原生弹层里不生效 */
   color: #ffffff;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) select,
+[data-theme="silver"] select,
 [data-theme="dark"] select,
 .dark select {
   color-scheme: dark;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .account-item,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .account-card {
+[data-theme="silver"] .account-item,
+[data-theme="silver"] .account-card {
   border-radius: var(--radius-lg);
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .account-item:hover,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .account-card:hover {
+[data-theme="silver"] .account-item:hover,
+[data-theme="silver"] .account-card:hover {
   background: var(--overlay-1);
   border-color: var(--overlay-2);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .account-avatar {
+[data-theme="silver"] .account-avatar {
   border-radius: 50%;
   box-shadow: none;
   color: #ffffff;
   border: none;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .empty-state::before {
+[data-theme="silver"] .empty-state::before {
   opacity: 0.04;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .status-bar {
+[data-theme="silver"] .status-bar {
   background: var(--overlay-1);
   border: 1px solid var(--overlay-2);
   border-radius: var(--radius-lg);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .scope-tabs {
+[data-theme="silver"] .scope-tabs {
   background: var(--overlay-1);
   border: 1px solid var(--overlay-2);
   border-radius: var(--radius-md);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .scope-tab {
+[data-theme="silver"] .scope-tab {
   border-radius: var(--radius-sm);
   transition: background 0.1s ease;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .scope-tab.active {
+[data-theme="silver"] .scope-tab.active {
   background: var(--overlay-3);
   box-shadow: none;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .hosts-editor {
+[data-theme="silver"] .hosts-editor {
   background: var(--overlay-1);
   border: 1px solid var(--overlay-2);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .admin-warning {
+[data-theme="silver"] .admin-warning {
   background: color-mix(in srgb, var(--red) 8%, transparent);
   border-left-color: var(--red);
   color: var(--red);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .admin-info {
+[data-theme="silver"] .admin-info {
   background: var(--accent-dim);
   border-left-color: var(--accent);
   color: var(--text-1);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .switch-progress {
+[data-theme="silver"] .switch-progress {
   background: var(--accent-dim);
   border-color: var(--accent-border);
   color: var(--accent);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .theme-selector {
-  background: rgba(0, 0, 0, 0.25);
-  border: 1px solid var(--overlay-2);
-  padding: 3px;
+:root .toggle-slider {
+  background: var(--overlay-4);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .theme-btn {
-  color: var(--text-3);
-  border-radius: var(--radius-sm);
-}
-
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .theme-btn:hover {
-  color: var(--text-1);
-  background: var(--overlay-2);
-}
-
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .theme-btn.active {
-  background: var(--accent-dim);
-  color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent-border);
-}
-
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .toggle-slider {
-  background: var(--overlay-3);
-}
-
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .setting-row {
+:root .setting-row {
   border-bottom-color: var(--overlay-2);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .setting-label {
+:root .setting-label {
   color: var(--text-1);
 }
 
 /* AI Assistant - Glass Theme */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-assistant {
+[data-theme="silver"] .ai-assistant {
   background: transparent;
   border-radius: var(--radius-xl);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-header {
+[data-theme="silver"] .ai-header {
   background: var(--chrome-bg);
   border-bottom: 0.25px solid var(--overlay-2);
   backdrop-filter: blur(20px);
@@ -303,75 +260,75 @@
   border-radius: var(--radius-xl);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-tabs {
+[data-theme="silver"] .ai-tabs {
   background: var(--overlay-1);
   border: 0.25px solid var(--overlay-3);
   border-radius: var(--radius-lg);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-tab {
+[data-theme="silver"] .ai-tab {
   color: var(--text-3);
   border-radius: var(--radius-lg);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-tab:hover {
+[data-theme="silver"] .ai-tab:hover {
   color: var(--text-2);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-tab.active {
+[data-theme="silver"] .ai-tab.active {
   background: var(--overlay-2);
   color: var(--text-0);
   box-shadow: var(--surface-highlight), 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .models-container {
+[data-theme="silver"] .models-container {
   background: transparent;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .models-search {
+[data-theme="silver"] .models-search {
   background: var(--input-bg);
   border-color: var(--overlay-3);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .models-scene-panel {
+[data-theme="silver"] .models-scene-panel {
   background: var(--overlay-2);
   border-color: var(--overlay-3);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .models-scene-card {
+[data-theme="silver"] .models-scene-card {
   background: var(--overlay-1);
   border-color: var(--overlay-3);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-model-item {
+[data-theme="silver"] .ai-model-item {
   background: var(--overlay-2);
   border: 0.25px solid var(--overlay-3);
   transition: var(--transition-colors-fast);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-model-item:hover {
+[data-theme="silver"] .ai-model-item:hover {
   background: var(--overlay-2);
   border-color: var(--overlay-4);
   transform: translateY(-1px);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-model-item.default {
+[data-theme="silver"] .ai-model-item.default {
   border-color: var(--accent-border);
   background: color-mix(in srgb, var(--accent) 6%, transparent);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-model-group-band {
+[data-theme="silver"] .ai-model-group-band {
   border-top-color: var(--overlay-2);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-model-name {
+[data-theme="silver"] .ai-model-name {
   color: var(--text-0);
   font-size: 13px;
   font-weight: 500;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-model-badge {
+[data-theme="silver"] .ai-model-badge {
   background: color-mix(in srgb, var(--accent) 20%, transparent);
   color: var(--accent);
   font-size: 10px;
@@ -380,111 +337,111 @@
   border-radius: var(--radius-full);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-model-detail {
+[data-theme="silver"] .ai-model-detail {
   color: var(--text-3);
   font-size: 11px;
   margin-top: 2px;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-model-meta {
+[data-theme="silver"] .ai-model-meta {
   color: var(--text-3);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-model-actions {
+[data-theme="silver"] .ai-model-actions {
   gap: 4px;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .model-compare-composer,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .model-compare-card {
+[data-theme="silver"] .model-compare-composer,
+[data-theme="silver"] .model-compare-card {
   background: var(--overlay-2);
   border-color: var(--overlay-3);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .model-compare-empty {
+[data-theme="silver"] .model-compare-empty {
   background: color-mix(in srgb, var(--overlay-1) 80%, transparent);
   border-color: var(--overlay-3);
 }
 
 /* 玻璃主题下 --bg-1 本身只有 ~4% alpha，空态面板底色改用 overlay 叠加层 */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .models-empty,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .snippets-empty,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .drafts-empty,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .runtime-empty {
+[data-theme="silver"] .models-empty,
+[data-theme="silver"] .snippets-empty,
+[data-theme="silver"] .drafts-empty,
+[data-theme="silver"] .runtime-empty {
   border-color: var(--overlay-3);
   background: color-mix(in srgb, var(--overlay-1) 80%, transparent);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .models-empty-icon-hero::after {
+[data-theme="silver"] .models-empty-icon-hero::after {
   border-color: var(--overlay-3);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .models-empty-scene {
+[data-theme="silver"] .models-empty-scene {
   background: color-mix(in srgb, var(--overlay-2) 70%, transparent);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-container {
+[data-theme="silver"] .dsh-container {
   background: transparent;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-stage {
+[data-theme="silver"] .dsh-stage {
   /* Match .dapps-page: stay on --bg-1; overlay fill made the bar look foreign. */
   background: var(--bg-1);
   border-color: var(--border);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-toolbar {
+[data-theme="silver"] .dsh-toolbar {
   background: transparent;
   border-bottom-color: var(--border-subtle);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-iframe-container {
+[data-theme="silver"] .dsh-iframe-container {
   background: transparent;
   border: none;
   border-radius: 0;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-version-bar {
+[data-theme="silver"] .dsh-version-bar {
   background: var(--overlay-1);
   border: 0.25px solid var(--overlay-2);
 }
 
 /* Toolbar chrome badges stay muted (same idle / running); don't use accent pills. */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-toolbar .dsh-url-badge {
+[data-theme="silver"] .dsh-toolbar .dsh-url-badge {
   background: var(--overlay-2);
   border-color: var(--overlay-3);
   color: var(--text-1);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-toolbar .dsh-url-badge:hover {
+[data-theme="silver"] .dsh-toolbar .dsh-url-badge:hover {
   background: var(--overlay-3);
   color: var(--text-0);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-toolbar .dsh-version-group {
+[data-theme="silver"] .dsh-toolbar .dsh-version-group {
   background: var(--overlay-1);
   border-color: var(--border-subtle);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-toolbar .dsh-version-label {
+[data-theme="silver"] .dsh-toolbar .dsh-version-label {
   color: var(--text-2);
   background: transparent;
   border-color: transparent;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-toolbar .dsh-version-label svg {
+[data-theme="silver"] .dsh-toolbar .dsh-version-label svg {
   opacity: 0.55;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+[data-theme="silver"]
   .dsh-stage.is-running
   .dsh-toolbar
   .dsh-version-label {
   color: color-mix(in srgb, var(--green) 80%, white 20%);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+[data-theme="silver"]
   .dsh-stage.is-running
   .dsh-toolbar
   .dsh-version-label
@@ -492,17 +449,17 @@
   color: var(--green);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-update-msg {
+[data-theme="silver"] .dsh-update-msg {
   background: var(--overlay-1);
   border-color: var(--overlay-2);
   color: var(--text-1);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-progress-bar {
+[data-theme="silver"] .dsh-progress-bar {
   background: var(--overlay-3);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-progress-fill {
+[data-theme="silver"] .dsh-progress-fill {
   background: linear-gradient(90deg, var(--accent-strong), var(--accent));
 }
 

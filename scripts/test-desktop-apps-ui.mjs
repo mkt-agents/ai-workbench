@@ -20,7 +20,7 @@ const freePort = () => new Promise((resolve,reject) => {
 const port = await freePort();
 const cdpPort = await freePort();
 const html = resolve(scratch,'index.html');
-await writeFile(html,'<!doctype html><html data-theme="glass"><head><title>Quick Apps fixture</title></head><body><div id="fixture"></div><script type="module" src="/scripts/fixtures/desktop-apps-ui.tsx"></script></body></html>');
+await writeFile(html,'<!doctype html><html data-theme="light"><head><title>Quick Apps fixture</title></head><body><div id="fixture"></div><script type="module" src="/scripts/fixtures/desktop-apps-ui.tsx"></script></body></html>');
 let logs = '';
 const vite = spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port',String(port),'--strictPort'],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe']});
 vite.stdout.on('data',data => { logs += data; });
@@ -72,7 +72,7 @@ try {
     if(response.exceptionDetails) throw new Error(response.exceptionDetails.text + ' ' + JSON.stringify(response.exceptionDetails.exception));
     return response.result.value;
   };
-  for(const theme of ['light','dark','glass','ice','silver']) {
+  for(const theme of ['light','dark','silver']) {
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);
     const result=await evaluate(`({overflow:document.body.scrollWidth>innerWidth, tabs:document.querySelectorAll('.dapps-tab').length})`);
     assert(!result.overflow && result.tabs>=3,`theme ${theme} fits`);
@@ -117,7 +117,7 @@ try {
   assert(await evaluate(selectedTabFits), 'current tab still visible with English actions at minimum width');
   await evaluate(`desktopFixture.key('.dapps-library-search input','Escape'); desktopFixture.i18n.changeLanguage('zh-CN')`);
   console.log(state.title);
-  console.log('Five themes, both languages, 800x560 layout, split recovery and focus entry/exit passed');
+  console.log('Three palettes, both languages, 800x560 layout, split recovery and focus entry/exit passed');
   console.log(`Screenshots: ${scratch}`);
 } finally {
   socket?.close();

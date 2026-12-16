@@ -12,6 +12,7 @@ import { storage } from './storage';
 import { matchCursorAccount } from './cursorMatch';
 import { normalizePath, pathKey, projectNameFromPath } from './pathUtils';
 import { compareVersions } from '../lib/version';
+import { DEFAULT_THEME, normalizeAppTheme } from '../lib/theme';
 import { takeLegacyCustomTemplates } from '../lib/snippets';
 import { mergePromptTags, recordPromptUse, type PromptInput } from '../lib/promptLibrary';
 import {
@@ -86,7 +87,7 @@ function matchUrlPattern(pattern: string, url: string): boolean {
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
-  theme: 'glass',
+  theme: DEFAULT_THEME,
   language: 'zh-CN',
   sidebarCollapsed: false,
   autoStart: false,
@@ -151,14 +152,10 @@ function migrateSettings(
   raw: Partial<AppSettings> & { logoVariant?: 'ice' | 'silver' }
 ): AppSettings {
   const { logoVariant, ...rest } = raw;
-  let theme = rest.theme ?? DEFAULT_SETTINGS.theme;
-  if (
-    logoVariant === 'silver' &&
-    theme !== 'ice' &&
-    theme !== 'silver'
-  ) {
-    theme = 'silver';
-  }
+  const savedTheme: string = rest.theme ?? DEFAULT_SETTINGS.theme;
+  const theme = logoVariant === 'silver' && savedTheme !== 'ice' && savedTheme !== 'glass'
+    ? 'silver'
+    : normalizeAppTheme(savedTheme);
   const base: AppSettings = {
     ...DEFAULT_SETTINGS,
     ...rest,
@@ -1605,6 +1602,7 @@ if (typeof window !== 'undefined') {
     try {
       const saved = settingsOf(event.newValue);
       if (!saved) return;
+      if (typeof saved.theme === 'string') saved.theme = normalizeAppTheme(saved.theme);
       const before = settingsOf(event.oldValue) ?? {};
       const current = useGlobalStore.getState().settings as unknown as Record<string, unknown>;
       const patch: Record<string, unknown> = {};

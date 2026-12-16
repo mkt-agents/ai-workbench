@@ -23,7 +23,7 @@
   animation: update-banner-in 0.2s ease;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .update-banner {
+[data-theme="silver"] .update-banner {
   border-color: var(--overlay-3);
 }
 
@@ -235,7 +235,7 @@
 
 /* Glass Theme Toast — same structure, neutral frosted surface.
    投影留给 --float-shadow（各主题已定好），表面用 --float-bg。 */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .toast {
+[data-theme="silver"] .toast {
   background: var(--float-bg);
   border-color: var(--overlay-4);
   border-left-width: 3px;
@@ -244,33 +244,33 @@
   -webkit-backdrop-filter: blur(16px) saturate(1.08);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .toast-success {
+[data-theme="silver"] .toast-success {
   border-left-color: color-mix(in srgb, var(--accent) 85%, transparent);
   background: var(--float-bg);
   color: var(--text-0);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .toast-success .toast-icon {
+[data-theme="silver"] .toast-success .toast-icon {
   color: var(--accent);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .toast-error {
+[data-theme="silver"] .toast-error {
   border-left-color: rgba(239, 83, 80, 0.85); /* token-ok: toast left accent stays vivid across themes */
   background: var(--float-bg);
   color: var(--text-0);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .toast-error .toast-icon {
+[data-theme="silver"] .toast-error .toast-icon {
   color: #e57373; /* token-ok: toast icon accent stays vivid across themes */
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .toast-warning {
+[data-theme="silver"] .toast-warning {
   border-left-color: rgba(255, 167, 38, 0.85); /* token-ok: toast left accent stays vivid across themes */
   background: var(--float-bg);
   color: var(--text-0);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .toast-warning .toast-icon {
+[data-theme="silver"] .toast-warning .toast-icon {
   color: #ffb74d;
 }
 
@@ -583,7 +583,7 @@
 }
 
 [data-theme="dark"] .dsh-iframe-container .orbital-loading-icon img,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"])
+[data-theme="silver"]
   .dsh-iframe-container
   .orbital-loading-icon
   img {
@@ -620,7 +620,7 @@
 }
 
 [data-theme="dark"] .dsh-empty-state-icon img,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .dsh-empty-state-icon img {
+[data-theme="silver"] .dsh-empty-state-icon img {
   filter: brightness(1.15) saturate(1.1);
 }
 

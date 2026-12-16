@@ -33,8 +33,8 @@
   animation: fadeIn 0.14s ease;
 }
 
-/* 深色/磨砂主题下纯黑遮罩更有聚焦感；浅色主题的遮罩带墨蓝，避免整屏发灰。 */
-:is([data-theme="dark"], [data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .modal-overlay {
+/* 浅色主题的遮罩沿用各自的墨色。 */
+:is([data-theme="dark"], [data-theme="silver"]) .modal-overlay {
   background: rgba(0, 0, 0, 0.58);
 }
 
@@ -88,7 +88,7 @@
 }
 
 /* 磨砂主题：浮层实底 + 顶缘高光；遮罩已经糊过一层，弹框本身不再加 backdrop-filter。 */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .modal {
+:root .modal {
   background: var(--surface-sheen) var(--float-bg);
   border-color: var(--glass-rim);
 }
@@ -119,8 +119,8 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .modal-title,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .modal-title-row {
+:root .modal-title,
+:root .modal-title-row {
   border-bottom-color: var(--overlay-2);
 }
 
@@ -171,7 +171,7 @@
   border-top: 1px solid var(--border-subtle);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .modal-actions {
+:root .modal-actions {
   border-top-color: var(--overlay-2);
 }
 
@@ -297,38 +297,6 @@
 }
 
 /* === TOAST === */
-
-/* ─── 暗黑系：按钮 overrides ─── */
-[data-theme="dark"] .btn-primary,
-.dark .btn-primary {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-[data-theme="dark"] .btn-primary:hover:not(:disabled),
-.dark .btn-primary:hover:not(:disabled) {
-  background: var(--accent-strong);
-}
-
-[data-theme="dark"] .btn-primary:active:not(:disabled),
-.dark .btn-primary:active:not(:disabled) {
-  background: var(--accent-strong);
-  opacity: 0.92;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]):not([data-theme="glass"]):not([data-theme="ice"]):not([data-theme="silver"]) .btn-primary {
-    background: var(--accent);
-    color: var(--on-accent);
-  }
-  :root:not([data-theme="light"]):not([data-theme="glass"]):not([data-theme="ice"]):not([data-theme="silver"]) .btn-primary:hover:not(:disabled) {
-    background: var(--accent-strong);
-  }
-  :root:not([data-theme="light"]):not([data-theme="glass"]):not([data-theme="ice"]):not([data-theme="silver"]) .btn-primary:active:not(:disabled) {
-    background: var(--accent-strong);
-    opacity: 0.92;
-  }
-}
 
 /* ─── Animations ─── */
 @keyframes spin {

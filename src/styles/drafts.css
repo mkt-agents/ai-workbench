@@ -213,7 +213,7 @@
   overflow: visible;
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .work-todo-cal-ym-panel {
+[data-theme="silver"] .work-todo-cal-ym-panel {
   background: var(--float-bg);
 }
 
@@ -298,7 +298,7 @@
   box-shadow: var(--shadow-md), var(--surface-highlight);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .work-todo-cal-year-list {
+[data-theme="silver"] .work-todo-cal-year-list {
   background: var(--float-bg);
 }
 

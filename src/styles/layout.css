@@ -53,24 +53,6 @@
   z-index: 50;
 }
 
-@media not (prefers-color-scheme: dark) {
-  :root:not([data-theme="dark"]):not([data-theme="glass"]):not([data-theme="ice"]):not([data-theme="silver"]) .titlebar {
-    background: var(--chrome-bg);
-    backdrop-filter: blur(40px) saturate(1.08);
-    -webkit-backdrop-filter: blur(40px) saturate(1.08);
-    border-bottom: none;
-    box-shadow: var(--surface-highlight);
-  }
-}
-
-[data-theme="light"] .titlebar {
-  background: var(--chrome-bg);
-  backdrop-filter: blur(40px) saturate(1.08);
-  -webkit-backdrop-filter: blur(40px) saturate(1.08);
-  border-bottom: none;
-  box-shadow: var(--surface-highlight);
-}
-
 .titlebar-drag { flex: 1; height: 100%; -webkit-app-region: drag; }
 
 /* Dev-instance chip next to the window controls — dev server only, never in packaged builds */
@@ -165,48 +147,6 @@
   user-select: none;
   position: relative;
   z-index: 40;
-}
-
-@media not (prefers-color-scheme: dark) {
-  :root:not([data-theme="dark"]):not([data-theme="glass"]):not([data-theme="ice"]):not([data-theme="silver"]) .sidebar {
-    background: var(--chrome-bg);
-    backdrop-filter: blur(40px) saturate(1.08);
-    -webkit-backdrop-filter: blur(40px) saturate(1.08);
-    box-shadow: var(--surface-highlight);
-  }
-
-  :root:not([data-theme="dark"]):not([data-theme="glass"]):not([data-theme="ice"]):not([data-theme="silver"]) .sidebar::after {
-    width: 1px;
-    top: calc(var(--titlebar-h) + 1px);
-    background: linear-gradient(
-      180deg,
-      transparent 0%,
-      var(--chrome-line) 8%,
-      var(--chrome-line) 92%,
-      transparent 100%
-    );
-    box-shadow: 1px 0 0 rgba(255, 255, 255, 0.5);
-  }
-}
-
-[data-theme="light"] .sidebar {
-  background: var(--chrome-bg);
-  backdrop-filter: blur(40px) saturate(1.08);
-  -webkit-backdrop-filter: blur(40px) saturate(1.08);
-  box-shadow: var(--surface-highlight);
-}
-
-[data-theme="light"] .sidebar::after {
-  width: 1px;
-  top: calc(var(--titlebar-h) + 1px);
-  background: linear-gradient(
-    180deg,
-    transparent 0%,
-    var(--chrome-line) 8%,
-    var(--chrome-line) 92%,
-    transparent 100%
-  );
-  box-shadow: 1px 0 0 rgba(255, 255, 255, 0.5);
 }
 
 /* Divider only below the title/logo row - avoid a cut through the titlebar */
@@ -442,9 +382,16 @@
 }
 
 .sidebar-nav-item.active {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  background: linear-gradient(100deg, var(--accent-dim), var(--bg-hover));
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
   color: var(--accent);
   font-weight: 600;
+}
+
+:root .sidebar-nav-item.active {
+  background: var(--glass-nav-selected);
+  box-shadow: var(--glass-nav-selected-shadow);
+  color: var(--accent-strong);
 }
 
 .sidebar-nav-item:focus-visible,

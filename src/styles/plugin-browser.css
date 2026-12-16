@@ -1,34 +1,34 @@
 /* ─── Plugin Browser ─── */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .plugin-empty-icon {
+[data-theme="silver"] .plugin-empty-icon {
   background: var(--overlay-2);
   border-color: var(--overlay-3);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .plugin-item-btn:hover {
+[data-theme="silver"] .plugin-item-btn:hover {
   background: var(--overlay-3);
   color: var(--text-0);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .plugin-item-btn-danger:hover {
+[data-theme="silver"] .plugin-item-btn-danger:hover {
   background: var(--red-dim);
   color: var(--red);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .plugin-edit-modal-header {
+[data-theme="silver"] .plugin-edit-modal-header {
   border-bottom-color: var(--overlay-3);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .plugin-item-hotkey,
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .plugin-card-hotkey {
+[data-theme="silver"] .plugin-item-hotkey,
+[data-theme="silver"] .plugin-card-hotkey {
   background: var(--overlay-2);
   border-color: var(--overlay-3);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .userscript-meta-row {
+[data-theme="silver"] .userscript-meta-row {
   background: var(--overlay-1);
   border-color: var(--overlay-2);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .userscript-code-section {
+[data-theme="silver"] .userscript-code-section {
   border-top-color: var(--overlay-2);
 }

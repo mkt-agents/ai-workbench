@@ -17,7 +17,7 @@ let defaultWindow: WebviewWindow | null = null;
 let browserThemeSyncStarted = false;
 
 function currentNativeTheme() {
-  return toNativeTheme(normalizeAppTheme(readPersistedTheme() ?? "glass"));
+  return toNativeTheme(normalizeAppTheme(readPersistedTheme()));
 }
 
 /** Keep open tool windows' title bars in sync when Settings changes theme. */

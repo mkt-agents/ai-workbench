@@ -20,7 +20,7 @@ const freePort = () => new Promise((resolve,reject) => {
 const port = await freePort();
 const cdpPort = await freePort();
 const html = resolve(scratch,'index.html');
-await writeFile(html,'<!doctype html><html data-theme="glass"><head><title>Context budget fixture</title></head><body><div id="fixture"></div><script type="module" src="/scripts/fixtures/context-budget-ui.tsx"></script></body></html>');
+await writeFile(html,'<!doctype html><html data-theme="light"><head><title>Context budget fixture</title></head><body><div id="fixture"></div><script type="module" src="/scripts/fixtures/context-budget-ui.tsx"></script></body></html>');
 let logs = '';
 const vite = spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port',String(port),'--strictPort'],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe']});
 vite.stdout.on('data',data => { logs += data; });

@@ -1,4 +1,5 @@
 import Select from "./Select";
+import ThemePicker from "./ThemePicker";
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, XCircle, Loader2, Settings2, Database, Info, ListTree, Sparkles } from "lucide-react";
@@ -38,8 +39,6 @@ import { useConfirm } from "./ConfirmModal";
 import MenuManager from "./MenuManager";
 import TianjiAssistantPage from "./TianjiAssistantPage";
 import { emit } from "@tauri-apps/api/event";
-
-const THEME_OPTIONS: AppTheme[] = ["ice", "silver", "glass", "light", "dark", "system"];
 
 /** 走势图 / 明细共用的模型配色（tokens.css 的 --chart-1..6，主题无关的数据可视化色板）。 */
 const CHART_COLORS = [
@@ -455,9 +454,6 @@ function Settings({ tab, onTabChange, onNoticeUpdate }: Props) {
     }
   };
 
-  const themeLabelKey = (theme: AppTheme) =>
-    `general.theme${theme.charAt(0).toUpperCase() + theme.slice(1)}`;
-
   return (
     <div className="settings-page" ref={settingsPageRef}>
       <nav className="settings-nav" aria-label={t("tabs.aria")}>
@@ -491,21 +487,7 @@ function Settings({ tab, onTabChange, onNoticeUpdate }: Props) {
                 <option value="en-US">English</option>
               </Select>
             </div>
-            <div className="setting-stack">
-              <span className="setting-label">{t("general.theme")}</span>
-              <div className="theme-selector" role="group" aria-label={t("general.theme")}>
-                {THEME_OPTIONS.map((theme) => (
-                  <button
-                    key={theme}
-                    type="button"
-                    className={`theme-btn ${settings.theme === theme ? "active" : ""}`}
-                    onClick={() => handleThemeChange(theme)}
-                  >
-                    <span>{t(themeLabelKey(theme))}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            <ThemePicker value={settings.theme} onChange={handleThemeChange} />
             <div className="setting-row">
               <span className="setting-label">{t("general.autoStart")}</span>
               <label className="toggle">

@@ -470,15 +470,14 @@
 .mp-check { flex: none; width: 13px; height: 13px; color: var(--accent); }
 .mp-empty { padding: 10px 8px; color: var(--text-3); font-size: 11.5px; }
 
-/* 磨砂主题：触发器与原生 select.input-field 同一档质感 */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .mp-trigger {
-  background: var(--overlay-2);
-  border-color: var(--overlay-3);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+/* 玻璃输入控件 */
+:root :is(.input-field, .mp-trigger) {
+  background: var(--glass-control-sheen) var(--glass-control-fill);
+  border-color: var(--border);
+  box-shadow: var(--glass-control-edge);
 }
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .mp-trigger[aria-expanded="true"],
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .mp-trigger:focus-visible {
+:root :is(.input-field, .mp-trigger):is(:focus, :focus-visible, [aria-expanded="true"]) {
+  background: var(--input-bg);
   border-color: var(--accent-border);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2), 0 0 0 3px var(--accent-dim);
+  box-shadow: 0 0 0 3px var(--accent-dim);
 }
-

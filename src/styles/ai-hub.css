@@ -1,6 +1,6 @@
 /* ===== AI Hub window =====
    窗体走 --bg-1，让 glass/ice/silver 的 body 氛围层透出来；
-   不要铺 --float-bg（那是弹层实底，会盖死香槟光）。 */
+   不要铺 --float-bg（那是弹层实底，会遮住背景渐变）。 */
 .ai-hub-root {
   position: relative;
   display: flex;
@@ -186,7 +186,7 @@
   animation: dd-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 /* Same frosted recipe as .ai-model-menu — float panels sit over page content. */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .qa-focus-pop {
+[data-theme="silver"] .qa-focus-pop {
   backdrop-filter: blur(16px) saturate(1.08);
   -webkit-backdrop-filter: blur(16px) saturate(1.08);
   border-color: var(--overlay-3);
@@ -882,19 +882,19 @@
   box-shadow: 0 0 0 2px var(--accent-dim), var(--shadow-md);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .qa-input-card {
+[data-theme="silver"] .qa-input-card {
   background: transparent;
   border-color: var(--glass-rim);
   border-radius: var(--radius-xl);
   box-shadow: var(--glass-control-edge), var(--shadow-md);
 }
 
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .qa-input-card:focus-within {
+[data-theme="silver"] .qa-input-card:focus-within {
   border-color: var(--glass-rim-active);
   box-shadow: var(--glass-control-edge), 0 0 0 2px var(--accent-dim), var(--shadow-md);
 }
 /* Blur lives on a pseudo so the open menus can extend past the card. */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .qa-input-card::before {
+[data-theme="silver"] .qa-input-card::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -2332,7 +2332,7 @@
   background: var(--float-bg);
   box-shadow: var(--surface-highlight), var(--float-shadow);
 }
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .ai-hub-sessions {
+[data-theme="silver"] .ai-hub-sessions {
   backdrop-filter: blur(20px) saturate(1.08);
   -webkit-backdrop-filter: blur(20px) saturate(1.08);
 }
@@ -2366,7 +2366,7 @@
   transition: var(--transition-colors-fast);
 }
 /* 磨砂主题下面板本身是半透明，边框改用叠层色 */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .qa-sessions-filter {
+[data-theme="silver"] .qa-sessions-filter {
   border-color: var(--overlay-3);
 }
 .qa-sessions-filter:hover {

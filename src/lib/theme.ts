@@ -1,29 +1,26 @@
 import type { Theme } from "@tauri-apps/api/window";
 import type { AppTheme } from "../core/types";
 
-const VALID_THEMES: ReadonlySet<string> = new Set([
-  "light",
-  "dark",
-  "system",
-  "glass",
-  "ice",
-  "silver",
-]);
+export const APP_THEMES: readonly AppTheme[] = ["silver", "light", "dark", "system"];
+export const DEFAULT_THEME = "light";
 
-/** Coerce removed / unknown theme ids (e.g. old localStorage) back to default. */
+function resolveTheme(theme: string | null | undefined): AppTheme | null {
+  if (theme === "ice" || theme === "glass") return DEFAULT_THEME;
+  return APP_THEMES.find(id => id === theme) ?? null;
+}
+
 export function normalizeAppTheme(theme: string | null | undefined): AppTheme {
-  return theme && VALID_THEMES.has(theme) ? (theme as AppTheme) : "glass";
+  return resolveTheme(theme) ?? DEFAULT_THEME;
 }
 
 /**
  * Map app themes to the native window chrome theme (Windows title bar only
- * knows light/dark). `null` = follow OS. glass / ice / silver → dark.
+ * knows light/dark). `null` = follow OS.
  */
 export function toNativeTheme(theme: AppTheme): Theme | null {
   const next = normalizeAppTheme(theme);
   if (next === "system") return null;
-  if (next === "light") return "light";
-  return "dark";
+  return next === "dark" || next === "silver" ? "dark" : "light";
 }
 
 /** Sync the current window's native title-bar theme (no-op outside Tauri). */
@@ -55,8 +52,7 @@ export function readPersistedTheme(): AppTheme | null {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { state?: { settings?: { theme?: string } } };
-    const theme = parsed?.state?.settings?.theme;
-    if (theme && VALID_THEMES.has(theme)) return theme as AppTheme;
+    return resolveTheme(parsed?.state?.settings?.theme);
   } catch {
     /* ignore */
   }

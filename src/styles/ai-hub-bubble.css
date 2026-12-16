@@ -8,9 +8,7 @@ html:has(.qa-bubble-root),
 body.qa-bubble-mode,
 body:has(.qa-bubble-root),
 body:has(.qa-bubble-root) #root,
-html.qa-bubble-mode[data-theme="ice"] body,
 html.qa-bubble-mode[data-theme="silver"] body,
-html.qa-bubble-mode[data-theme="glass"] body,
 html.qa-bubble-mode[data-theme="dark"] body,
 html.qa-bubble-mode[data-theme="light"] body {
   margin: 0 !important;
@@ -32,9 +30,7 @@ body.qa-bubble-mode::before,
 body.qa-bubble-mode::after,
 body:has(.qa-bubble-root)::before,
 body:has(.qa-bubble-root)::after,
-html.qa-bubble-mode[data-theme="ice"] body::before,
 html.qa-bubble-mode[data-theme="silver"] body::before,
-html.qa-bubble-mode[data-theme="glass"] body::before,
 html.qa-bubble-mode[data-theme="light"] body::before,
 html.qa-bubble-mode[data-theme="dark"] body::before {
   display: none !important;

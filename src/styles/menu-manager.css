@@ -55,7 +55,7 @@
 
 /* 磨砂主题下用与侧栏/标题栏同一套 chrome 配方：卡片从下面滚过时是透过玻璃看到
    模糊轮廓，而不是撞上一块实心板。已加进 base.css 的 body.resizing 关闭清单。 */
-:is([data-theme="glass"], [data-theme="ice"], [data-theme="silver"]) .mm-toolbar {
+[data-theme="silver"] .mm-toolbar {
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, transparent 58%),
     rgba(255, 255, 255, 0.055);
