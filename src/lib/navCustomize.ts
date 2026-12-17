@@ -11,6 +11,7 @@ import type { NavCustomization } from "../core/types";
 import type { NavLeaf, NavNode } from "./navStructure";
 
 export const GROUP_RENAME_PREFIX = "group:";
+const NAV_LAYOUT_VERSION = 2;
 
 export interface EffectiveNavGroup {
   id: string;
@@ -49,14 +50,25 @@ function dropLegacyItemRenameKeys(renames: Record<string, string>): Record<strin
   return out;
 }
 
+/** 把内置菜单项放到指定锚点后面；锚点尚未进入用户顺序时交回默认顺序补齐。 */
+function placeAfter(itemOrder: string[], itemId: string, anchorId: string): string[] {
+  if (!itemOrder.includes(itemId)) return itemOrder;
+  const rest = itemOrder.filter((id) => id !== itemId);
+  const anchorIndex = rest.indexOf(anchorId);
+  if (anchorIndex < 0) return rest;
+  rest.splice(anchorIndex + 1, 0, itemId);
+  return rest;
+}
+
 /** 清洗持久化数据：任何字段坏掉都退回默认布局的那部分，而不是崩掉。 */
 export function normalizeNavCustomization(raw: unknown): NavCustomization {
   const v = (raw ?? {}) as Record<string, unknown>;
   const itemGroups = asRecord(v.itemGroups);
   let itemOrder = asStringArray(v.itemOrder);
+  const layoutVersion = Number(v.layoutVersion ?? 0);
   // Move the previous built-in placement once. Explicit custom-group choices
   // remain user-owned, and later menu edits carry the version forward.
-  if (Number(v.layoutVersion ?? 0) < 1 && (!itemGroups.snippets || itemGroups.snippets === "collaboration")) {
+  if (layoutVersion < 1 && (!itemGroups.snippets || itemGroups.snippets === "collaboration")) {
     delete itemGroups.snippets;
     if (itemOrder.includes("ai-models") && itemOrder.includes("snippets")) {
       itemOrder = itemOrder.filter(id => id !== "snippets");
@@ -66,8 +78,18 @@ export function normalizeNavCustomization(raw: unknown): NavCustomization {
       itemOrder = itemOrder.filter(id => id !== "snippets");
     }
   }
+  if (layoutVersion < 2) {
+    if (!itemGroups.runtime || itemGroups.runtime === "version") {
+      delete itemGroups.runtime;
+      itemOrder = placeAfter(itemOrder, "runtime", "devtools");
+    }
+    if (!itemGroups["reverse-docs"] || itemGroups["reverse-docs"] === "smart") {
+      delete itemGroups["reverse-docs"];
+      itemOrder = placeAfter(itemOrder, "reverse-docs", "git");
+    }
+  }
   return {
-    layoutVersion: 1,
+    layoutVersion: NAV_LAYOUT_VERSION,
     renames: dropLegacyItemRenameKeys(asRecord(v.renames)),
     itemGroups,
     itemOrder,
