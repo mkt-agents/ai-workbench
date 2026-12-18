@@ -1,5 +1,5 @@
 {
-  "subtitle": "管理本机已安装的 Node.js / Python / Java / Maven，一键切换用户/系统环境变量（新开终端生效）",
+  "subtitle": "管理本机已安装的 Node.js / Python / Java / Maven，切换用户或系统环境变量",
   "node": "Node.js",
   "jdk": "Java",
   "maven": "Maven",
@@ -71,7 +71,7 @@
   "uninstallActiveHint": "正在使用中，请先切换到其它版本再卸载",
   "uninstallOk": "已卸载",
   "uninstallFailed": "卸载失败：{{error}}",
-  "hintRestart": "提示：已打开的终端 / IDE 需重新打开后才会使用新版本。",
+  "hintRestart": "切换后从桌面启动终端，或用版本卡片上的终端按钮验证。Windows Terminal 和 IDE 请完全退出后再打开。",
   "openTerminal": "在新终端验证",
   "verifyLabel": "验证：新开终端运行",
   "verifyCopy": "点击复制命令",

@@ -14,6 +14,12 @@ const channelSource = readFileSync(new URL("../src/lib/wecomChannel.ts", import.
 vm.runInNewContext(ts.transpileModule(channelSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports: channel, require: () => ({}) });
+const scenes = ["baseline-atlas", "baseline", "incremental", "backfill"];
+const defaults = {
+  systemPrompt: "Built-in system", qualityPrompt: "Built-in quality",
+  noticePrompt: "Type｜Feature｜Change｜Impact\nBackfill: list evidenced changes in the selected dates.\nOutput rules: list at most 10 items.",
+  scenePrompts: Object.fromEntries(scenes.map(key => [key, `Built-in ${key}`])),
+};
 const initial = {
   id: "project", name: "Docs", repoPath: "D:/repo", docDir: "doc", sources: [{ path: "D:/repo", branch: "main" }],
   engine: "tianji", modelId: "", dshModel: "", dshEffort: "", systemPrompt: "", qualityPrompt: "",
@@ -53,8 +59,10 @@ function harness() {
     },
     "../../lib/reverseDoc": {
       WEBHOOK_SERVICES: ["wecom", "feishu", "dingtalk"],
+      REVERSE_DOC_SCENES: scenes,
+      reverseDocSceneKey: key => `scene.${key}`,
       reverseDoc: {
-        promptDefaults: async () => ({ systemPrompt: "Built-in system", qualityPrompt: "Built-in quality" }),
+        promptDefaults: async () => defaults,
         save: (config, expectedFingerprint) => {
           saves.push({ config, expectedFingerprint });
           return new Promise((resolve, reject) => { resolveSave = resolve; rejectSave = reject; });
@@ -101,7 +109,6 @@ function harness() {
 
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 const app = harness();
-const defaults = { systemPrompt: "Built-in system", qualityPrompt: "Built-in quality" };
 const baseline = app.payload(initial, defaults, initial.scheduleTime);
 const same = app.payload({ ...initial, name: " Docs ", docDir: " doc ", dshModel: "  ", dshEffort: " ",
   sources: [{ ...initial.sources[0], branch: " main " }], docSkill: "reverse-doc", mcpEnabled: true,
@@ -179,6 +186,8 @@ promptApp.render({ initial: { ...initial, systemPrompt: fullPrompt }, initialSec
 for (const effect of promptApp.effects) effect();
 await flush();
 promptApp.render();
+promptApp.find(node => node.props?.role === "tab" && node.props.children === "settings.commonPrompt").props.onClick();
+promptApp.render();
 assert.equal(promptApp.saveButton().props.disabled, true);
 const systemPrompt = () => promptApp.find(node => node.type === "textarea" && node.props["aria-label"] === "field.systemPrompt");
 assert.equal(systemPrompt().props.disabled, false);
@@ -197,6 +206,87 @@ assert.equal(promptApp.state().closed, 0);
 systemPrompt().props.onChange({ target: { value: fullPrompt } });
 promptApp.render();
 assert.equal(promptApp.saveButton().props.disabled, true, "restoring the original clears the draft");
+
+const sceneApp = harness();
+const openScenes = { initialSection: "prompts", initialScene: "incremental",
+  initial: { ...initial, scenePrompts: { incremental: "Saved delta" } } };
+sceneApp.render(openScenes);
+for (const effect of sceneApp.effects) effect();
+await flush();
+sceneApp.render(openScenes);
+const sceneSelect = () => sceneApp.find(node => node.props?.["aria-label"] === "settings.sceneSelect");
+const sceneEditor = () => sceneApp.find(node => node.type === "textarea");
+const selectScene = key => { sceneSelect().props.onValueChange(key); sceneApp.render(openScenes); };
+const editScene = value => { sceneEditor().props.onChange({ target: { value } }); sceneApp.render(openScenes); };
+assert.equal(sceneSelect().props.value, "incremental");
+assert.equal(sceneEditor().props.value, "Saved delta");
+editScene("Draft delta");
+selectScene("backfill");
+assert.equal(sceneEditor().props.value, defaults.scenePrompts.backfill);
+editScene("Draft history");
+selectScene("incremental");
+assert.equal(sceneEditor().props.value, "Draft delta");
+sceneApp.find(node => node.type === "button" && node.props.className === "rd-model-action" &&
+  [node.props.children].flat().includes("settings.promptRestore")).props.onClick();
+sceneApp.render(openScenes);
+assert.equal(sceneEditor().props.value, defaults.scenePrompts.incremental);
+selectScene("backfill");
+assert.equal(sceneEditor().props.value, "Draft history");
+sceneApp.saveButton().props.onClick(); await flush();
+assert.equal(sceneApp.saves[0].expectedFingerprint, "opened");
+assert.deepEqual({ ...sceneApp.saves[0].config.scenePrompts }, { backfill: "Draft history" });
+sceneApp.succeed(); await flush();
+
+async function openNotice(config = initial) {
+  const app = harness();
+  const props = { initial: config, initialSection: "prompts" };
+  const render = () => app.render(props);
+  render();
+  for (const effect of app.effects) effect();
+  await flush();
+  render();
+  app.find(node => node.props?.role === "tab" && node.props.children === "field.noticePrompt").props.onClick();
+  render();
+  const editor = () => app.find(node => node.type === "textarea" && node.props["aria-label"] === "field.noticePrompt");
+  return { app, render, editor };
+}
+
+const notice = await openNotice();
+assert.equal(notice.editor().props.value, defaults.noticePrompt);
+const customNotice = defaults.noticePrompt
+  .replace("｜Impact", "｜Buyer impact")
+  .replace("evidenced changes", "evidenced procurement changes")
+  .replace("10 items", "5 items");
+notice.editor().props.onChange({ target: { value: `  ${customNotice}  ` } });
+notice.render();
+notice.app.saveButton().props.onClick(); await flush();
+const savedNotice = notice.app.saves[0].config;
+assert.equal(savedNotice.noticePrompt, customNotice);
+assert.equal(savedNotice.systemPrompt, "");
+assert.equal(savedNotice.qualityPrompt, "");
+assert.deepEqual({ ...savedNotice.scenePrompts }, {});
+notice.app.succeed(); await flush();
+
+const reopened = await openNotice(savedNotice);
+assert.equal(reopened.editor().props.value, savedNotice.noticePrompt);
+reopened.app.find(node => node.type === "button" && node.props.className === "rd-model-action" &&
+  [node.props.children].flat().includes("settings.promptRestore")).props.onClick();
+reopened.render();
+assert.equal(reopened.editor().props.value, defaults.noticePrompt);
+reopened.app.saveButton().props.onClick(); await flush();
+assert.equal(reopened.app.saves[0].config.noticePrompt, "");
+reopened.app.succeed(); await flush();
+
+const oversizedNotice = await openNotice();
+oversizedNotice.editor().props.onChange({ target: { value: fullPrompt + "!" } });
+oversizedNotice.render();
+oversizedNotice.app.find(node => node.props?.role === "tab" && node.props.children === "field.qualityPrompt").props.onClick();
+oversizedNotice.render();
+oversizedNotice.app.saveButton().props.onClick();
+oversizedNotice.render();
+assert.ok(oversizedNotice.editor(), "saving an oversized notice prompt returns to its editor");
+assert.ok(oversizedNotice.app.find(node => node.props?.role === "alert" && node.props.children === "settings.promptTooLong"));
+assert.equal(oversizedNotice.app.saves.length, 0);
 
 const unmountApp = harness();
 unmountApp.render(); unmountApp.editCron("changed"); unmountApp.render();
@@ -240,6 +330,7 @@ assert.ok(!onSaved.includes("refresh()"), "save result avoids redundant full ref
 for (const language of ["zh-CN", "en-US"]) {
   const locale = JSON.parse(readFileSync(new URL(`../src/locales/${language}/reverseDoc.json`, import.meta.url), "utf8"));
   assert.ok(locale.settings.saving && locale.settings.savingHint);
+  assert.ok(locale.field.noticePrompt && locale.settings.noticePromptHint);
   for (const section of ["repositories", "engine", "agent", "prompts", "schedule", "delivery"]) {
     assert.ok(locale.settings.section[section]);
   }

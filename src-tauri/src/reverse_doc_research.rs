@@ -14,6 +14,8 @@ mod knowledge;
 const LIMIT: usize = 3;
 const SERVER: &str = "docgen_research";
 const PREFIX: &str = "--docgen-readonly-mcp ";
+const MAX_REQUEST_BYTES: usize = 10 * 1024 * 1024;
+const REQUEST_TOO_LARGE: &str = "项目工具请求超过 10 MiB，请分段修改文档";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Task {
@@ -65,6 +67,108 @@ pub(super) struct Finding {
     pub services: Vec<String>,
     pub evidence: Vec<String>,
     pub documents: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub locations: Vec<DocumentLocation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<Disposition>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub section: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Disposition { Updated, Covered }
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DocumentLocation {
+    pub path: String,
+    pub start_line: usize,
+    pub end_line: usize,
+}
+
+impl DocumentLocation {
+    pub(super) fn label(&self) -> String {
+        format!("{}:L{}-L{}", self.path, self.start_line, self.end_line)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum QualityVerdict {
+    Approved,
+    Blocked,
+    Unverified,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct QualityReview {
+    pub verdict: QualityVerdict,
+    pub issues: Vec<String>,
+    pub checked_evidence: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub(super) enum ReviewReference {
+    Source { service: String, citation: String },
+    Document(DocumentLocation),
+}
+
+impl ReviewReference {
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::Source { citation, .. } => citation.clone(),
+            Self::Document(location) => location.label(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role { Writer, Reader, Reviewer }
+
+struct ReviewCheckpoint {
+    snapshot: Snapshot,
+    excluded_log: Option<String>,
+    observation: ReviewObservation,
+}
+
+#[derive(Default)]
+pub(super) struct ReviewObservation {
+    pub reads: HashSet<ReviewReference>,
+    pub diffs: HashSet<String>,
+    pub source_diffs: HashSet<(String, String, String)>,
+}
+
+const MAX_REVIEW_LINES: usize = 30;
+
+pub(super) fn valid_review_range(start: usize, end: usize) -> bool {
+    start > 0 && end >= start && end - start < MAX_REVIEW_LINES
+}
+
+impl ReviewCheckpoint {
+    fn document(&self, location: &DocumentLocation) -> Result<Value, String> {
+        let DocumentLocation { path, start_line, end_line } = location;
+        if !valid_review_range(*start_line, *end_line) {
+            return Err("每次请读取 1 到 30 行".into());
+        }
+        if self.excluded_log.as_ref().is_some_and(|log| path.eq_ignore_ascii_case(log)) {
+            return Err("自动日更日志不能作为业务证据".into());
+        }
+        let text = self.snapshot.snapshot_markdown(path)?;
+        let lines: Vec<_> = text.lines().enumerate().skip(start_line - 1).take(end_line - start_line + 1)
+            .map(|(index, line)| format!("{}: {}", index + 1, line.chars().take(2000).collect::<String>()))
+            .collect();
+        if lines.len() != end_line - start_line + 1 {
+            return Err("文档快照中的行号无效".into());
+        }
+        Ok(json!({"path":path,"items":lines}))
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -72,7 +176,7 @@ pub(super) struct Finding {
 pub(super) struct Records {
     version: String,
     // Scene briefs are released after cleanup. Keep the lower bounds of incremental ranges.
-    bases: BTreeMap<String, String>,
+    pub(super) bases: BTreeMap<String, String>,
     knowledge_ids: std::collections::BTreeSet<String>,
     pub results: BTreeMap<String, String>,
     pub findings: Vec<Finding>,
@@ -154,21 +258,34 @@ pub(super) fn references(run: &Run) -> Vec<String> {
     summaries
 }
 
-fn definitions(writer: bool, parallel: bool, git: bool) -> Vec<Value> {
-    let mut tools = queries::tools(git);
+fn definitions(role: Role, parallel: bool, tracked: bool) -> Vec<Value> {
+    let mut tools = queries::tools();
     let string = json!({"type":"string"});
     let list = json!({"type":"array","items":string});
     tools.push(json!({"name":"research_results","description":"查询计划和子任务，传 id 取结论，可 waitSeconds 等待。section=files 列最近检查点变更文档，diff 加 path（files 原路径）取本轮快照差异，findings 查发现，coverage 查核验，legacy 查旧笔记，previous 查摘要，knowledge 查项目记忆（仅 reusable=true 可复用）。offset 从 0 或上页 next 开始。",
         "inputSchema":{"type":"object","properties":{"id":string,"section":string,"path":string,"waitSeconds":{"type":"integer"},"offset":{"type":"integer","minimum":0}}}}));
-    tools.push(json!({"name":"research_check","description":"只读检查当前文档与研究发现，定位待补证据、未解决问题和未整合任务。可在交付前按需复查。",
-        "inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}));
-    if writer {
+    if role != Role::Reviewer {
+        tools.push(json!({"name":"research_check","description":"只读检查当前文档与研究发现，定位待补证据、未解决问题和未整合任务。可在交付前按需复查。",
+            "inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}));
+    }
+    let line = json!({"type":"integer","minimum":1});
+    let location = json!({"type":"object","required":["path","startLine","endLine"],"properties":{"path":string,"startLine":line,"endLine":line}});
+    if role == Role::Reviewer {
+        tools.push(json!({"name":"review_evidence","description":"读取用于最终质检的固定证据。kind=document 传文档仓相对 path 和 startLine/endLine，读取最新检查点；kind=source 传 service 和 citation，格式为工作区相对路径@完整SHA:L起始-L结束。每次最多 30 行。","inputSchema":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["document","source"]},"path":string,"startLine":line,"endLine":line,"service":string,"citation":string}},"annotations":{"readOnlyHint":true}}));
+    }
+    if role == Role::Writer {
+        if tracked {
+            tools.push(json!({"name":"document_read","description":"分页读取文档仓相对路径的 Markdown 检查点，返回行号和版本指纹 sha256。查询不存在的路径用于确认可创建。",
+                "inputSchema":{"type":"object","required":["path"],"properties":{"path":string,"offset":{"type":"integer","minimum":0}}},"annotations":{"readOnlyHint":true}}));
+            tools.push(json!({"name":"document_write","description":"写入 Markdown（单篇不超过 4 MiB）。新建不传 sha256；修改须传 document_read 返回的 sha256，指定唯一原文 oldText 做局部替换，或省略 oldText 替换全文。外部编辑不会被覆盖。",
+                "inputSchema":{"type":"object","required":["path","content"],"properties":{"path":string,"sha256":string,"oldText":string,"content":string}}}));
+        }
         if parallel {
             tools.push(json!({"name":"research_delegate","description":"按需异步委派只读研究。多个独立问题或跨仓链路可连续委派并行核实，简单问题可直接研究。services 为相关仓相对路径。followUpTo 传本轮已完成任务 id 追问，自动附原目标与结论。委派后可继续工作，结束前用 research_results 逐项取回并整合。",
                 "inputSchema":{"type":"object","required":["goal"],"properties":{"goal":string,"services":list,"followUpTo":string}}}));
         }
         tools.push(json!({"name":"research_findings","description":"单传 plan 更新计划。按 topic 修订发现，services 为关联仓相对路径。business 逐仓附固定版本证据（工作区相对路径@完整SHA:L起始-L结束），maintenance 可合并多仓说明无业务影响依据（同主题同结论自动合并），pending 标明疑点，解决后按原 topic 修订，note 记录旁注。documents 为关联文档。",
-            "inputSchema":{"type":"object","properties":{"plan":string,"topic":string,"impact":{"type":"string","enum":["business","maintenance","pending","note"]},"conclusion":string,"services":list,"evidence":list,"documents":list}}}));
+            "inputSchema":{"type":"object","properties":{"plan":string,"topic":string,"impact":{"type":"string","enum":["business","maintenance","pending","note"]},"conclusion":string,"services":list,"evidence":list,"documents":list,"locations":{"type":"array","items":location,"description":"新任务每份业务文档的具体章节行号范围；path 与 documents 一致"},"disposition":{"type":"string","enum":["updated","covered"],"description":"业务发现：实际更新或已有文档覆盖"},"section":string,"reason":string}}}));
     }
     tools
 }
@@ -189,12 +306,16 @@ pub(crate) fn send(key: &str, request: &Value) -> Result<Value, String> {
         .nth(1)
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or("项目会话已失效")?;
+    let body = serde_json::to_vec(&(key, request)).map_err(|e| e.to_string())?;
+    validate_request_size(body.len())?;
     let mut stream =
         TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(|_| "项目会话已结束")?;
     stream
         .set_read_timeout(Some(Duration::from_secs(60)))
         .map_err(|e| e.to_string())?;
-    let body = serde_json::to_vec(&json!([key, request])).map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
     stream
         .write_all(&body)
         .and_then(|_| stream.shutdown(std::net::Shutdown::Write))
@@ -207,15 +328,26 @@ pub(crate) fn send(key: &str, request: &Value) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|_| "项目工具响应无效".into())
 }
 
+fn validate_request_size(size: usize) -> Result<(), String> {
+    if size > MAX_REQUEST_BYTES {
+        return Err(REQUEST_TOO_LARGE.into());
+    }
+    Ok(())
+}
+
 struct Host {
     app: AppHandle,
     project: String,
     run: String,
     brief: SceneBrief,
-    queries: queries::Queries,
+    queries: Arc<queries::Queries>,
     settings: ModelSettings,
     writer: McpServerSpec,
     reader: McpServerSpec,
+    reviewer: McpServerSpec,
+    tracked: bool,
+    write_open: Mutex<bool>,
+    review: Mutex<Option<ReviewCheckpoint>>,
     cancelled: Arc<AtomicBool>,
     closed: AtomicBool,
     slots: tokio::sync::Semaphore,
@@ -247,6 +379,7 @@ impl Broker {
         settings: &ModelSettings,
         brief: &SceneBrief,
         run: &mut Run,
+        queries: Arc<queries::Queries>,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -274,10 +407,14 @@ impl Broker {
             project: guard.id.clone(),
             run: run_id.into(),
             brief: brief.clone(),
-            queries: queries::Queries::new(brief, &run.config),
+            queries,
             settings: settings.clone(),
             writer: spec(),
             reader: spec(),
+            reviewer: spec(),
+            tracked: run.tracked_writes,
+            write_open: Mutex::new(false),
+            review: Mutex::default(),
             cancelled: guard.flag.clone(),
             closed: AtomicBool::new(false),
             slots: tokio::sync::Semaphore::new(LIMIT),
@@ -295,7 +432,7 @@ impl Broker {
                 tokio::spawn(async move {
                     let _permit = permit;
                     let mut bytes = Vec::new();
-                    let mut read = (&mut socket).take(128 * 1024);
+                    let mut read = (&mut socket).take(MAX_REQUEST_BYTES as u64 + 1);
                     if !matches!(
                         tokio::time::timeout(Duration::from_secs(5), read.read_to_end(&mut bytes))
                             .await,
@@ -303,16 +440,26 @@ impl Broker {
                     ) {
                         return;
                     }
+                    if validate_request_size(bytes.len()).is_err() {
+                        let error = json!({"isError":true,"content":[{"type":"text","text":REQUEST_TOO_LARGE}]});
+                        let _ = socket.write_all(error.to_string().as_bytes()).await;
+                        return;
+                    }
                     let Ok((token, request)) = serde_json::from_slice::<(String, Value)>(&bytes)
                     else {
                         return;
                     };
-                    let writer = key(&host.writer) == Some(token.as_str());
-                    if !writer && key(&host.reader) != Some(token.as_str()) {
+                    let role = if key(&host.writer) == Some(token.as_str()) {
+                        Role::Writer
+                    } else if key(&host.reader) == Some(token.as_str()) {
+                        Role::Reader
+                    } else if key(&host.reviewer) == Some(token.as_str()) {
+                        Role::Reviewer
+                    } else {
                         return;
-                    }
+                    };
                     if let Ok(result) =
-                        tokio::task::spawn_blocking(move || host.route(writer, &request)).await
+                        tokio::task::spawn_blocking(move || host.route(role, &request)).await
                     {
                         let _ = socket.write_all(result.to_string().as_bytes()).await;
                     }
@@ -327,6 +474,23 @@ impl Broker {
         } else {
             self.host.reader.clone()
         }
+    }
+    pub fn begin_review(&self, run: &Run) -> Result<McpServerSpec, String> {
+        let mut review = self.host.review.lock().map_err(|_| "质检证据不可用")?;
+        *review = Some(ReviewCheckpoint {
+            snapshot: run.latest_documents.clone().ok_or("缺少本轮文档快照")?,
+            excluded_log: run.daily_log_path(),
+            observation: ReviewObservation::default(),
+        });
+        Ok(self.host.reviewer.clone())
+    }
+    pub fn allow_write(&self, allowed: bool) -> Result<(), String> {
+        *self.host.write_open.lock().map_err(|_| "文档写入会话不可用")? = allowed;
+        Ok(())
+    }
+    pub fn end_review(&self) -> Result<ReviewObservation, String> {
+        let mut review = self.host.review.lock().map_err(|_| "质检证据不可用")?;
+        Ok(review.take().map_or_else(ReviewObservation::default, |checkpoint| checkpoint.observation))
     }
     pub async fn materialize(&self) -> Result<SceneBrief, String> {
         let host = self.host.clone();
@@ -404,8 +568,8 @@ impl Host {
             edit(run)
         })
     }
-    fn route(self: &Arc<Self>, writer: bool, request: &Value) -> Value {
-        let tools = definitions(writer, self.settings.subagents, self.settings.git_tools);
+    fn route(self: &Arc<Self>, role: Role, request: &Value) -> Value {
+        let tools = definitions(role, self.settings.subagents, self.tracked);
         if request["method"] == "tools/list" {
             return json!({"tools":tools});
         }
@@ -417,20 +581,124 @@ impl Host {
             }
             match name {
                 "research_delegate" => self.delegate(args),
-                "research_results" => self.results(writer, args),
+                "research_results" => self.results(role, args),
                 "research_findings" => self.record(args),
+                "document_read" => self.read_document(args),
+                "document_write" => self.write_document(args),
+                "review_evidence" => self.read_review_evidence(args),
                 "research_check" => {
                     let brief = self.queries.materialize()?;
                     let project = project(&self.app, &self.project)?;
                     self.check()?;
                     scene::research_check(&brief, project.run(&self.run)?)
                 }
-                _ => self.queries.call(name, args),
+                _ => {
+                    let value = self.queries.call(name, args)?;
+                    if role == Role::Reviewer && name == "service_diff"
+                        && value["items"].as_array().is_some_and(|items| !items.is_empty())
+                    {
+                        if let (Some(service), Some(path), Some(sha)) = (
+                            args["service"].as_str(), value["path"].as_str(), value["sha"].as_str(),
+                        ) {
+                            self.with_review(|checkpoint| {
+                                checkpoint.observation.source_diffs.insert((service.into(), path.into(), sha.into()));
+                                Ok(())
+                            })?;
+                        }
+                    }
+                    Ok(value)
+                },
             }
         });
         let error = result.is_err();
         let text = result.map(|v| v.to_string()).unwrap_or_else(|e| e);
         json!({"isError":error,"content":[{"type":"text","text":text}]})
+    }
+    fn read_document(&self, args: &Value) -> Result<Value, String> {
+        let path = args["path"].as_str().ok_or("缺少文档路径")?;
+        let saved = project(&self.app, &self.project)?;
+        let snapshot = saved.run(&self.run)?.latest_documents.as_ref().ok_or("缺少文档检查点")?;
+        let Some((text, hash)) = snapshot.tracked_markdown(path)? else {
+            return Ok(json!({"path":path,"exists":false}));
+        };
+        let offset = args["offset"].as_u64().and_then(|value| usize::try_from(value).ok()).unwrap_or(0);
+        let total = text.lines().count();
+        let items: Vec<_> = text.lines().enumerate().skip(offset).take(30)
+            .map(|(index, line)| format!("{}: {}", index + 1, line.chars().take(2000).collect::<String>())).collect();
+        let end = offset.saturating_add(items.len());
+        Ok(json!({"path":path,"exists":true,"sha256":hash,"total":total,"next":(end < total).then_some(end),"items":items}))
+    }
+
+    fn write_document(&self, args: &Value) -> Result<Value, String> {
+        let writing = self.write_open.lock().map_err(|_| "文档写入会话不可用")?;
+        if !*writing { return Err("文档写入回合已结束".into()); }
+        let path = args["path"].as_str().ok_or("缺少文档路径")?;
+        let content = args["content"].as_str().ok_or("缺少文档内容")?;
+        self.edit(|run| {
+            if !matches!(run.view.phase.as_str(), "generate" | "repair") {
+                return Err("当前阶段不允许写文档".into());
+            }
+            if run.daily_log_path().is_some_and(|log| path.eq_ignore_ascii_case(&log)) {
+                return Err("当日日更日志由宿主维护".into());
+            }
+            conflict_guard(&run.config.repo_path)?;
+            let snapshot = run.latest_documents.as_ref().ok_or("缺少文档检查点")?;
+            let current = snapshot.tracked_markdown(path)?;
+            let supplied = args.get("sha256").map(|value| value.as_str().ok_or("文档指纹必须是字符串")).transpose()?;
+            if current.as_ref().map(|(_, hash)| hash.as_str()) != supplied {
+                return Err("文档版本已变化或文件已存在，请先读取检查点".into());
+            }
+            let text = current.as_ref().map(|(text, _)| text.as_str());
+            let replacement = replacement_text(text, args.get("oldText"), content)?;
+            let updated = snapshot.tracked_write(path, &replacement, text)?;
+            let (_, fingerprint) = updated.tracked_markdown(path)?.ok_or("无法获取写入回执")?;
+            let before = run.before_documents.as_ref().ok_or("缺少初始文档快照")?;
+            run.view.files = documents::snapshot_changes(before, &updated)?;
+            run.latest_documents = Some(updated);
+            run.view.quality_review = None;
+            run.view.quality.clear();
+            Ok(json!({"path":path,"sha256":fingerprint}))
+        })
+    }
+    fn with_review<T>(&self, callback: impl FnOnce(&mut ReviewCheckpoint) -> Result<T, String>) -> Result<T, String> {
+        let mut review = self.review.lock().map_err(|_| "质检证据不可用")?;
+        callback(review.as_mut().ok_or("质检已结束")?)
+    }
+
+    fn read_review_evidence(&self, args: &Value) -> Result<Value, String> {
+        let reference: ReviewReference = serde_json::from_value(args.clone())
+            .map_err(|_| "请提供完整的源码引用或文档行号")?;
+        self.with_review(|checkpoint| {
+            let result = match &reference {
+                ReviewReference::Document(location) => checkpoint.document(location)?,
+                ReviewReference::Source { service, citation } => self.read_source_evidence(service, citation)?,
+            };
+            if !result["items"].as_array().is_some_and(|lines| lines.iter().any(|line| {
+                line.as_str().and_then(|text| text.split_once(": "))
+                    .is_some_and(|(_, content)| !content.trim().is_empty())
+            })) {
+                return Err("引用范围没有可核实内容".into());
+            }
+            checkpoint.observation.reads.insert(reference);
+            Ok(result)
+        })
+    }
+
+    fn read_source_evidence(&self, service: &str, citation: &str) -> Result<Value, String> {
+        let (path, sha, start, end) = model::citation(citation).ok_or("需要固定版本源码引用")?;
+        if !valid_review_range(start, end) {
+            return Err("每次请读取 1 到 30 行".into());
+        }
+        let path = path.strip_prefix("./").unwrap_or(path);
+        let relative = if service == "." { Some(path) } else { path.strip_prefix(&format!("{service}/")) }
+            .ok_or("引用路径不属于指定服务")?;
+        let value = self.queries.call("service_file", &json!({"service":service,"path":relative,"sha":sha,"offset":start-1,"limit":end-start+1}))?;
+        if value["total"].as_u64().is_some_and(|total| total >= end as u64)
+            && value["items"].as_array().is_some_and(|items| items.len() == end - start + 1)
+        {
+            return Ok(value);
+        }
+        Err("源码引用行号无效".into())
     }
     fn validate(&self, services: &[String]) -> Result<(), String> {
         for service in services {
@@ -465,6 +733,22 @@ impl Host {
                 return Err("请提供 topic、conclusion、impact 和相关 services".into());
             }
             self.validate(&finding.services)?;
+            if self.settings.verify_dispositions {
+                for document in &mut finding.documents {
+                    *document = document.trim().to_owned();
+                    if !documents::within_docs(&self.queries.doc_dir, document) {
+                        return Err(format!("文档路径必须相对文档仓且在目标目录内：{document}"));
+                    }
+                }
+                for location in &mut finding.locations {
+                    location.path = location.path.trim().to_owned();
+                    if !finding.documents.contains(&location.path)
+                        || !valid_review_range(location.start_line, location.end_line)
+                    {
+                        return Err("locations 必须使用 documents 中的路径，且每个位置为 1 到 30 行".into());
+                    }
+                }
+            }
             for raw in &mut finding.evidence {
                 *raw = raw.trim().trim_matches('`').to_owned();
             }
@@ -612,7 +896,7 @@ impl Host {
             Ok(())
         })
     }
-    fn results(&self, writer: bool, args: &Value) -> Result<Value, String> {
+    fn results(&self, role: Role, args: &Value) -> Result<Value, String> {
         let offset = args["offset"].as_u64().unwrap_or(0) as usize;
         let wait = args["waitSeconds"].as_u64().unwrap_or(0).min(20);
         let deadline = std::time::Instant::now() + Duration::from_secs(wait);
@@ -625,7 +909,7 @@ impl Host {
                 let task = tasks.iter().find(|t| t.id == id).ok_or("未找到研究任务")?;
                 if let Some(text) = run.research.results.get(id) {
                     let result = fragment(text, offset);
-                    if writer && run.research.unread.iter().any(|s| s == id) {
+                    if role == Role::Writer && run.research.unread.iter().any(|s| s == id) {
                         self.edit(|r| {
                             r.research.unread.retain(|s| s != id);
                             Ok(())
@@ -642,7 +926,17 @@ impl Host {
             return Ok(match args["section"].as_str() {
                 Some("files") => page(&run.view.files, offset),
                 Some("review") => fragment(&run.research.last_blockers, offset),
-                Some("diff") => return review_diff(run, args["path"].as_str().unwrap_or(""), offset),
+                Some("diff") => {
+                    let path = args["path"].as_str().unwrap_or("");
+                    let value = review_diff(run, path, offset)?;
+                    if role == Role::Reviewer && value["text"].as_str().is_some_and(|text| !text.is_empty()) {
+                        self.with_review(|checkpoint| {
+                            checkpoint.observation.diffs.insert(path.into());
+                            Ok(())
+                        })?;
+                    }
+                    return Ok(value);
+                },
                 Some("findings") => page(&run.research.findings, offset),
                 Some("knowledge") => self.knowledge(&project, run, offset)?,
                 Some("coverage") => page(&run.coverage, offset),
@@ -654,6 +948,23 @@ impl Host {
             });
         }
     }
+}
+
+fn replacement_text(current: Option<&str>, old: Option<&Value>, content: &str) -> Result<String, String> {
+    let Some(old) = old else { return Ok(content.into()); };
+    let old = old.as_str().filter(|text| !text.is_empty()).ok_or("替换原文不能为空")?;
+    let original = current.ok_or("不存在的文档不能局部替换")?;
+    let matches = original.match_indices(old).take(2).count();
+    if matches == 1 {
+        return Ok(original.replacen(old, content, 1));
+    }
+    if matches == 0 && original.contains("\r\n") && !old.contains('\r') {
+        let old = old.replace('\n', "\r\n");
+        if original.match_indices(&old).take(2).count() == 1 {
+            return Ok(original.replacen(&old, &content.replace('\n', "\r\n"), 1));
+        }
+    }
+    Err("无法唯一匹配替换原文，请缩小范围或更新全文".into())
 }
 
 fn fragment(text: &str, offset: usize) -> Value {
@@ -703,6 +1014,15 @@ mod tests {
         let last = review_diff(&run, path, 6000).unwrap();
         assert!(last["text"].as_str().unwrap().contains("+checkpoint"));
         assert!(last["next"].is_null());
+        let checkpoint = ReviewCheckpoint {
+            snapshot: run.latest_documents.take().unwrap(),
+            excluded_log: None,
+            observation: ReviewObservation::default(),
+        };
+        let mut location = DocumentLocation { path: path.into(), start_line: 2, end_line: 2 };
+        assert_eq!(checkpoint.document(&location).unwrap()["items"][0], "2: checkpoint");
+        location.end_line = 3;
+        assert!(checkpoint.document(&location).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -728,21 +1048,52 @@ mod tests {
 
     #[test]
     fn project_tools_are_role_scoped() {
-        let names = |writer, parallel, git| {
-            definitions(writer, parallel, git)
+        let names = |role, parallel, tracked| {
+            definitions(role, parallel, tracked)
                 .into_iter()
                 .map(|tool| tool["name"].as_str().unwrap().to_owned())
                 .collect::<HashSet<_>>()
         };
-        let reader = names(false, true, true);
+        let reader = names(Role::Reader, true, true);
         assert!(reader.contains("research_results") && reader.contains("service_history"));
         assert!(reader.contains("research_check"));
         assert!(!reader.contains("research_delegate") && !reader.contains("research_findings"));
-        let serial = names(true, false, false);
-        assert!(!serial.contains("research_delegate") && !serial.contains("service_file"));
+        assert!(!reader.contains("review_evidence"));
+        assert!(!reader.contains("document_write"));
+        let serial = names(Role::Writer, false, false);
+        assert!(!serial.contains("research_delegate") && serial.contains("service_file"));
+        assert!(!serial.contains("review_evidence"));
         assert!(serial.contains("research_findings"));
         assert!(serial.contains("research_check"));
-        assert!(names(true, true, true).contains("research_delegate"));
+        assert!(!serial.contains("document_write"));
+        let writer = names(Role::Writer, true, true);
+        assert!(writer.contains("research_delegate") && writer.contains("document_read") && writer.contains("document_write"));
+        let reviewer = names(Role::Reviewer, true, true);
+        assert!(reviewer.contains("review_evidence"));
+        assert!(!reviewer.contains("research_findings") && !reviewer.contains("research_delegate"));
+        assert!(!reviewer.contains("research_check"));
+        assert!(!reviewer.contains("document_write"));
+    }
+
+    #[test]
+    fn request_bound_accepts_large_document_edits_and_rejects_oversized_requests() {
+        let text = "a".repeat(4 * 1024 * 1024);
+        let request = json!({"method":"tools/call","params":{"name":"document_write","arguments":{
+            "path":"docs/guide.md","oldText":text,"content":text
+        }}});
+        let size = serde_json::to_vec(&("research.1.key", &request)).unwrap().len();
+        assert!(validate_request_size(size).is_ok());
+        assert!(validate_request_size(MAX_REQUEST_BYTES).is_ok());
+        assert_eq!(validate_request_size(MAX_REQUEST_BYTES + 1).unwrap_err(), REQUEST_TOO_LARGE);
+    }
+
+    #[test]
+    fn partial_document_write_requires_a_unique_match() {
+        assert_eq!(replacement_text(Some("a\r\nb\r\nc"), Some(&json!("a\nb")), "x\ny").unwrap(), "x\r\ny\r\nc");
+        assert!(replacement_text(Some("start x x end"), Some(&json!("x")), "y").is_err());
+        assert!(replacement_text(Some("actual"), Some(&json!("stale")), "y").is_err());
+        assert!(replacement_text(None, Some(&json!("stale")), "y").is_err());
+        assert_eq!(replacement_text(None, None, "new").unwrap(), "new");
     }
 
     #[test]

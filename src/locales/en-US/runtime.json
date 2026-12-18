@@ -1,5 +1,5 @@
 {
-  "subtitle": "Manage installed Node.js / Python / Java / Maven and switch user/machine environment variables (new terminals pick them up)",
+  "subtitle": "Manage installed Node.js / Python / Java / Maven and switch user or system environment variables",
   "node": "Node.js",
   "jdk": "Java",
   "maven": "Maven",
@@ -71,7 +71,7 @@
   "uninstallActiveHint": "In use — switch to another version before uninstalling",
   "uninstallOk": "Uninstalled",
   "uninstallFailed": "Uninstall failed: {{error}}",
-  "hintRestart": "Tip: reopen terminals / IDEs to pick up the new version.",
+  "hintRestart": "After switching, launch a terminal from the desktop or use the terminal button on a version card. Fully quit and reopen Windows Terminal and your IDE.",
   "verifyLabel": "Verify in a new terminal:",
   "verifyCopy": "Click to copy",
   "verifyCopied": "Copied: {{cmd}}",

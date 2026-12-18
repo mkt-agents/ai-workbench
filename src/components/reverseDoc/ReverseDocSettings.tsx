@@ -11,8 +11,8 @@ import { useInvokeErrorTranslator } from "../../hooks/useInvokeError";
 import { resolveSceneModel } from "../../lib/aiSceneModels";
 import { dshModelAvailable, dshModelName, selectedDshModel } from "../../lib/im/engineModels";
 import {
-  REVERSE_DOC_SCAN_DEPTH, formatReverseDocDate, formatReverseDocDshModel, reverseDoc, reverseDocEngineWorkspace, reverseDocPathKey, scanReverseDocParent, WEBHOOK_SERVICES,
-  type ReverseDocConfig, type ReverseDocProject, type ReverseDocPromptDefaults, type ReverseDocSource, type WebhookService,
+  REVERSE_DOC_SCAN_DEPTH, REVERSE_DOC_SCENES, formatReverseDocDate, formatReverseDocDshModel, reverseDoc, reverseDocEngineWorkspace, reverseDocPathKey, reverseDocSceneKey, scanReverseDocParent, WEBHOOK_SERVICES,
+  type ReverseDocConfig, type ReverseDocProject, type ReverseDocPromptDefaults, type ReverseDocScene, type ReverseDocSource, type WebhookService,
 } from "../../lib/reverseDoc";
 import { DOCGEN_PROMPT_CHAR_CAP, normalizeDocgenPrompt, protectSecret } from "../../lib/wecomChannel";
 import ModalTitleRow from "../ModalTitleRow";
@@ -24,6 +24,23 @@ import "../../styles/reverse-doc-settings.css";
 import { useConfirm } from "../ConfirmModal";
 
 type WebhookEdits = Partial<Record<WebhookService, string>>;
+const SHARED_PROMPTS = ["systemPrompt", "qualityPrompt", "noticePrompt"] as const;
+const PROMPT_TABS = [...REVERSE_DOC_SCENES, ...SHARED_PROMPTS] as const;
+type PromptTab = (typeof PROMPT_TABS)[number];
+const PROMPT_GROUPS = ["scene", ...SHARED_PROMPTS] as const;
+type PromptEdits = Partial<Record<PromptTab, string>>;
+
+function isSharedPrompt(key: PromptTab): key is (typeof SHARED_PROMPTS)[number] {
+  return (SHARED_PROMPTS as readonly PromptTab[]).includes(key);
+}
+
+function promptDefault(key: PromptTab, defaults?: ReverseDocPromptDefaults): string | undefined {
+  return isSharedPrompt(key) ? defaults?.[key] : defaults?.scenePrompts?.[key];
+}
+
+function savedPrompt(key: PromptTab, config: ReverseDocConfig): string | undefined {
+  return isSharedPrompt(key) ? config[key] : config.scenePrompts?.[key];
+}
 
 // Exact snapshot of the previous built-in DEFAULT_SYSTEM_PROMPT. Even a one-character edit is custom.
 const previousSystemPrompt = [
@@ -34,11 +51,16 @@ const previousSystemPrompt = [
 
 // Compare exactly what will be saved, before secret encryption adds random ciphertext.
 function settingsPayload(config: ReverseDocConfig, defaults: ReverseDocPromptDefaults | undefined,
-  scheduleTime: string, promptEdits: Partial<ReverseDocPromptDefaults> = {}, webhookEdits: WebhookEdits = {}): ReverseDocConfig {
-  const prompt = (key: keyof ReverseDocPromptDefaults) => {
-    const value = normalizeDocgenPrompt(promptEdits[key] ?? config[key]);
-    return value === normalizeDocgenPrompt(defaults?.[key]) ? "" : value;
+  scheduleTime: string, promptEdits: PromptEdits = {}, webhookEdits: WebhookEdits = {}): ReverseDocConfig {
+  const prompt = (key: PromptTab) => {
+    const value = normalizeDocgenPrompt(promptEdits[key] ?? savedPrompt(key, config));
+    return value === normalizeDocgenPrompt(promptDefault(key, defaults)) ? "" : value;
   };
+  const scenePrompts: NonNullable<ReverseDocConfig["scenePrompts"]> = {};
+  for (const key of REVERSE_DOC_SCENES) {
+    const value = prompt(key);
+    if (value) scenePrompts[key] = value;
+  }
   const { mcpServerIds, parallelAnalysis, autoRepair, ...rest } = config;
   return {
     ...rest,
@@ -58,6 +80,8 @@ function settingsPayload(config: ReverseDocConfig, defaults: ReverseDocPromptDef
     autoRepair: autoRepair !== false,
     systemPrompt: prompt("systemPrompt"),
     qualityPrompt: prompt("qualityPrompt"),
+    noticePrompt: prompt("noticePrompt"),
+    scenePrompts,
     webhooks: Object.fromEntries(WEBHOOK_SERVICES.map((service) =>
       [service, webhookEdits[service]?.trim() ?? config.webhooks[service] ?? ""])) as ReverseDocConfig["webhooks"],
   };
@@ -177,7 +201,7 @@ function CheckTools({ ids }: { ids: string[] }) {
 }
 
 export default function ReverseDocSettings({ initial: loadedInitial, configFingerprint, initialSection, busy: externalBusy,
-  cursors = {}, blockedReason, baselineReady, resume, onClose, onSaving, onSaved }: {
+  cursors = {}, blockedReason, baselineReady, initialScene, resume, onClose, onSaving, onSaved }: {
   initial: ReverseDocConfig;
   cursors?: Record<string, string>;
   blockedReason?: string;
@@ -185,6 +209,7 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
   resume?: boolean;
   configFingerprint: string;
   initialSection: ReverseDocSettingsSection;
+  initialScene?: ReverseDocScene;
   busy: boolean;
   onClose: () => void;
   onSaving: (busy: boolean) => void;
@@ -222,9 +247,10 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
   const [dshError, setDshError] = useState("");
   const [refreshCatalog, setRefreshCatalog] = useState(0);
   const [manualDshModel, setManualDshModel] = useState(false);
-  const [promptTab, setPromptTab] = useState<"system" | "quality">("system");
+  const [promptGroup, setPromptGroup] = useState<(typeof PROMPT_GROUPS)[number]>("scene");
+  const [scene, setScene] = useState<ReverseDocScene>(initialScene ?? (baselineReady ? "incremental" : "baseline-atlas"));
   const [promptDefaults, setPromptDefaults] = useState<ReverseDocPromptDefaults>();
-  const [promptEdits, setPromptEdits] = useState<Partial<ReverseDocPromptDefaults>>({});
+  const [promptEdits, setPromptEdits] = useState<PromptEdits>({});
   const [promptError, setPromptError] = useState("");
   const [promptAttempt, setPromptAttempt] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -298,8 +324,9 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
     setDraft((current) => ({ ...current, [key]: value }));
   }
 
-  function promptValue(key: keyof ReverseDocPromptDefaults) {
-    return promptEdits[key] ?? (draft[key].trim() ? draft[key] : promptDefaults?.[key] ?? "");
+  function promptValue(key: PromptTab) {
+    const saved = savedPrompt(key, draft);
+    return promptEdits[key] ?? (saved?.trim() ? saved : promptDefault(key, promptDefaults) ?? "");
   }
 
   const payload = settingsPayload(draft, promptDefaults, initial.scheduleTime, promptEdits, webhookEdits);
@@ -310,7 +337,7 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
     : blockedReason ? t("settings.unfinished")
     : baselineReady === false || directoryChanged ? t("settings.baselineRequired")
     : missingModel ? t("settings.chooseModel") : "";
-  const oversizedPrompt = (["systemPrompt", "qualityPrompt"] as const).find((key) => {
+  const oversizedPrompt = PROMPT_TABS.find((key) => {
     const value = promptValue(key);
     return value.length > DOCGEN_PROMPT_CHAR_CAP && Array.from(value).length > DOCGEN_PROMPT_CHAR_CAP;
   });
@@ -393,7 +420,12 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
     }
     if (oversizedPrompt) {
       setSection("prompts");
-      setPromptTab(oversizedPrompt === "systemPrompt" ? "system" : "quality");
+      if (isSharedPrompt(oversizedPrompt)) {
+        setPromptGroup(oversizedPrompt);
+      } else {
+        setPromptGroup("scene");
+        setScene(oversizedPrompt);
+      }
       setError(t("settings.promptTooLong", { count: DOCGEN_PROMPT_CHAR_CAP }));
       return;
     }
@@ -600,24 +632,40 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
                   <div className="rd-prompt-tabs" role="tablist" aria-label={t("settings.promptTabs")} onKeyDown={(event) => {
                     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
                     event.preventDefault();
-                    const next = event.key === "Home" ? "system" : event.key === "End" ? "quality" : promptTab === "system" ? "quality" : "system";
-                    setPromptTab(next);
+                    const index = PROMPT_GROUPS.indexOf(promptGroup);
+                    const next = event.key === "Home" ? PROMPT_GROUPS[0] : event.key === "End" ? PROMPT_GROUPS[PROMPT_GROUPS.length - 1]
+                      : PROMPT_GROUPS[(index + (event.key === "ArrowRight" ? 1 : -1) + PROMPT_GROUPS.length) % PROMPT_GROUPS.length];
+                    setPromptGroup(next);
                     document.getElementById(`${promptId}-${next}-tab`)?.focus();
                   }}>
-                    <button type="button" id={`${promptId}-system-tab`} role="tab" tabIndex={promptTab === "system" ? 0 : -1} aria-selected={promptTab === "system"} aria-controls={`${promptId}-system`} onClick={() => setPromptTab("system")}><FileText size={13} />{t("field.systemPrompt")}</button>
-                    <button type="button" id={`${promptId}-quality-tab`} role="tab" tabIndex={promptTab === "quality" ? 0 : -1} aria-selected={promptTab === "quality"} aria-controls={`${promptId}-quality`} onClick={() => setPromptTab("quality")}><ShieldCheck size={13} />{t("field.qualityPrompt")}</button>
+                    {PROMPT_GROUPS.map((key) => <button key={key} type="button" id={`${promptId}-${key}-tab`} role="tab"
+                      tabIndex={promptGroup === key ? 0 : -1} aria-selected={promptGroup === key} aria-controls={`${promptId}-${key}`} onClick={() => setPromptGroup(key)}>
+                      {t(key === "scene" ? "policy.label" : key === "systemPrompt" ? "settings.commonPrompt" : `field.${key}`)}
+                    </button>)}
                   </div>
                   {promptError && <div className="rd-engine-catalog-error" role="alert">
                     <TriangleAlert size={14} /><span>{promptError}</span>
                     <button type="button" className="rd-model-action" onClick={() => setPromptAttempt((value) => value + 1)}>{t("settings.promptRetry")}</button>
                   </div>}
-                  {(["system", "quality"] as const).map((tab) => {
-                    const key = tab === "system" ? "systemPrompt" : "qualityPrompt";
+                  {PROMPT_GROUPS.map((group) => {
+                    const key = group === "scene" ? scene : group;
+                    if (group !== promptGroup) return <div key={group} id={`${promptId}-${group}`} role="tabpanel" aria-labelledby={`${promptId}-${group}-tab`} hidden />;
                     const value = promptValue(key);
-                    const builtIn = !value.trim() || value.trim() === promptDefaults?.[key];
+                    const defaultValue = promptDefault(key, promptDefaults);
+                    const builtIn = !value.trim() || value.trim() === defaultValue?.trim();
                     const upgrade = key === "systemPrompt" && !builtIn && initial.systemPrompt === previousSystemPrompt
-                      && value === previousSystemPrompt && promptDefaults?.systemPrompt;
-                    return <div key={tab} id={`${promptId}-${tab}`} role="tabpanel" aria-labelledby={`${promptId}-${tab}-tab`} hidden={promptTab !== tab}>
+                      && value === previousSystemPrompt && defaultValue;
+                    const hint = key === "systemPrompt" ? "settings.promptHint" : key === "qualityPrompt"
+                      ? draft.qualityCheck ? "settings.qualityPromptHint" : "settings.qualityPromptDisabled"
+                      : key === "noticePrompt" ? "settings.noticePromptHint" : "settings.scenePromptHint";
+                    const length = Array.from(value).length;
+                    return <div key={group} id={`${promptId}-${group}`} role="tabpanel" aria-labelledby={`${promptId}-${group}-tab`}>
+                      {group === "scene" && <Field label={t("settings.sceneSelect")}>
+                        <Select className="input-field" aria-label={t("settings.sceneSelect")} value={scene}
+                          onValueChange={(value) => setScene(value as ReverseDocScene)}>
+                          {REVERSE_DOC_SCENES.map((option) => <option key={option} value={option}>{t(reverseDocSceneKey(option))}</option>)}
+                        </Select>
+                      </Field>}
                       {upgrade ? <details className="rd-prompt-update">
                         <summary>{t("settings.promptPreview")}</summary>
                         <div className="rd-prompt-comparison">
@@ -631,15 +679,20 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
                           </button>
                         </div>
                       </details> : <div className="rd-prompt-toolbar">
-                        <span>{promptDefaults ? t(builtIn ? "settings.promptBuiltIn" : "settings.promptCustom") : !promptError && t("settings.promptLoading")}</span>
-                        <button type="button" className="rd-model-action" disabled={!promptDefaults || value === promptDefaults[key]} onClick={() => setPromptEdits((current) => ({ ...current, [key]: promptDefaults?.[key] }))}>
+                        <span>{defaultValue !== undefined ? t(builtIn ? "settings.promptBuiltIn" : "settings.promptCustom")
+                          : promptDefaults ? t("settings.scenePromptsUnavailable") : !promptError && t("settings.promptLoading")}</span>
+                        <button type="button" className="rd-model-action" disabled={defaultValue === undefined || value === defaultValue}
+                          onClick={() => setPromptEdits((current) => ({ ...current, [key]: defaultValue }))}>
                           <RotateCcw size={13} />{t("settings.promptRestore")}
                         </button>
                       </div>}
-                      <textarea className="input-field" aria-label={t(`field.${key}`)} aria-describedby={`${promptId}-${tab}-hint`} rows={15} disabled={!promptDefaults} value={value} placeholder={t("settings.defaultPrompt")} onChange={(event) => setPromptEdits((current) => ({ ...current, [key]: event.target.value }))} />
+                      <textarea className="input-field" aria-label={t(isSharedPrompt(key) ? `field.${key}` : reverseDocSceneKey(key))}
+                        aria-describedby={`${promptId}-${key}-hint`}
+                        rows={15} disabled={defaultValue === undefined} value={value} placeholder={t("settings.defaultPrompt")}
+                        onChange={(event) => setPromptEdits((current) => ({ ...current, [key]: event.target.value }))} />
                       <div className="rd-prompt-footer">
-                        <p className="rd-engine-hint" id={`${promptId}-${tab}-hint`}>{t(tab === "system" ? "settings.promptHint" : draft.qualityCheck ? "settings.qualityPromptHint" : "settings.qualityPromptDisabled")}</p>
-                        <span className={Array.from(value).length > DOCGEN_PROMPT_CHAR_CAP ? "rd-prompt-limit" : undefined}>{Array.from(value).length.toLocaleString()} / {DOCGEN_PROMPT_CHAR_CAP.toLocaleString()}</span>
+                        <p className="rd-engine-hint" id={`${promptId}-${key}-hint`}>{t(hint)}</p>
+                        <span className={length > DOCGEN_PROMPT_CHAR_CAP ? "rd-prompt-limit" : undefined}>{length.toLocaleString()} / {DOCGEN_PROMPT_CHAR_CAP.toLocaleString()}</span>
                       </div>
                     </div>;
                   })}

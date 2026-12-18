@@ -994,9 +994,12 @@ impl DshEngine {
     ) -> Result<String, String> {
         use sha2::{Digest, Sha256};
         let mut g = self.inner.lock().await;
-        let Some((dir, false)) = &g.docgen_policy else {
+        let Some((dir, readonly)) = &g.docgen_policy else {
             return Err("文档主会话需要独立的写入范围".into());
         };
+        if *readonly != writer.brokered {
+            return Err("文档主会话的写入权限与运行约定不匹配".into());
+        }
         let grants: Vec<_> = g.mcp.iter().map(|s| {
             let args = if crate::reverse_doc::research::key(s).is_some() { "research" } else { &s.args };
             json!([s.name, s.command, args])

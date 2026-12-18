@@ -5,9 +5,11 @@ use crate::reverse_doc_model::{relative_path, workspace_target};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use similar::TextDiff;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(windows)]
+use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -78,7 +80,7 @@ fn document_root(repo: &str, doc_dir: &str) -> Result<(PathBuf, PathBuf), String
     Ok((root, docs))
 }
 
-fn within_docs(doc_dir: &str, path: &str) -> bool {
+pub(super) fn within_docs(doc_dir: &str, path: &str) -> bool {
     relative_path(path)
         && path
             .strip_prefix(doc_dir)
@@ -420,14 +422,169 @@ fn stored_bytes(snapshot: &Snapshot, file: &str) -> Result<Option<Vec<u8>>, Stri
     Ok(Some(content))
 }
 
+pub(super) struct Delivery {
+    pub reviewed: Snapshot,
+    pub paths: BTreeMap<String, Option<Vec<u8>>>,
+    pub daily: Option<DailyReceipt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct DailyReceipt {
+    pub path: String,
+    fingerprint: Fingerprint,
+}
+
+impl Delivery {
+    pub(super) fn verify(&self, repo: &str, doc_dir: &str) -> Result<(), String> {
+        verify_unchanged(repo, doc_dir, &self.reviewed)
+    }
+}
+
+fn verify_unchanged(repo: &str, doc_dir: &str, reviewed: &Snapshot) -> Result<(), String> {
+    let changed = changed(repo, doc_dir, reviewed)?;
+    if changed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("文档在质检后发生变化，已暂停交付；请核对后重试质检：{}", changed.join("、")))
+    }
+}
+
+pub(super) fn freeze_delivery(
+    repo: &str,
+    doc_dir: &str,
+    before: &Snapshot,
+    reviewed: &Snapshot,
+    daily: Option<(&str, &str, &str)>,
+    previous: Option<&DailyReceipt>,
+) -> Result<Delivery, String> {
+    let changed = snapshot_changes(before, reviewed)?;
+    verify_unchanged(repo, doc_dir, reviewed)?;
+    let daily_path = daily.map(|(date, _, _)| format!("{doc_dir}/updates/{date}.md"));
+    let mut paths = BTreeMap::new();
+    for path in changed {
+        if daily_path.as_ref().is_some_and(|daily| path.eq_ignore_ascii_case(daily)) {
+            continue;
+        }
+        if !path.to_ascii_lowercase().ends_with(".md") {
+            return Err(format!("质检交付仅包含 Markdown 文档，请先处理本轮其他文件改动：{path}"));
+        }
+        paths.insert(path.clone(), stored_bytes(reviewed, &path)?);
+    }
+    let mut reviewed = reviewed.clone();
+    let mut receipt = None;
+    if let Some(((date, run_id, body), path)) = daily.zip(daily_path) {
+        let approved = match previous {
+            Some(previous) if previous.path == path => Some(&previous.fingerprint),
+            _ => before.files.get(&path),
+        };
+        if reviewed.files.get(&path) != approved {
+            return Err(format!("每日更新文件只能由宿主追加，已暂停交付：{path}"));
+        }
+        if !paths.is_empty() || previous.is_some() {
+            let content = append_daily_checked(repo, doc_dir, date, run_id, body, Some(approved))?;
+            let fingerprint = Fingerprint::bytes(&content);
+            let disk_path = doc_file(&reviewed.repo, doc_dir, &path)?;
+            if capture_file(&disk_path, &reviewed.storage)?.as_ref() != Some(&fingerprint) {
+                return Err(format!("每日更新文件在质检后发生变化，已暂停交付：{path}"));
+            }
+            reviewed.files.insert(path.clone(), fingerprint.clone());
+            paths.insert(path.clone(), Some(content));
+            receipt = Some(DailyReceipt { path, fingerprint });
+        }
+    }
+    Ok(Delivery { reviewed, paths, daily: receipt })
+}
+
+pub(super) struct DocumentState {
+    pub changed: Vec<String>,
+    pub markdown: HashSet<String>,
+}
+
 impl Snapshot {
+    pub(super) fn tracked_markdown(&self, path: &str) -> Result<Option<(String, String)>, String> {
+        if !path.to_ascii_lowercase().ends_with(".md") || !within_docs(&self.doc_dir, path) {
+            return Err("文档路径必须是文档目录内的相对 Markdown 路径".into());
+        }
+        let Some(fingerprint) = self.files.get(path) else {
+            return Ok(None);
+        };
+        let bytes = stored_bytes(self, path)?.ok_or("缺少文档快照内容")?;
+        let text = String::from_utf8(bytes).map_err(|_| format!("文档不是有效的 UTF-8：{path}"))?;
+        Ok(Some((text, fingerprint.sha256.clone())))
+    }
+
+    pub(super) fn tracked_write(
+        &self,
+        relative: &str,
+        content: &str,
+        expected_text: Option<&str>,
+    ) -> Result<Self, String> {
+        if !relative.to_ascii_lowercase().ends_with(".md") || content.contains('\0') {
+            return Err("只能写入普通 Markdown 文档".into());
+        }
+        let repo = self.repo.to_str().ok_or("文档路径无效")?;
+        let (root, _) = document_root(repo, &self.doc_dir)?;
+        same_location(self, &root, &self.doc_dir)?;
+        doc_file(&root, &self.doc_dir, relative)?;
+        let expected = expected_text.map(|text| Fingerprint::bytes(text.as_bytes()));
+        if self.files.get(relative) != expected.as_ref() {
+            return Err(format!("文件已存在或原文与本轮快照不符：{relative}"));
+        }
+        let bytes = content.as_bytes();
+        if bytes.len() as u64 > TEXT_LIMIT {
+            return Err(format!("文档超过 4 MiB：{relative}"));
+        }
+        let fingerprint = Fingerprint::bytes(bytes);
+        let storage = outside_storage(&root, &self.storage)?;
+        if storage != self.storage {
+            return Err("文档备份目录已改变".into());
+        }
+        let blob = blob_path(&storage, &fingerprint.sha256)?;
+        if self::bytes(&blob)?.as_deref() != Some(bytes) {
+            let (temporary, mut copy) = Temporary::create(&storage.join("blobs"))?;
+            copy.write_all(bytes)
+                .and_then(|_| copy.sync_all())
+                .map_err(|error| self::error("无法保存文档备份", &blob, error))?;
+            drop(copy);
+            fs::rename(&temporary.0, &blob)
+                .map_err(|error| self::error("无法发布文档备份", &blob, error))?;
+        }
+        apply_tracked_write(&root, &self.doc_dir, relative, expected.as_ref(), bytes)?;
+        let mut updated = self.clone();
+        updated.files.insert(relative.to_owned(), fingerprint);
+        Ok(updated)
+    }
+
+    fn state(&self, current: &BTreeMap<String, Fingerprint>) -> DocumentState {
+        DocumentState {
+            changed: changes(&self.files, current),
+            markdown: current.iter().filter(|(path, file)| {
+                file.size > 0 && path.to_ascii_lowercase().ends_with(".md")
+            }).map(|(path, _)| path.clone()).collect(),
+        }
+    }
+
+    pub(super) fn snapshot_state(&self, after: &Self) -> DocumentState {
+        self.state(&after.files)
+    }
+
+    pub(super) fn snapshot_markdown(&self, path: &str) -> Result<String, String> {
+        markdown(path, stored_bytes(self, path)?)
+    }
+
+    pub(super) fn live_markdown(&self, path: &str) -> Result<String, String> {
+        let (root, _) = document_root(self.repo.to_str().ok_or("文档路径无效")?, &self.doc_dir)?;
+        same_location(self, &root, &self.doc_dir)?;
+        markdown(path, bytes(&doc_file(&root, &self.doc_dir, path)?)?)
+    }
+
     /// Live self-check reads the working tree without publishing a checkpoint.
-    pub(crate) fn live_citations(&self, summary: &mut String) -> Result<(bool, usize), String> {
+    pub(super) fn live_citations(&self, summary: &mut String) -> Result<DocumentState, String> {
         let (root, docs) = document_root(self.repo.to_str().ok_or("文档路径无效")?, &self.doc_dir)?;
         same_location(self, &root, &self.doc_dir)?;
         let current = scan(&root, docs, None)?;
-        let changed = changes(&self.files, &current);
-        for file in &changed {
+        let state = self.state(&current);
+        for file in &state.changed {
             if !current.contains_key(file) { continue; }
             let path = doc_file(&root, &self.doc_dir, file)?;
             if current[file].size <= TEXT_LIMIT {
@@ -436,12 +593,7 @@ impl Snapshot {
                 }
             }
         }
-        let markdown = current.iter().any(|(path, file)| file.size > 0 && path.to_ascii_lowercase().ends_with(".md"));
-        Ok((markdown, changed.len()))
-    }
-
-    pub(crate) fn has_markdown(&self) -> bool {
-        self.files.iter().any(|(path, file)| file.size > 0 && path.to_ascii_lowercase().ends_with(".md"))
+        Ok(state)
     }
 
     pub(crate) fn append_citations(&self, changed: &[String], summary: &mut String) {
@@ -451,6 +603,17 @@ impl Snapshot {
             }
         }
     }
+}
+
+fn markdown(path: &str, content: Option<Vec<u8>>) -> Result<String, String> {
+    if !path.to_ascii_lowercase().ends_with(".md") {
+        return Err("请选择 Markdown 文档".into());
+    }
+    let content = content.ok_or("Markdown 文档不存在")?;
+    if content.contains(&0) {
+        return Err("Markdown 文档包含二进制内容".into());
+    }
+    String::from_utf8(content).map_err(|_| "Markdown 文档必须为 UTF-8 文本".into())
 }
 
 fn append_reference_lines(bytes: &[u8], summary: &mut String) {
@@ -659,13 +822,84 @@ fn apply_write(root: &Path, doc_dir: &str, plan: WritePlan) -> Result<(), String
     }
 }
 
-pub(crate) fn append_daily(
+fn apply_tracked_write(
+    root: &Path,
+    doc_dir: &str,
+    relative: &str,
+    expected: Option<&Fingerprint>,
+    content: &[u8],
+) -> Result<(), String> {
+    #[cfg(windows)]
+    if let Some(expected) = expected {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let path = doc_file(root, doc_dir, relative)?;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .custom_flags(0x0020_0000)
+            .open(&path)
+            .map_err(|e| error("无法独占打开文档，请保存并关闭占用程序后重试", &path, e))?;
+        let metadata = file.metadata().map_err(|e| error("无法检查已打开的文档", &path, e))?;
+        if !metadata.is_file() || linked(&metadata) || metadata.len() != expected.size || expected.size > TEXT_LIMIT {
+            return Err(format!("文档已发生变化，暂停写入：{relative}"));
+        }
+        let mut information = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut information) }
+            .map_err(|error| format!("无法确认文档没有硬链接：{relative}：{error}"))?;
+        if information.nNumberOfLinks != 1 {
+            return Err(format!("不能覆盖有硬链接的文档：{relative}"));
+        }
+        let mut original = Vec::new();
+        (&mut file).take(TEXT_LIMIT + 1).read_to_end(&mut original)
+            .map_err(|e| error("无法读取当前文档", &path, e))?;
+        if &Fingerprint::bytes(&original) != expected {
+            return Err(format!("文档已发生变化，暂停写入：{relative}"));
+        }
+        let replace = |file: &mut File, bytes: &[u8]| -> io::Result<()> {
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(bytes)?;
+            file.set_len(bytes.len() as u64)?;
+            file.sync_all()
+        };
+        if let Err(write_error) = replace(&mut file, content) {
+            replace(&mut file, &original)
+                .map_err(|e| error("写入失败且无法恢复文档，请从备份核对", &path, e))?;
+            return Err(error("无法写入文档", &path, write_error));
+        }
+        return Ok(());
+    }
+    apply_write(
+        root,
+        doc_dir,
+        WritePlan { relative: relative.to_owned(), expected: expected.cloned(), bytes: Some(content.to_vec()) },
+    )
+}
+
+#[cfg(test)]
+fn append_daily(
     repo: &str,
     doc_dir: &str,
     date: &str,
     run_id: &str,
     body: &str,
 ) -> Result<(), String> {
+    append_daily_checked(repo, doc_dir, date, run_id, body, None).map(|_| ())
+}
+
+fn append_daily_checked(
+    repo: &str,
+    doc_dir: &str,
+    date: &str,
+    run_id: &str,
+    body: &str,
+    reviewed: Option<Option<&Fingerprint>>,
+) -> Result<Vec<u8>, String> {
     if date.len() != 10
         || chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
             .ok()
@@ -685,6 +919,10 @@ pub(crate) fn append_daily(
     let relative = format!("{doc_dir}/updates/{date}.md");
     let path = doc_file(&root, doc_dir, &relative)?;
     let existing = bytes(&path)?;
+    let expected = existing.as_deref().map(Fingerprint::bytes);
+    if reviewed.is_some_and(|reviewed| reviewed != expected.as_ref()) {
+        return Err(format!("每日更新文件在质检后发生变化，已暂停交付：{relative}"));
+    }
     let text = std::str::from_utf8(existing.as_deref().unwrap_or_default())
         .map_err(|_| format!("每日更新文件不是 UTF-8：{relative}"))?;
     if text.contains('\0') || body.contains('\0') {
@@ -692,7 +930,7 @@ pub(crate) fn append_daily(
     }
     let marker = format!("<!-- ai-workbench-reverse-doc:{run_id} -->");
     if text.lines().any(|line| line == marker) {
-        return Ok(());
+        return Ok(existing.unwrap_or_default());
     }
 
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
@@ -724,15 +962,9 @@ pub(crate) fn append_daily(
     if output.len() as u64 > TEXT_LIMIT {
         return Err(format!("每日更新超过 4 MiB：{relative}"));
     }
-    apply_write(
-        &root,
-        doc_dir,
-        WritePlan {
-            relative,
-            expected: existing.as_deref().map(Fingerprint::bytes),
-            bytes: Some(output.into_bytes()),
-        },
-    )
+    let content = output.into_bytes();
+    apply_tracked_write(&root, doc_dir, &relative, expected.as_ref(), &content)?;
+    Ok(content)
 }
 
 fn line_destination(line: &str, start: usize) -> Option<(usize, usize)> {
@@ -1129,7 +1361,9 @@ mod tests {
         let before = snapshot(f.repo(), "doc", &f.0.join("storage")).unwrap();
         f.write("repo/doc/a.md", b"entry@123:L1");
         let mut citations = String::new();
-        assert_eq!(before.live_citations(&mut citations).unwrap(), (true, 1));
+        let state = before.live_citations(&mut citations).unwrap();
+        assert!(!state.markdown.is_empty());
+        assert_eq!(state.changed.len(), 1);
         assert!(citations.contains("entry@123:L1"));
         assert_eq!(stored_bytes(&before, "doc/a.md").unwrap().unwrap(), b"initial");
     }
@@ -1311,6 +1545,90 @@ mod tests {
             fs::read(fixture.0.join("repo/docs/edit.md")).unwrap(),
             b"original\n"
         );
+    }
+
+    #[test]
+    fn tracked_writes_compare_the_live_and_captured_bytes() {
+        let fixture = Fixture::new();
+        let storage = fixture.0.join("storage");
+        fixture.write("repo/docs/guide.md", b"before\r\n");
+        let before = snapshot(fixture.repo(), "docs", &storage).unwrap();
+        assert_eq!(before.tracked_markdown("docs/guide.md").unwrap(), Some((
+            "before\r\n".into(), Fingerprint::bytes(b"before\r\n").sha256,
+        )));
+        assert!(before.tracked_markdown("other/guide.md").is_err());
+        assert!(before.tracked_markdown("docs/new.md").unwrap().is_none());
+        assert!(before.tracked_write("docs/guide.md", "replacement", Some("before\n")).is_err());
+        assert!(before.tracked_write("docs/guide.md", "replacement", None).is_err());
+        fixture.write("repo/docs/guide.md", b"manual\r\n");
+        assert!(before.tracked_write("docs/guide.md", "replacement", Some("before\r\n")).is_err());
+        assert_eq!(fs::read(fixture.1.join("docs/guide.md")).unwrap(), b"manual\r\n");
+        fixture.write("repo/docs/guide.md", b"before\r\n");
+        let after = before.tracked_write("docs/guide.md", "replacement", Some("before\r\n")).unwrap();
+        let after = after.tracked_write("docs/topic/new.md", "new content", None).unwrap();
+        assert!(changed(fixture.repo(), "docs", &after).unwrap().is_empty());
+        assert_eq!(stored_bytes(&after, "docs/guide.md").unwrap(), Some(b"replacement".to_vec()));
+        assert_eq!(stored_bytes(&after, "docs/topic/new.md").unwrap(), Some(b"new content".to_vec()));
+        #[cfg(windows)]
+        {
+            let linked = fixture.0.join("developer-file.txt");
+            fs::hard_link(fixture.1.join("docs/guide.md"), &linked).unwrap();
+            assert!(after.tracked_write("docs/guide.md", "unwanted", Some("replacement")).is_err());
+            assert_eq!(fs::read(linked).unwrap(), b"replacement");
+        }
+        fixture.write("repo/docs/manual.md", b"untracked developer file");
+        assert!(after.tracked_write("docs/manual.md", "new content", None).is_err());
+        assert_eq!(changed(fixture.repo(), "docs", &after).unwrap(), ["docs/manual.md"]);
+        assert_eq!(fs::read(fixture.1.join("docs/manual.md")).unwrap(), b"untracked developer file");
+    }
+
+    #[test]
+    fn delivery_uses_reviewed_bytes_and_only_reuses_its_own_daily_log() {
+        let fixture = Fixture::new();
+        let storage = fixture.0.join("storage");
+        let log = "docs/updates/2026-12-04.md";
+        fixture.write("repo/docs/guide.md", b"before\n");
+        let before = snapshot(fixture.repo(), "docs", &storage).unwrap();
+        fixture.write("repo/docs/guide.md", b"approved\r\n");
+        let reviewed = snapshot(fixture.repo(), "docs", &storage).unwrap();
+        let daily = Some(("2026-12-04", "run-a", "Host summary"));
+
+        fixture.write("repo/docs/guide.md", b"outside edit\n");
+        assert!(freeze_delivery(fixture.repo(), "docs", &before, &reviewed, daily, None).is_err());
+        assert!(!fixture.1.join(log).exists());
+
+        fixture.write("repo/docs/guide.md", b"approved\r\n");
+        let delivery = freeze_delivery(fixture.repo(), "docs", &before, &reviewed, daily, None).unwrap();
+        assert_eq!(delivery.paths["docs/guide.md"].as_deref(), Some(b"approved\r\n".as_slice()));
+        let output = fs::read(fixture.1.join(log)).unwrap();
+        assert_eq!(delivery.paths[log].as_deref(), Some(output.as_slice()));
+        assert!(String::from_utf8_lossy(&output).contains("Host summary"));
+        delivery.verify(fixture.repo(), "docs").unwrap();
+
+        let resumed = freeze_delivery(
+            fixture.repo(), "docs", &before, &delivery.reviewed, daily, delivery.daily.as_ref(),
+        ).unwrap();
+        assert_eq!(resumed.paths, delivery.paths);
+        fixture.write(&format!("repo/{log}"), b"manual edit\n");
+        assert!(delivery.verify(fixture.repo(), "docs").is_err());
+        assert_eq!(fs::read(fixture.1.join(log)).unwrap(), b"manual edit\n");
+    }
+
+    #[test]
+    fn delivery_rejects_author_generated_daily_log_and_non_markdown() {
+        let fixture = Fixture::new();
+        let storage = fixture.0.join("storage");
+        fixture.write("repo/docs/guide.md", b"before\n");
+        let before = snapshot(fixture.repo(), "docs", &storage).unwrap();
+        fixture.write("repo/docs/guide.md", b"approved\n");
+        fixture.write("repo/docs/updates/2026-12-04.md", b"author entry\n");
+        let reviewed = snapshot(fixture.repo(), "docs", &storage).unwrap();
+        let daily = Some(("2026-12-04", "run-a", "Host summary"));
+        assert!(freeze_delivery(fixture.repo(), "docs", &before, &reviewed, daily, None).is_err());
+        fs::remove_file(fixture.1.join("docs/updates/2026-12-04.md")).unwrap();
+        fixture.write("repo/docs/unreviewed.txt", b"outside review\n");
+        let reviewed = snapshot(fixture.repo(), "docs", &storage).unwrap();
+        assert!(freeze_delivery(fixture.repo(), "docs", &before, &reviewed, daily, None).is_err());
     }
 
     #[test]

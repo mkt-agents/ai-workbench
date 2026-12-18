@@ -16,18 +16,34 @@ import { resolveSceneModel } from "../lib/aiSceneModels";
 import { dshModelAvailable } from "../lib/im/engineModels";
 import {
   REVERSE_DOC_SCAN_DEPTH, REVERSE_DOC_UPDATED, formatReverseDocDate, formatReverseDocDshModel, formatReverseDocDuration, isUnfinishedRun,
-  mergeRunProgress, reverseDoc, reverseDocEngineWorkspace, reverseDocPathKey, reverseDocRunDurationMs, reverseDocRunKindKey, scanReverseDocParent,
-  type ReverseDocProgress, type ReverseDocProject, type ReverseDocRun, type ReverseDocRunAction, type ReverseDocRunRequest,
+  mergeRunProgress, reverseDoc, reverseDocEngineWorkspace, reverseDocPathKey, reverseDocResultKey, reverseDocRunDurationMs, reverseDocRunKindKey, reverseDocSceneKey, scanReverseDocParent,
+  type ReverseDocConfig, type ReverseDocProgress, type ReverseDocProject, type ReverseDocRun, type ReverseDocRunAction, type ReverseDocRunRequest, type ReverseDocScene,
 } from "../lib/reverseDoc";
 import { useConfirm } from "./ConfirmModal";
 import ModalTitleRow from "./ModalTitleRow";
 import DropdownMenu from "./DropdownMenu";
-import ReverseDocRunReview from "./reverseDoc/ReverseDocRunReview";
+import ReverseDocRunReview, { type ReverseDocReviewTab } from "./reverseDoc/ReverseDocRunReview";
 import ReverseDocSettings, { type ReverseDocSettingsSection } from "./reverseDoc/ReverseDocSettings";
 import ReverseDocRepoPicker from "./reverseDoc/ReverseDocRepoPicker";
 import { localDateKey, shiftDateKey } from "./workTodo/utils";
 
 type View = "workbench" | "review" | "settings" | "backfill";
+
+function ScenePolicyLinks({ config, scenes, disabled, onOpen }: {
+  config: ReverseDocConfig;
+  scenes: ReverseDocScene[];
+  disabled: boolean;
+  onOpen: (scene: ReverseDocScene, trigger: HTMLButtonElement) => void;
+}) {
+  const { t } = useTranslation("reverseDoc");
+  return <div className="rd-actions" role="group" aria-label={t("policy.label")}>
+    {scenes.map((scene) => <button key={scene} type="button" className="rd-model-action" aria-haspopup="dialog"
+      disabled={disabled} onClick={(event) => onOpen(scene, event.currentTarget)}>
+      {t("policy.action", { scene: t(reverseDocSceneKey(scene)), policy: t(config.scenePrompts?.[scene]?.trim() ? "policy.custom" : "policy.builtIn") })}
+    </button>)}
+  </div>;
+}
+
 const BACKFILL_QUICK_DAYS = [1, 3, 7, 14, 30] as const;
 const HISTORY_FILTERS = ["all", "completed", "failed", "unfinished"] as const;
 type HistoryFilter = (typeof HISTORY_FILTERS)[number];
@@ -107,9 +123,10 @@ function RunDetails({ run, busy, error, onClose, children }: {
   );
 }
 
-function BackfillDialog({ busy, error, onClose, onStart }: {
+function BackfillDialog({ busy, error, context, onClose, onStart }: {
   busy: boolean;
   error: string;
+  context: ReactNode;
   onClose: () => void;
   onStart: (request: ReverseDocRunRequest) => Promise<void>;
 }) {
@@ -124,6 +141,7 @@ function BackfillDialog({ busy, error, onClose, onStart }: {
         <ModalTitleRow title={t("action.backfill")} onClose={onClose} disabled={busy} />
         <div className="rd-modal-scroll rd-backfill">
           <p className="rd-muted">{t("backfill.hint")}</p>
+          {context}
           <div className="rd-date-shortcuts" role="group" aria-label={t("backfill.quickDates")}>
             <span>{t("backfill.recent")}</span>
             {BACKFILL_QUICK_DAYS.map((days) => (
@@ -172,6 +190,7 @@ export default function ReverseDocPage() {
   const currentGitRepo = useGlobalStore((state) => state.settings.currentGitRepo);
   const selectedId = useGlobalStore((state) => state.settings.reverseDocProjectId);
   const setSettings = useGlobalStore((state) => state.setSettings);
+  const setCurrentGitRepo = useGlobalStore((state) => state.setCurrentGitRepo);
   const pickDirectory = useGlobalStore((state) => state.invokePickDirectory);
   const aiModels = useGlobalStore((state) => state.aiModels);
   const sceneBindings = useGlobalStore((state) => state.settings.aiSceneModels);
@@ -179,8 +198,9 @@ export default function ReverseDocPage() {
   const [view, setView] = useState<View>(() => new URLSearchParams(window.location.hash.split("?")[1]).has("settings") ? "settings" : "workbench");
   const [settingsSection, setSettingsSection] = useState<ReverseDocSettingsSection>(() => {
     const section = new URLSearchParams(window.location.hash.split("?")[1]).get("settings");
-    return section === "agent" || section === "engine" ? section : "repositories";
+    return section === "agent" || section === "engine" || section === "prompts" ? section : "repositories";
   });
+  const [settingsScene, setSettingsScene] = useState<ReverseDocScene>();
   const [resumeId, setResumeId] = useState("");
   const [saving, setSaving] = useState(false);
   const [progressByProject, setProgress] = useState<Record<string, ReverseDocProgress>>({});
@@ -197,7 +217,7 @@ export default function ReverseDocPage() {
     return next;
   });
   const [reviewId, setReviewId] = useState("");
-  const [reviewSection, setReviewSection] = useState<"overview" | "research">("overview");
+  const [reviewSection, setReviewSection] = useState<ReverseDocReviewTab>();
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -423,7 +443,7 @@ export default function ReverseDocPage() {
     }, action === "discard" ? t("notice.discarded") : undefined);
   };
 
-  const openRun = (run: ReverseDocRun, trigger: HTMLButtonElement, section: "overview" | "research" = "overview") => {
+  const openRun = (run: ReverseDocRun, trigger: HTMLButtonElement, section?: ReverseDocReviewTab) => {
     panelTrigger.current = trigger;
     setReviewId(run.id);
     setReviewSection(section);
@@ -432,12 +452,13 @@ export default function ReverseDocPage() {
     setNotice("");
   };
 
-  const openSettings = (section: ReverseDocSettingsSection, trigger: HTMLButtonElement, retryId = "") => {
+  const openSettings = (section: ReverseDocSettingsSection, trigger: HTMLButtonElement, retryId = "", scene?: ReverseDocScene) => {
     setNotice("");
     setResumeId(retryId);
     setReviewId("");
     panelTrigger.current = trigger;
     setSettingsSection(section);
+    setSettingsScene(scene);
     setActionError("");
     setView("settings");
   };
@@ -505,12 +526,17 @@ export default function ReverseDocPage() {
   const modelMissing = config?.engine === "dsh"
     ? !!dshCatalog && (!dshCatalog.groups.some(group => group.options.length) || !dshModelAvailable(dshCatalog, config.dshModel))
     : !tianjiModel;
+  const openPolicy = (scene: ReverseDocScene, trigger: HTMLButtonElement) => openSettings("prompts", trigger, "", scene);
   const review = (run: ReverseDocRun, compact = false) => config && (
     <ReverseDocRunReview key={run.id} projectId={config.id} run={run} compact={compact} busy={workspaceBusy}
       progress={run.status === "running" && progress?.runId === run.id ? progress : null}
       actionsBlocked={deliveryPending || (!!activeRun && run.id !== activeRun.id)}
       initialTab={compact ? "overview" : reviewSection}
       onDetails={compact ? (trigger, section) => openRun(run, trigger, section) : undefined}
+      onOpenRepo={() => {
+        setCurrentGitRepo(config.repoPath);
+        window.location.hash = "git";
+      }}
       onChangeModel={(trigger) => openSettings("engine", trigger, run.id)}
       onRefreshModels={enginePath ? () => void loadCatalog(true) : undefined}
       refreshingCatalog={refreshingCatalog} catalogMessage={catalogMessage}
@@ -644,6 +670,13 @@ export default function ReverseDocPage() {
                     )}
                   </div>
                 </div>
+                <div className="rd-review-meta">
+                  <span>{t(firstRun ? "scope.baseline" : seed ? "scope.seed" : "scope.incremental", { count: config.sources.length })}</span>
+                  {!seed && <span>{t("scope.target")} <code title={`${config.repoPath}/${config.docDir}`}>{projectNameFromPath(config.repoPath)}/{normalizePath(config.docDir)}/</code></span>}
+                </div>
+                <ScenePolicyLinks config={config} scenes={firstRun ? ["baseline-atlas", "baseline"] : seed
+                  ? ["backfill", "baseline-atlas", "baseline"] : ["incremental", "backfill", "baseline-atlas", "baseline"]}
+                  disabled={tasksBusy} onOpen={openPolicy} />
                 {(modelMissing || catalogMessage) && <div className="rd-actions rd-model-check" role="status">
                   <span>{catalogMessage || t("desk.modelCheck")}</span>
                   <button type="button" className="btn btn-secondary btn-small" onClick={(event) => openSettings("engine", event.currentTarget)}>
@@ -692,9 +725,8 @@ export default function ReverseDocPage() {
                           <RunStatus run={run} />
                           <time dateTime={timestamp}>{formatReverseDocDate(timestamp, language)}</time>
                           <span className="rd-history-duration">{duration || "—"}</span>
-                          <span className="rd-history-count">{run.files.length > 0
-                            ? t("review.fileCount", { count: run.files.length })
-                            : run.status === "completed" ? t(run.startedWithoutCursors ? "history.seededCursors" : "history.noChanges") : "—"}</span>
+                          <span className="rd-history-count">{run.files.length > 0 || run.status === "completed"
+                            ? t(reverseDocResultKey(run), { count: run.files.length }) : "—"}</span>
                           <ChevronRight size={15} className="rd-history-chevron" aria-hidden="true" />
                         </button>
                       </li>
@@ -710,6 +742,7 @@ export default function ReverseDocPage() {
               initial={config}
               configFingerprint={project.configFingerprint}
               initialSection={settingsSection}
+              initialScene={settingsScene}
               resume={!!resumeId}
               cursors={project.cursors}
               baselineReady={project.baselineReady}
@@ -730,7 +763,14 @@ export default function ReverseDocPage() {
               }}
             />
           )}
-          {view === "backfill" && <BackfillDialog busy={blocked} onClose={closePanel} onStart={start} error={showErrorInDialog ? actionError : ""} />}
+          {view === "backfill" && <BackfillDialog busy={blocked} onClose={closePanel} onStart={start} error={showErrorInDialog ? actionError : ""} context={
+            <div className="rd-review-meta">
+              <span>{t("scope.backfill", { count: config.sources.length })}</span>
+              <span>{t("scope.target")} <code title={`${config.repoPath}/${config.docDir}`}>{projectNameFromPath(config.repoPath)}/{normalizePath(config.docDir)}/</code></span>
+              <span>{t(`engine.${config.engine}`)} · {modelName}</span>
+              <span>{t("policy.action", { scene: t(reverseDocSceneKey("backfill")), policy: t(config.scenePrompts?.backfill?.trim() ? "policy.custom" : "policy.builtIn") })}</span>
+            </div>
+          } />}
         </>
       )}
     </div>

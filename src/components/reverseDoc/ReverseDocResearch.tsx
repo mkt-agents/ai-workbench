@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { Bot, Check, ChevronRight, CircleAlert, Clock3, GitFork, History, ListChecks, Loader2, Pause } from "lucide-react";
+import { Bot, Check, ChevronRight, CircleAlert, Clock3, FileDiff, GitFork, History, ListChecks, Loader2, Pause } from "lucide-react";
 import type { ReverseDocDetails, ReverseDocResearchTask, ReverseDocRun, ReverseDocSessionTurn } from "../../lib/reverseDoc";
 
 const taskIcons = { queued: Clock3, running: Loader2, completed: Check, failed: CircleAlert, interrupted: Pause };
@@ -91,7 +91,11 @@ export function ResearchPreview({ run, onOpen }: { run: ReverseDocRun; onOpen: (
   );
 }
 
-export default function ReverseDocResearch({ run, details }: { run: ReverseDocRun; details: ReverseDocDetails }) {
+export default function ReverseDocResearch({ run, details, onOpenDiff }: {
+  run: ReverseDocRun;
+  details: ReverseDocDetails;
+  onOpenDiff: (path: string) => void;
+}) {
   const { t } = useTranslation("reverseDoc");
   const legacy = Object.entries(details.legacyAnalysis ?? {});
   const tasks = run.researchTasks ?? [];
@@ -119,19 +123,36 @@ export default function ReverseDocResearch({ run, details }: { run: ReverseDocRu
       </section>}
       {!!findings.length && <section>
         <h4>{t("research.findings", { count: findings.length })}</h4>
-        {findings.map(finding => <article key={finding.topic}>
-          <div className="rd-research-heading">
-            <b>{finding.topic}</b>
-            <small data-impact={finding.impact}>{t(`research.impact.${finding.impact}`, { defaultValue: finding.impact })}</small>
-          </div>
-          <p className="rd-run-detail">{finding.conclusion}</p>
-          {!!finding.services.length && <p className="rd-muted">{t("research.services")} · {finding.services.join(" · ")}</p>}
-          {!!(finding.evidence.length || finding.documents.length) && <details>
-            <summary>{t("research.references")}</summary>
-            {finding.evidence.map(item => <code key={item}>{item}</code>)}
-            {finding.documents.map(path => <code key={path}>{path}</code>)}
-          </details>}
-        </article>)}
+        {findings.map(finding => {
+          const verifiedFiles = finding.verifiedDocuments?.filter(path => run.files.includes(path)) ?? [];
+          return <article key={finding.topic}>
+            <div className="rd-research-heading">
+              <b>{finding.topic}</b>
+              {finding.disposition && <span>{t(`research.disposition.${finding.disposition}`)}</span>}
+              <small data-impact={finding.impact}>{t(`research.impact.${finding.impact}`, { defaultValue: finding.impact })}</small>
+            </div>
+            <p className="rd-run-detail">{finding.conclusion}</p>
+            {finding.section && <p className="rd-muted">{t("research.section", { section: finding.section })}</p>}
+            {finding.reason && <p className="rd-run-detail">{finding.reason}</p>}
+            {!!finding.services.length && <p className="rd-muted">{t("research.services")} · {finding.services.join(" · ")}</p>}
+            {run.status !== "running" && !!verifiedFiles.length && <div className="rd-research-heading">
+              <span>{t("research.verifiedDiffs")}</span>
+              {verifiedFiles.map(path => <button key={path} type="button" onClick={() => onOpenDiff(path)}>
+                <FileDiff size={13} /><span className="rd-code">{path}</span>
+              </button>)}
+            </div>}
+            {!!(finding.evidence.length || finding.documents.length) && <details>
+              <summary>{t("research.references")}</summary>
+              {finding.evidence.map(item => <code key={item}>{item}</code>)}
+              {finding.locations?.length
+                ? finding.locations.map(({ path, startLine, endLine }) => {
+                  const reference = `${path}:L${startLine}-L${endLine}`;
+                  return <code key={reference}>{reference}</code>;
+                })
+                : finding.documents.map(path => <code key={path}>{path}</code>)}
+            </details>}
+          </article>;
+        })}
       </section>}
       {!!legacy.length && <section>
         <h4>{t("research.legacy")}</h4>

@@ -36,7 +36,12 @@ fn candidate<'a>(
     let mut services = finding.services.iter().collect::<Vec<_>>();
     services.sort();
     services.dedup();
-    let mut same_version = old.request.kind == current.request.kind
+    let mut same_version = scene_kind(&old.request) == scene_kind(&current.request)
+        && match (&old.view.policy_id, &current.view.policy_id) {
+            (Some(old), Some(current)) => old == current,
+            (None, None) => old.scene_prompt.is_none() && current.scene_prompt.is_none(),
+            _ => false,
+        }
         && (old.request.kind != Kind::Backfill
             || old
                 .request
@@ -327,6 +332,25 @@ mod tests {
         lead(&project, &current, &brief, true);
         current.request.end_date = Some("2026-10-11".into());
         lead(&project, &current, &brief, false);
+    }
+
+    #[test]
+    fn matching_source_does_not_reuse_a_different_scene_or_equal_legacy_policy() {
+        let (mut project, mut current, brief) = fixture();
+        let cfg = current.config.clone();
+        current.capture_policy(&cfg, None);
+        assert!(!candidates(&project, &current, &brief)[0].same_version);
+        project.runs[0].capture_policy(&cfg, None);
+        assert!(candidates(&project, &current, &brief)[0].same_version);
+        let mut edited = cfg.clone();
+        edited.scene_prompts.insert("incremental".into(), "项目新规则".into());
+        current.capture_policy(&edited, None);
+        assert!(!candidates(&project, &current, &brief)[0].same_version);
+        current.request.kind = Kind::Baseline;
+        project.runs[0].request.kind = Kind::Baseline;
+        current.request.baseline_mode = BaselineMode::Exhaustive;
+        current.view.policy_id = project.runs[0].view.policy_id.clone();
+        assert!(!candidates(&project, &current, &brief)[0].same_version);
     }
 
     #[test]

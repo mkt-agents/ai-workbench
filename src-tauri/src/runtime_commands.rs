@@ -1005,29 +1005,32 @@ fn scan_jdk_dirs(snap: &EnvSnapshot) -> Vec<(PathBuf, String)> {
     found
 }
 
-/// 通知已运行的程序（资源管理器等）环境变量变了。原生调用代替旧的 PowerShell + Add-Type
-/// （每次现编 C# 要 1~3 秒）；放后台线程，挂起的窗口最多拖 1 秒也不阻塞切换结果。
-fn broadcast_env_change() {
+/// 桌面快捷方式继承资源管理器的环境。按 Windows 的约定向顶层窗口广播，
+/// 并在切换的阻塞线程上等通知处理，避免页面先于桌面环境刷新报告完成。
+fn broadcast_env_change() -> bool {
     #[cfg(target_os = "windows")]
-    std::thread::spawn(|| {
-        use windows::core::PCWSTR;
+    {
+        use windows::core::w;
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
             SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
         };
-        let area: Vec<u16> = "Environment".encode_utf16().chain(std::iter::once(0)).collect();
+
         unsafe {
-            let _ = SendMessageTimeoutW(
+            SendMessageTimeoutW(
                 HWND_BROADCAST,
                 WM_SETTINGCHANGE,
                 WPARAM(0),
-                LPARAM(PCWSTR(area.as_ptr()).0 as isize),
+                LPARAM(w!("Environment").as_ptr() as isize),
                 SMTO_ABORTIFHUNG,
-                1000,
+                250,
                 None,
-            );
+            )
+            .0 != 0
         }
-    });
+    }
+    #[cfg(not(target_os = "windows"))]
+    false
 }
 
 /// 直写 `HKCU\Environment`（不起 PowerShell，也不触发 .NET 自带的逐窗口广播）。
@@ -1835,7 +1838,9 @@ fn switch_runtime_sync(kind: String, path: String) -> Result<SwitchResult, Strin
     // already committed, so a failure here must not read as a no-op.
     let mut user_error: Option<String> = None;
     let new_user = rewrite_path(&snap.user_path, &known, &kind.path_entries(&target.bin_path));
-    if let Err(e) = user_env_set("Path", &new_user) {
+    let path_write = user_env_set("Path", &new_user);
+    let env_changed = elevated || path_write.is_ok();
+    if let Err(e) = path_write {
         user_error = Some(e);
     } else if matches!(kind, RuntimeKind::Jdk) {
         if let Err(e) = user_env_set("JAVA_HOME", &target.path) {
@@ -1856,10 +1861,7 @@ fn switch_runtime_sync(kind: String, path: String) -> Result<SwitchResult, Strin
         }
     }
 
-    if user_error.is_none() {
-        // One broadcast for the whole switch — `env_set` used to notify on every write.
-        broadcast_env_change();
-    }
+    let notified = env_changed && broadcast_env_change();
 
     let (mut verified, verified_version, resolved_dir) = verify_resolved(&kind, &target.bin_path);
     if user_error.is_some() {
@@ -1878,8 +1880,10 @@ fn switch_runtime_sync(kind: String, path: String) -> Result<SwitchResult, Strin
         } else {
             format!("用户环境变量写入失败：{}", err)
         }
+    } else if verified && notified {
+        format!("已切换至 {}（从桌面新启动的终端生效）", label)
     } else if verified {
-        format!("已切换至 {}（新开终端生效）", label)
+        format!("已保存 {}，未能确认桌面环境已刷新。可点击版本卡片的终端按钮验证", label)
     } else if let Some(dir) = resolved_dir.as_deref() {
         format!(
             "已写入环境变量（{}），但新终端会先找到 {}{}，请把它从 PATH 中移除",
@@ -2632,7 +2636,7 @@ fn uninstall_runtime_sync(kind: RuntimeKind, path: String) -> Result<(), String>
         }
     }
     if env_changed {
-        broadcast_env_change();
+        let _ = broadcast_env_change();
     }
     Ok(())
 }

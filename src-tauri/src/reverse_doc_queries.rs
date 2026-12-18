@@ -3,7 +3,7 @@ use super::*;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
-pub(super) fn tools(git_tools: bool) -> Vec<Value> {
+pub(super) fn tools() -> Vec<Value> {
     let tool = |name: &str, description: &str, mut props: Value, required: &[&str]| {
         if name != "project_overview" {
             props["offset"] =
@@ -14,7 +14,8 @@ pub(super) fn tools(git_tools: bool) -> Vec<Value> {
     };
     let service =
         json!({"type":"string","description":"list_services 中的 service（仓库相对工作区的路径）"});
-    let mut tools = vec![
+    let file = json!({"service":service, "path":{"type":"string","description":"仓内文件路径"},"sha":{"type":"string","description":"可选，完整的本轮提交 SHA"}});
+    vec![
         tool(
             "project_overview",
             "查询项目、任务、日期、文档目录和来源数量。",
@@ -29,31 +30,19 @@ pub(super) fn tools(git_tools: bool) -> Vec<Value> {
         ),
         tool(
             "list_changes",
-            if git_tools {
-                "查看服务变更概况。指定 service 分页列出本轮变更路径（基线列出源码路径）。"
-            } else {
-                "查看各服务本轮变更概况。"
-            },
-            if git_tools {
-                json!({"service":service})
-            } else {
-                json!({})
-            },
+            "查看服务变更概况。指定 service 分页列出本轮变更路径（基线列出源码路径）。",
+            json!({"service":service}),
             &[],
         ),
-    ];
-    if git_tools {
-        tools.push(tool(
+        tool(
             "service_history",
             "按任务范围查询提交 SHA、提交日期和标题。基线查询固定版本的可达历史。",
             json!({"service":service}),
             &["service"],
-        ));
-        let file = json!({"service":service, "path":{"type":"string","description":"仓内文件路径"},"sha":{"type":"string","description":"可选，完整的本轮提交 SHA"}});
-        tools.push(tool("service_diff", "分页查看文件差异。指定 sha 比较其第一父提交；省略时比较增量两端，回填请指定区间内提交。", file.clone(), &["service","path"]));
-        tools.push(tool("service_file", "读取带行号源码，默认固定版本，可指定本轮提交或增量起点。引用格式为工作区相对路径@完整SHA:L起始-L结束。", file, &["service","path"]));
-    }
-    tools
+        ),
+        tool("service_diff", "分页查看文件差异。指定 sha 比较其第一父提交；省略时比较增量两端，回填请指定区间内提交。", file.clone(), &["service","path"]),
+        tool("service_file", "读取带行号源码，默认固定版本，可指定本轮提交或增量起点。引用格式为工作区相对路径@完整SHA:L起始-L结束。", file, &["service","path"]),
+    ]
 }
 
 #[derive(Default)]
@@ -66,10 +55,10 @@ struct SourceCache {
 pub(super) struct Queries {
     brief: SceneBrief,
     name: String,
-    git_tools: bool,
+    native_git: bool,
     custom_index: bool,
     doc_repo: String,
-    doc_dir: String,
+    pub(super) doc_dir: String,
     sources: Vec<SourceCache>,
     texts: Mutex<std::collections::VecDeque<(String, Arc<String>)>>,
 }
@@ -79,7 +68,7 @@ impl Queries {
         Self {
             brief: brief.clone(),
             name: cfg.name.clone(),
-            git_tools: cfg.git_tools,
+            native_git: cfg.git_tools,
             custom_index: cfg.system_prompt.contains("{files}")
                 || cfg.system_prompt.contains("{file_count}"),
             doc_repo: cfg.repo_path.clone(),
@@ -129,6 +118,14 @@ impl Queries {
             })
             .as_deref()
             .map_err(Clone::clone)
+    }
+
+    pub(super) fn has_backfill_commits(&self, stop: &AtomicBool) -> Result<bool, String> {
+        for index in 0..self.brief.sources.len() {
+            if stop.load(Ordering::Acquire) { return Err("任务已取消".into()); }
+            if !self.commits(index)?.is_empty() { return Ok(true); }
+        }
+        Ok(false)
     }
 
     fn files(&self, index: usize) -> Result<&git::Evidence, String> {
@@ -188,12 +185,11 @@ impl Queries {
         match name {
             "project_overview" => {
                 return Ok(
-                    json!({"project":self.name,"task":self.brief.kind,"date":self.brief.date,"docDir":self.brief.doc_dir,"services":self.brief.sources.len(),"git":self.git_tools}),
+                    json!({"project":self.name,"task":self.brief.kind,"date":self.brief.date,"docDir":self.brief.doc_dir,"services":self.brief.sources.len(),"nativeGit":self.native_git,"pinnedEvidence":true}),
                 )
             }
             "list_services" => return self.list(false, page),
             "list_changes" if key.is_empty() => return self.list(true, page),
-            _ if !self.git_tools => return Err("项目未启用 Git 查询".into()),
             _ => (),
         }
         let index = self
@@ -329,6 +325,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn backfill_precheck_reuses_fixed_history_without_loading_files() {
+        let dir = std::env::temp_dir().join(format!("rd history {}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let result = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{:?}", result);
+            String::from_utf8(result.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init"]);
+        let commit = |year: u32| {
+            let date = format!("{year}-06-10T12:00:00Z");
+            let status = std::process::Command::new("git")
+                .current_dir(&dir)
+                .env("GIT_COMMITTER_DATE", date)
+                .args(["-c", "user.name=Doc", "-c", "user.email=doc@example.test", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "fixture"])
+                .output()
+                .unwrap();
+            assert!(status.status.success(), "{:?}", status);
+        };
+        commit(2020);
+        let sha = git(&["rev-parse", "HEAD"]);
+        commit(2021);
+        let workspace = dir.to_string_lossy().into_owned();
+        let cfg = fixture_config(&workspace);
+        let mut brief = SceneBrief {
+            kind: "backfill".into(),
+            date: "2021-06-09 ~ 2021-06-11".into(),
+            workspace: workspace.clone(),
+            sources: vec![SceneSource { path: workspace, sha: sha.clone(), ..Default::default() }],
+            ..Default::default()
+        };
+        let stop = AtomicBool::new(false);
+        let empty = Queries::new(&brief, &cfg);
+        assert!(!empty.has_backfill_commits(&stop).unwrap());
+        assert!(empty.sources[0].commits.get().is_some());
+        assert!(empty.sources[0].files.get().is_none());
+
+        brief.date = "2020-06-09 ~ 2020-06-11".into();
+        let queries = Queries::new(&brief, &cfg);
+        assert!(queries.has_backfill_commits(&stop).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(queries.materialize().unwrap().sources[0].commits, vec![sha]);
+        assert!(queries.sources[0].files.get().is_none());
+    }
+
+    #[test]
     fn workspace_pages_are_lazy_and_same_named_services_use_relative_keys() {
         let mut cfg = fixture_config("prod");
         cfg.git_tools = true;
@@ -369,12 +415,66 @@ mod tests {
                 .iter()
                 .all(|s| s.commits.get().is_none() && s.files.get().is_none()));
         }
-        cfg.git_tools = false;
-        let queries = Queries::new(&brief, &cfg);
-        assert_eq!(tools(false).len(), 3);
-        assert_eq!(tools(true).len(), 6);
-        assert!(queries
-            .call("service_history", &json!({"service":"0/api"}))
-            .is_err());
+    }
+
+    #[test]
+    fn pinned_evidence_is_available_when_native_git_is_off() {
+        let dir = std::env::temp_dir().join(format!("rd pinned {}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let result = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{:?}", result);
+            String::from_utf8(result.stdout).unwrap().trim().to_owned()
+        };
+        let file = dir.join("orders.ts");
+        git(&["init", "-b", "main"]);
+        let commit = |value: u32| {
+            std::fs::write(&file, format!("export const minimumItems = {value};\n")).unwrap();
+            git(&["add", "orders.ts"]);
+            git(&["-c", "user.name=Doc", "-c", "user.email=doc@example.test", "-c", "commit.gpgsign=false", "commit", "-m", "fixture"]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let base = commit(1);
+        let pinned = commit(2);
+        let later = commit(3);
+        std::fs::write(&file, "export const minimumItems = 4;\n").unwrap();
+        let workspace = dir.to_string_lossy().into_owned();
+        let mut config = fixture_config(&workspace);
+        config.git_tools = false;
+        let brief = SceneBrief {
+            kind: "incremental".into(),
+            sources: vec![SceneSource {
+                path: workspace.clone(),
+                branch: "main".into(),
+                sha: pinned.clone(),
+                base: Some(base.clone()),
+                ..Default::default()
+            }],
+            workspace,
+            ..Default::default()
+        };
+        let queries = Queries::new(&brief, &config);
+        assert_eq!(tools().len(), 6);
+        assert_eq!(queries.call("project_overview", &json!({})).unwrap()["nativeGit"], false);
+        let read = |name: &str, sha: Option<&str>| {
+            let mut args = json!({"service":".","path":"orders.ts"});
+            if let Some(sha) = sha { args["sha"] = json!(sha); }
+            queries.call(name, &args)
+        };
+        let result = read("service_file", None).unwrap();
+        assert_eq!(result["sha"], pinned);
+        assert_eq!(result["items"][0], "1: export const minimumItems = 2;");
+        assert_eq!(read("service_file", Some(&base)).unwrap()["items"][0], "1: export const minimumItems = 1;");
+        assert!(read("service_file", Some(&later)).is_err());
+        assert!(read("service_diff", Some(&later)).is_err());
+        let diff = read("service_diff", None).unwrap().to_string();
+        assert!(diff.contains("-export const minimumItems = 1;") && diff.contains("+export const minimumItems = 2;"));
+        assert!(!diff.contains("minimumItems = 3;") && !diff.contains("minimumItems = 4;"));
+        assert_eq!(queries.call("service_history", &json!({"service":"."})).unwrap()["total"], 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

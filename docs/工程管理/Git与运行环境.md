@@ -32,11 +32,12 @@ Git IPC 的前端薄封装集中在 invocations；Rust 将 stage/unstage、commi
 
 ## 运行环境的配置与切换链
 
-`invokeSwitchRuntime` → `switch_runtime` → 阻塞线程 `switch_runtime_sync` → 读取环境快照/已发现版本 → 查找目标 → 计算变更计划 → 必要时先改系统范围 → 再写用户范围 → 广播环境变化 → 验证实际解析结果。
+`invokeSwitchRuntime` → `switch_runtime` → 阻塞线程 `switch_runtime_sync` → 读取环境快照/已发现版本 → 查找目标 → 计算变更计划 → 必要时先改系统范围 → 再写用户范围 → 同步广播环境变更 → 按注册表校验 PATH 解析结果。
 
 - 目标必须匹配已发现运行时的 path/bin_path，未发现先提示刷新或手动添加。
 - 需要提升权限时先从系统 PATH 摘除已知运行时及相关系统 HOME 项，再写用户 PATH。系统操作取消/失败时用户范围保持原样，返回 `verified=false` 与“未修改”说明。
 - 用户范围写入可能在系统范围成功后失败，此时明确提示部分已改，验证标记为 false；这不是跨注册表操作的原子事务。
+- 桌面快捷方式继承资源管理器的环境。切换返回前同步广播 `WM_SETTINGCHANGE("Environment")`，每个窗口最多等 250 毫秒。若广播调用失败，会提示用版本卡片的终端按钮验证。已有的终端和 IDE 仍使用启动时继承的环境。
 - 支持 Node/JDK/Maven/Python 的结果描述；安装下载的版本字符串先校验，下载 URL 由后端构建。
 
 证据：`src/core/store/invocations.ts@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L660-L662`、`src-tauri/src/runtime_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1781-L1879`、`src-tauri/src/runtime_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1914-L1926`、`src-tauri/src/runtime_commands.rs@3d482c7cf12e9dcedc22e3323b8b4dd78a089c58:L1970-L1979`。

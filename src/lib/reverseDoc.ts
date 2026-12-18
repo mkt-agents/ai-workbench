@@ -24,9 +24,18 @@ export interface ReverseDocSource {
   branch: string;
 }
 
+export const REVERSE_DOC_SCENES = ["baseline-atlas", "baseline", "incremental", "backfill"] as const;
+export type ReverseDocScene = (typeof REVERSE_DOC_SCENES)[number];
+
 export interface ReverseDocPromptDefaults {
   systemPrompt: string;
   qualityPrompt: string;
+  noticePrompt: string;
+  scenePrompts?: Record<ReverseDocScene, string>;
+}
+
+export function reverseDocSceneKey(scene: ReverseDocScene): string {
+  return scene === "baseline-atlas" ? "kind.baselineAtlas" : scene === "baseline" ? "kind.baselineExhaustive" : `kind.${scene}`;
 }
 
 export interface ReverseDocConfig {
@@ -42,6 +51,8 @@ export interface ReverseDocConfig {
   dshEffort: string;
   systemPrompt: string;
   qualityPrompt: string;
+  noticePrompt?: string;
+  scenePrompts?: Partial<Record<ReverseDocScene, string>>;
   qualityCheck: boolean;
   /** Harness skill name (default reverse-doc). */
   docSkill?: string;
@@ -68,6 +79,13 @@ export type ReverseDocRunRequest =
   | { kind: "backfill"; startDate: string; endDate: string };
 export type ReverseDocRunStatus = "running" | "draft" | "completed" | "failed" | "cancelled" | "discarded";
 export type ReverseDocRunAction = "cancel" | "retry" | "finish" | "discard";
+export type ReverseDocRunOutcome = "no-commits" | "seeded" | "unchanged" | "updated";
+export type ReverseDocNextAction = "generate" | "repair" | "verify" | "deliver" | "notify" | "retry";
+
+export function reverseDocResultKey(run: Pick<ReverseDocRun, "outcome" | "files" | "startedWithoutCursors">): string {
+  if (run.outcome) return run.outcome === "updated" && run.files.length ? "outcome.updatedFiles" : `outcome.${run.outcome}`;
+  return run.files.length ? "review.fileCount" : run.startedWithoutCursors ? "history.seededCursors" : "history.noChanges";
+}
 
 export interface ReverseDocResearchTask {
   id: string;
@@ -83,6 +101,11 @@ export interface ReverseDocFinding {
   impact: "business" | "maintenance" | "pending" | "note";
   evidence: string[];
   documents: string[];
+  locations?: { path: string; startLine: number; endLine: number }[];
+  disposition?: "updated" | "covered";
+  section?: string;
+  reason?: string;
+  verifiedDocuments?: string[];
 }
 
 export interface ReverseDocSessionTurn {
@@ -117,6 +140,12 @@ export interface ReverseDocRun {
   endDate?: string | null;
   sourceHeads?: Record<string, string>;
   quality?: string;
+  qualityReview?: {
+    verdict: "approved" | "blocked" | "unverified";
+    issues: string[];
+    checkedEvidence: number;
+    evidence?: string[];
+  };
   directWrite?: boolean;
   outputDirectory?: string | null;
   /** atlas | exhaustive | empty */
@@ -129,6 +158,11 @@ export interface ReverseDocRun {
   actualModel?: string;
   actualEffort?: string;
   errorKind?: string;
+  outcome?: ReverseDocRunOutcome;
+  nextAction?: ReverseDocNextAction;
+  dailyLog?: string;
+  policyId?: string;
+  customPolicy?: boolean;
   summary?: string;
   repairCount?: number;
   verifiedSources?: number;
@@ -173,6 +207,7 @@ export interface ReverseDocDetails {
   deliveries: Record<string, string>;
   results?: Record<string, string>;
   findings?: ReverseDocFinding[];
+  sources?: { path: string; branch: string; sha: string; base?: string | null }[];
   legacyAnalysis?: Record<string, string>;
 }
 
