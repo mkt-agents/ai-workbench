@@ -38,9 +38,10 @@
   },
   "desk": {
     "lockedSources": "Finish the active run before changing sources, branches or the output directory.",
-    "resetHint": "Clear checkpoints while keeping the baseline, documents and run history. The next incremental run only records the current commits. Use date backfill for earlier changes.",
-    "seed": "Set checkpoints",
-    "seedHint": "Record current source commits. Use date backfill for earlier changes.",
+    "resetHint": "Clear checkpoints while keeping the baseline, documents and run history. The next incremental run regenerates documentation from the last 7 days of commits. Use date backfill for earlier changes.",
+    "seed": "Update now",
+    "seedHint": "Update affected documentation from the last 7 days of commits. Use date backfill for earlier changes.",
+    "lookbackHint": "With no checkpoints, update affected documentation from the last 7 days of commits.",
     "rebuild": "Rebuild baseline",
     "modelCheck": "Check your model settings before generating documents.",
     "selectModel": "Choose model",
@@ -61,10 +62,11 @@
     "verified": "Sources verified {{done}} / {{total}}",
     "repairs": "Revisions {{count}}",
     "pendingFiles": "File diffs will be available after the run.",
-    "removedDraft": "The legacy draft was removed.",
+    "removedDraft": "The legacy draft is no longer available.",
     "search": "Search file paths",
     "noMatch": "No matching files.",
     "noCoverage": "No coverage data for this run.",
+    "coverageKept": "Source coverage check did not pass. Documents were kept.",
     "noQuality": "No quality report for this run.",
     "noLogs": "No logs for this run.",
     "tabs": {
@@ -124,15 +126,25 @@
     "noRuns": "No runs yet", "off": "Off", "waiting": "Waiting", "configureSchedule": "Configure scheduled updates", "scheduledWrite": "Writes to the docs folder", "scheduleNeedsBaseline": "Starts after baseline setup"
   },
   "status": {
-    "ready": "Ready", "uninitialized": "Needs baseline", "running": "Running", "draft": "Legacy draft pending", "completed": "Completed", "failed": "Failed", "cancelled": "Cancelled", "discarded": "Closed"
+    "ready": "Ready", "uninitialized": "Needs baseline", "running": "Running", "draft": "Legacy draft pending", "completed": "Completed", "failed": "Failed", "review-pending": "Review pending", "delivery-pending": "Delivery pending", "cancelled": "Cancelled", "discarded": "Closed"
+  },
+  "quality": {
+    "awaitingTitle": "Documents written, review pending",
+    "awaitingDelivery": "Documents written, delivery can resume",
+    "disabled": "Independent review is off. Run and delivery settings still apply.",
+    "resumeReview": "Independent review is incomplete. Resume review with the saved documents without regenerating them.",
+    "resumeWithoutReview": "Independent review is off. Resume to check the saved document snapshot and proceed according to your delivery settings."
   },
   "kind": { "baseline": "Full baseline", "baselineAtlas": "Overview baseline", "baselineExhaustive": "Exhaustive baseline", "incremental": "Incremental update", "backfill": "Date-range backfill" },
   "run": { "title": "Generate documentation", "baselineGroup": "Build a baseline", "updateGroup": "Update documentation", "running": "A run is in progress", "blocked": "Retry or close the current run first.", "delivering": "Sending the previous run’s notification.", "baselineHint": "Build an initial overview organized by business domain.", "baselineExhaustiveHint": "Explore source repositories in depth for broader coverage.", "incrementalHint": "Update documentation for changes since the last checkpoint.", "backfillHint": "Choose a past date range to fill documentation gaps." },
   "scope": {
+    "committedOnly": "Only committed code on the selected source branches is analyzed. You don't need to commit local edits first.",
     "baseline_one": "Explore {{count}} source repository",
     "baseline_other": "Explore {{count}} source repositories",
     "incremental_one": "Check {{count}} source repository for changes since its checkpoint",
     "incremental_other": "Check {{count}} source repositories for changes since their checkpoints",
+    "lookback_one": "Check the last 7 days of commits in {{count}} source repository",
+    "lookback_other": "Check the last 7 days of commits in {{count}} source repositories",
     "seed_one": "Record the current revision of {{count}} source repository",
     "seed_other": "Record the current revisions of {{count}} source repositories",
     "backfill_one": "Check commits in {{count}} source repository for the selected dates",
@@ -144,7 +156,7 @@
   "nextAction": { "generate": "Resume generation", "repair": "Continue revision", "verify": "Resume review only", "deliver": "Continue delivery", "notify": "Retry failed notifications", "retry": "Retry run" },
   "history": {
     "task": "Task", "status": "Status", "time": "Run time", "duration": "Duration", "changes": "Document changes",
-    "completedTask": "{{task}} completed", "seedHint": "Tracking starts at the current commit. Use date backfill for earlier changes.",
+    "completedTask": "{{task}} completed", "seedHint": "No commits in the last 7 days needed a documentation update. Tracking starts at the current commit. Use date backfill for earlier changes.",
     "title": "Run history", "empty": "Past runs and their results will appear here.", "noChanges": "No changes", "seededCursors": "Checkpoints recorded", "filterLabel": "Filter runs by status",
     "filters": { "all": "All", "completed": "Completed", "failed": "Failed", "unfinished": "Open" },
     "filterEmpty": "No runs match this status."
@@ -152,17 +164,18 @@
   "action": {
     "chooseFolder": "Choose workspace folder", "useCurrentRepo": "Use current Git repository", "addWorkspace": "Add workspace", "removeWorkspace": "Remove workspace", "settings": "Project settings",
     "baseline": "Generate overview baseline", "baselineExhaustive": "Generate exhaustive baseline", "incremental": "Update now", "backfill": "Backfill by date", "startBackfill": "Start backfill",
-    "cancel": "Cancel run", "retry": "Retry run", "discard": "Close run", "finish": "Write legacy draft", "review": "View legacy draft", "details": "View details", "back": "Back to workbench",
+    "cancel": "Cancel run", "retry": "Retry run", "discard": "Close run", "discarding": "Closing run…", "finish": "Write legacy draft", "review": "View legacy draft", "details": "View details", "back": "Back to workbench",
     "resetCursors": "Reset checkpoints", "workspaceActions": "More workspace actions",
     "refresh": "Refresh", "close": "Close", "save": "Save settings", "addSource": "Add repository", "removeSource": "Remove {{path}}", "clearWebhook": "Remove URL", "keepWebhook": "Keep URL"
   },
   "backfill": { "hint": "Include source commits from the start date through the end date. Backfill updates local documents and keeps the incremental checkpoint.", "start": "Start date", "end": "End date", "invalid": "Choose an end date on or after the start date.", "quickDates": "Quick date ranges", "recent": "Last", "days_one": "{{count}} day", "days_other": "{{count}} days", "quickHint_one": "Last {{count}} day, including today, using your local date", "quickHint_other": "Last {{count}} days, including today, using your local date" },
   "review": {
-    "qualityVerdict": { "approved": "Review passed", "blocked": "Review blocked", "unverified": "Not verified" },
+    "qualityVerdict": { "approved": "Review passed", "blocked": "Review blocked", "unverified": "Not verified", "skipped": "Independent review skipped" },
     "qualityEvidence": "Review evidence",
     "qualityEvidenceCount_one": "{{count}} piece of evidence checked",
     "qualityEvidenceCount_other": "{{count}} pieces of evidence checked",
     "savedDraft": "Legacy draft is in a temporary folder", "openDraftDirectory": "Open draft folder", "savedDocuments": "Documents written to the documentation repository", "outputFolder": "Documentation folder", "openOutputDirectory": "Open documentation folder", "qualityKept": "The quality check failed. You can still inspect the generated files in the documentation folder.",
+    "discarding": "Saving the closed status. Please wait.", "discardedDocuments": "This run is closed. Documents already written have been kept.",
     "draftTitle": "Legacy draft", "resultTitle": "Latest generation result", "runningTitle": "Run in progress", "runTitle": "Run details", "draftHint": "Review the legacy draft diff before writing it to the documentation folder.",
     "retryHint": "Retry to resume saved batches, or close this run to start a new one.",
     "fileCount_one": "{{count}} file", "fileCount_other": "{{count}} files", "loadingDiff": "Loading file diff…", "emptyDiff": "No line changes in this file.",
@@ -178,6 +191,11 @@
     "dailyLog": "Daily log:",
     "blocker": { "coverage": "View source coverage", "quality": "View quality check" },
     "pushFailed": "The documentation commit is still local. Open Code Repositories to check the remote and push it manually.",
+    "protectedDocuments_one": "Skipped {{count}} path with pre-existing uncommitted changes.",
+    "protectedDocuments_other": "Skipped {{count}} paths with pre-existing uncommitted changes.",
+    "protectedLocalOnly_one": "One documentation path already has uncommitted changes. This run leaves it untouched and won't commit or push automatically.",
+    "protectedLocalOnly_other": "{{count}} documentation paths already have uncommitted changes. This run leaves them untouched and won't commit or push automatically.",
+    "localOnly": "Generated documents were saved locally. To preserve existing edits, this run did not commit or push. Review and commit manually.",
     "publishFailed": "The documentation is still local. Open Code Repositories to check the changes and the remote.",
     "openCodeRepo": "Open Code Repositories",
     "notify": "Notifications · {{status}}", "push": "Push · {{status}}", "evidence": "Source revisions and quality check",
@@ -193,12 +211,12 @@
   "phase": {
     "queued": "Waiting to start", "prepare": "Preparing the workspace", "workspace": "Preparing the workspace", "collect": "Collecting source changes", "generate": "Generating documentation", "agent": "Generating documentation", "quality": "Checking draft quality", "draft": "Preparing documentation", "publish": "Writing documentation", "write": "Writing documentation", "notify": "Sending notifications"
   },
-  "delivery": { "ok": "Succeeded", "fail": "Failed", "not-run": "Not sent", "not-pushed": "Not pushed", "disabled": "Off", "skipped": "Skipped", "success": "Sent", "succeeded": "Sent", "sent": "Sent", "pushed": "Pushed", "failed": "Failed", "pending": "Pending", "not_requested": "Off", "not_configured": "Off" },
+  "delivery": { "ok": "Succeeded", "fail": "Failed", "not-run": "Not sent", "not-pushed": "Not pushed", "local-only": "Kept locally", "disabled": "Off", "skipped": "Skipped", "success": "Sent", "succeeded": "Sent", "sent": "Sent", "pushed": "Pushed", "failed": "Failed", "pending": "Pending", "not_requested": "Off", "not_configured": "Off" },
   "confirm": {
     "remove": { "title": "Remove this workspace?", "body": "{{name}}\n{{repoPath}}\n\nScheduled updates will stop. Your local repository, documentation, drafts, and run history will be kept. Add the same repository again to restore the workspace." },
     "finish": { "title": "Write this legacy draft to the documentation folder?", "body": "{{repoPath}}\n{{docDir}}\nThe legacy draft will be written to this local folder." },
-    "discard": { "title": "Close this run?", "body": "The run will stop waiting for a retry. Files already written to the documentation folder will be kept.", "legacyBody": "The run will stop waiting for action, and the temporary draft will be removed." },
-    "resetCursors": { "title": "Reset collection checkpoints?", "body": "Clears each source’s incremental checkpoint and keeps the baseline-ready flag. The next “Update now” run will recollect change hints so you can retest. Written docs and run history are unchanged." }
+    "discard": { "title": "Close this run?", "body": "The run will stop waiting for a retry. Files already written to the documentation folder will be kept.", "legacyBody": "The run will stop waiting for action. The temporary draft will be cleaned up in the background." },
+    "resetCursors": { "title": "Reset collection checkpoints?", "body": "Clears each source’s incremental checkpoint and keeps the baseline-ready flag. The next “Update now” run regenerates documentation from the last 7 days of commits. Written docs and run history are unchanged." }
   },
   "settings": {
     "discardTitle": "Discard unsaved project settings?",
@@ -230,11 +248,8 @@
     "tianjiCapabilities": "AI Hub uses a model from Model Gallery with the documentation skill, read-only Git and selected MCP tools.",
     "parallel": "Allow autonomous research delegation",
     "parallelHint": "The lead agent can delegate up to three parallel read-only tasks. Only the lead agent updates documents.",
+    "viewBuiltinTools": "View built-in tools for this task",
     "projectMcp": "MCP servers for this project",
-    "checkTools": "Check read-only tools",
-    "noneSelected": "No servers selected. This project uses no additional MCP tools.",
-    "toolsHint": "Starts the selected servers to list their tools.",
-    "noTools": "No read-only tools available.",
     "autoRepair": "Automatic repair",
     "repairHint": "Try up to two repairs for coverage or quality issues.",
     "frequency": "Frequency",
@@ -262,10 +277,10 @@
     "scenePromptsUnavailable": "This version does not provide scene policies.",
     "promptTabs": "Prompt settings", "qualityPromptHint": "Used to check generated documents after saving. Supports {doc_dir}, {files}, {summary}, and {coverage}. Evidence lists and the review result format are added at runtime.", "qualityPromptDisabled": "You can edit and save now. Enable document quality checks to apply this prompt.",
     "noticePromptHint": "When group notifications are configured, AI Hub and DeepSeek Harness use this prompt to write the feature list. Edit the example row, evidence scope, item types, and output instructions. The app adds the heading but does not append the default rules. Delivery still requires four fields and a valid type for the scene, and sends at most 10 business items. Clear or restore the prompt and save to use the built-in version.",
-    "promptHint": "Supports {doc_dir}, {branch}, {files} and other variables. Clear to use the built-in prompt.", "defaultPrompt": "Clear to use the built-in prompt", "qualityHint": "New runs require an independent review before delivery. Files are kept if review is disabled or does not pass; enable review to resume.",
+    "promptHint": "Supports {doc_dir}, {branch}, {files} and other variables. Clear to use the built-in prompt.", "defaultPrompt": "Clear to use the built-in prompt", "qualityHint": "When on, independent review must pass before delivery. When off, delivery and notification settings still apply without review.",
     "docSkillHint": "Project .ai-workbench/skills or built-in reverse-doc.",
     "gitToolsHint": "Controls Tianji git_read and DSH Git MCP only. Pinned source, diffs and history are still available.",
-    "mcpHint": "Attach read-only tools from the selected servers.",
+    "mcpHint": "Use only read-only tools from the selected servers. Check an MCP server in Capability Center to see its tool list.",
     "promptBuiltIn": "Built-in version", "promptCustom": "Custom version", "promptRestore": "Restore built-in", "promptLoading": "Loading built-in prompts…",
     "promptPreview": "Using an earlier built-in prompt. Compare versions",
     "promptPrevious": "Current version",
@@ -274,7 +289,7 @@
     "promptApply": "Apply new version",
     "promptLoadFailed": "Could not load built-in prompts.", "promptRetry": "Retry", "promptTooLong": "Each prompt supports up to {{count}} characters. Shorten it before saving.",
     "scheduleHint": "Runs while AI Workbench is open and updates local documents.", "cronHint": "Five fields in order: minute, hour, day, month, weekday.", "scheduleRequired": "Choose a daily time or enter a cron expression.",
-    "autoPushHint": "When documents change, commit only the documentation folder on the current branch, then push to origin. Off by default so changes stay uncommitted. If push fails, the local commit is kept and checkpoints still advance.",
+    "autoPushHint": "Off by default. When enabled, only this run's document changes are committed and pushed. If the documentation folder already has uncommitted changes, generation still runs, but nothing is committed or pushed automatically. If push fails, the local commit is kept.",
     "notifications": "Run notifications", "webhookHint": "Add webhook URLs for channels that should receive a notification when a run finishes.",
     "webhookSaved": "URL saved", "webhookReplace": "Enter a replacement URL", "webhookRemoved": "Removed on save",
     "webhookTest": "Test", "webhookTestLabel": "Test {{channel}} Webhook", "webhookTestHint": "Testing sends a message to the group. You can test a new URL or the saved URL directly.",
@@ -282,6 +297,6 @@
     "webhookTestFailed": "Test failed. Check the URL and bot configuration.", "webhookTest_cancelled": "Test cancelled. A message already sent may still arrive."
   },
   "webhook": { "wecom": "WeCom", "feishu": "Feishu", "dingtalk": "DingTalk" },
-  "error": { "load": "Could not load documentation projects.", "action": "The action could not be completed.", "diff": "Could not load the file diff." },
+  "error": { "load": "Could not load documentation projects.", "action": "The action could not be completed.", "discard": "Could not close the run: {{reason}}", "diff": "Could not load the file diff." },
   "notice": { "saved": "Project settings saved.", "discarded": "Run closed.", "removed": "Workspace removed.", "cursorsReset": "Checkpoints cleared. You can run an incremental update again." }
 }

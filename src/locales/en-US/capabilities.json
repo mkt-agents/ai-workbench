@@ -57,6 +57,44 @@
     "connector": "A connection to a business service",
     "mcp": "Tools provided by a local process"
   },
+  "reverseDocBuiltin": {
+    "title": "Built-in reverse engineering tools",
+    "referenceTitle": "Runtime tool reference",
+    "overview_one": "Reverse engineering · {{count}} tool",
+    "overview_other": "Reverse engineering · {{count}} tools",
+    "toolCount_one": "{{count}} tool",
+    "toolCount_other": "{{count}} tools",
+    "matchLabel": "Tool reference matches",
+    "accessTitle": "Tool permissions",
+    "provision": "The host provides tools by role for each run. No setup is needed.",
+    "lead": "Lead agent",
+    "writeScope": "Can write only to the assigned document directory",
+    "observers": "Research & review",
+    "readScope": "Read-only; cannot edit documents",
+    "index": "Browse tools by purpose",
+    "groups": {
+      "evidence": "Evidence from pinned revisions",
+      "research": "Research delegation",
+      "documents": "Document reading and writing",
+      "quality": "Independent quality review"
+    },
+    "purposes": {
+      "evidence": "Find evidence in the source revisions pinned for the task.",
+      "research": "Delegate read-only investigations and collect findings.",
+      "documents": "Read document checkpoints and update Markdown files.",
+      "quality": "Verify evidence and check documents for unresolved issues."
+    },
+    "roles": { "writer": "Lead writer", "reader": "Read-only researcher", "reviewer": "Independent reviewer" },
+    "conditions": {
+      "always": "Available whenever the listed role is active",
+      "parallel": "Parallel research is enabled",
+      "tracked": "The host has assigned this document task to the current lead agent",
+      "portal": "Lead writer only, during a tracked writing or repair turn with portal sync enabled"
+    },
+    "separator": ", ",
+    "roleLabel": "Available to {{roles}}",
+    "conditionLabel": "When available: {{condition}}"
+  },
   "addActions": {
     "skill": "New skill",
     "import-skill": "Import skill file",
@@ -145,6 +183,7 @@
   "picker": {
     "manage": "Manage capabilities",
     "unavailable": "{{name}} is unavailable. Choose another capability or check it in Capability Center.",
+    "unavailableReason": "{{name}}: {{reason}}. Choose a replacement above or manage it in Capability Center.",
     "empty": "No capabilities available. Add one in the capability center.",
     "missing": "This capability is missing. Select a replacement or remove the reference.",
     "unbind": "Remove reference"
@@ -261,7 +300,14 @@
       "args": "Arguments",
       "argsHint": "Use command-line syntax. Quote paths containing spaces.",
       "checkHint": "A manual test starts the service and runs initialize and tools/list. It lists tools without calling them.",
-      "toolsHint": "Only tools returned by the most recent successful test are shown. Test again after changing the configuration.",
+      "unchecked": "Use Test and list tools in Configuration to inspect this service.",
+      "failed": "This check could not retrieve the tool list.",
+      "declaredTools": "Tools declared by the service ({{count}})",
+      "readonlyTools": "Read-only tools for reverse engineering",
+      "readonlyToolsCount": "Read-only tools for reverse engineering ({{count}})",
+      "permissionHint": "The host checks the project’s binding and the service’s read-only declaration again at execution time.",
+      "noReadonlyTools": "None of the declared tools qualified for reverse engineering in this check.",
+      "legacyCheck": "This older check did not record read-only eligibility. Test the service again in Configuration.",
       "import": "Import MCP JSON",
       "chooseImport": "Service to import",
       "importOneHint": "Only the selected entry is imported. Save it before importing another service."

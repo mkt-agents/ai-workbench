@@ -4,8 +4,8 @@ import { Check, ChevronRight, Columns2, Copy, Cpu, FileDiff, FolderOpen, Loader2
 import { invocations } from "../../core/store/invocations";
 import { useInvokeErrorTranslator } from "../../hooks/useInvokeError";
 import {
-  formatReverseDocDate, formatReverseDocDuration, reverseDoc, reverseDocResultKey, reverseDocRunDurationMs, reverseDocRunKindKey,
-  formatReverseDocDshModel, type ReverseDocDetails, type ReverseDocProgress, type ReverseDocRun, type ReverseDocRunAction,
+  formatReverseDocDate, formatReverseDocDuration, isAwaitingReverseDocReview, reverseDoc, reverseDocDisplayStatus, reverseDocResultKey, reverseDocRunDurationMs, reverseDocRunKindKey,
+  formatReverseDocDshModel, reverseDocCoverageIssue, type ReverseDocDetails, type ReverseDocProgress, type ReverseDocRun, type ReverseDocRunAction,
 } from "../../lib/reverseDoc";
 import { useDiffView, type DiffMode } from "../git/useDiffView";
 import ReverseDocResearch, { ResearchPreview, SessionStatus } from "./ReverseDocResearch";
@@ -266,15 +266,18 @@ function Coverage({ run, details }: { run: ReverseDocRun; details: ReverseDocDet
   );
 }
 
-export default function ReverseDocRunReview({ projectId, run, busy, actionsBlocked, compact, onAction, onDetails, initialTab,
-  progress, onChangeModel, onOpenRepo, onRefreshModels, refreshingCatalog, catalogMessage }: {
+export default function ReverseDocRunReview({ projectId, run, busy, ending, discardError, actionsBlocked, compact, onAction, onDetails, initialTab,
+  progress, onChangeModel, onOpenRepo, onRefreshModels, refreshingCatalog, catalogMessage, qualityDisabled }: {
   projectId: string;
   run: ReverseDocRun;
   busy: boolean;
+  ending: boolean;
+  discardError: string;
+  qualityDisabled: boolean;
   actionsBlocked: boolean;
   compact: boolean;
   progress: ReverseDocProgress | null;
-  onAction: (action: ReverseDocRunAction) => void;
+  onAction: (action: ReverseDocRunAction, trigger?: HTMLButtonElement) => void;
   initialTab?: ReverseDocReviewTab;
   onDetails?: (trigger: HTMLButtonElement, section?: ReverseDocReviewTab) => void;
   onChangeModel: (trigger: HTMLButtonElement) => void;
@@ -301,18 +304,23 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
   const isDraft = run.status === "draft" && !direct;
   const running = run.status === "running";
   const completed = run.status === "completed";
+  const discarded = run.status === "discarded";
   const notifyFailed = completed && run.notifyStatus === "fail";
   const pushFailed = completed && (run.pushStatus === "fail" || run.pushStatus === "failed");
   const pending = completed && run.notifyStatus === "pending";
   const retry = run.nextAction ?? (notifyFailed || canRetry ? "retry" : undefined);
+  const skipOnResume = qualityDisabled && retry === "verify";
   const blocker = blockingTab(run);
+  const awaitingReview = isAwaitingReverseDocReview(run);
+  const displayStatus = reverseDocDisplayStatus(run, qualityDisabled);
   const disabled = busy || actionsBlocked || pending;
   const modelFailure = run.status === "failed" && (run.errorKind === "model" || (!run.errorKind &&
     /所选模型不在|应用模型失败|模型不可用|模型没有可用的密钥|unknown model option|model unavailable/i.test(run.detail)));
   const revision = run.status === "failed" && !modelFailure && (run.phase === "quality" || run.errorKind === "quality" || run.errorKind === "coverage");
   const label = completed ? t("review.resultTitle") : running ? t("review.runningTitle") : isDraft ? t("review.draftTitle")
-    : modelFailure ? t("desk.modelError") : revision ? t("desk.revision") : t("desk.task");
+    : skipOnResume ? t("quality.awaitingDelivery") : awaitingReview ? t("quality.awaitingTitle") : modelFailure ? t("desk.modelError") : revision ? t("desk.revision") : t("desk.task");
   const failureParts = canRetry && !modelFailure && splitBatchFailureDetail(run.detail || "");
+  const coverageIssue = compact && canRetry ? reverseDocCoverageIssue(run) : undefined;
   const durationMs = running || run.finishedAt ? reverseDocRunDurationMs(run, nowMs) : null;
   const savedDraft = !direct && (isDraft || canRetry) && run.files.length > 0;
   const directory = run.outputDirectory || resolvedDirectory;
@@ -375,6 +383,12 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
   </button>;
   const seeded = run.outcome === "seeded" || (!run.outcome && run.startedWithoutCursors && !run.files.length);
   const description = seeded ? t("history.seedHint") : summary || run.detail;
+  const protectedDocuments = run.protectedDocumentCount ?? 0;
+  const localOnly = run.pushStatus === "local-only";
+  const protectionNotice = protectedDocuments > 0 && t(
+    localOnly ? "review.localOnly" : running && run.autoPush ? "review.protectedLocalOnly" : "review.protectedDocuments",
+    { count: protectedDocuments },
+  );
   const openDiff = (path: string) => {
     setSelectedFile(path);
     setTab("files");
@@ -394,11 +408,13 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
           <div className="rd-review-meta">
             <h3>{t("history.completedTask", { task: t(reverseDocRunKindKey(run)) })}</h3>
             <span>{t(reverseDocResultKey(run), { count: run.files.length })}</span>
+            {run.qualityReview?.verdict === "skipped" && <span>{t("review.qualityVerdict.skipped")}</span>}
             {!!run.findingCount && <span>{t("research.findings", { count: run.findingCount })}</span>}
             <time dateTime={timestamp}>{formatReverseDocDate(timestamp, language)}</time>
             {durationMs !== null && <span>{t("review.duration", { duration: formatReverseDocDuration(durationMs) })}</span>}
           </div>
           {description && <p title={description}>{description}</p>}
+          {protectionNotice && <p className="rd-muted" title={protectionNotice}>{protectionNotice}</p>}
           {delivery}
           {directoryError && <div className="rd-error" role="alert">{directoryError}</div>}
         </div>
@@ -407,11 +423,11 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
     );
   }
   return (
-    <section className={compact ? "card rd-review rd-review-summary" : "rd-review"} aria-label={label} data-status={run.status}>
+    <section className={compact ? "card rd-review rd-review-summary" : "rd-review"} aria-label={label} data-status={displayStatus}>
       <div className="rd-section-heading">
         {compact && <div className="rd-review-heading">
           <h3><FileDiff size={16} />{label}</h3>
-          <span className="rd-status" data-status={run.status}>{t(`status.${run.status}`)}</span>
+          <span className="rd-status" data-status={displayStatus}>{t(`status.${displayStatus}`)}</span>
         </div>}
         <div className="rd-actions">
           {modelFailure && <button type="button" className="btn btn-primary" aria-haspopup="dialog" disabled={disabled || refreshingCatalog} onClick={(event) => onChangeModel(event.currentTarget)}>
@@ -422,17 +438,27 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
           </button>}
           {retry && <button type="button" className={modelFailure || notifyFailed ? "btn btn-secondary btn-small" : "btn btn-primary"}
             disabled={disabled || refreshingCatalog} onClick={() => onAction("retry")}>
-            <RefreshCw size={14} />{t(`nextAction.${retry}`, { defaultValue: t("action.retry") })}
+            <RefreshCw size={14} />{t(skipOnResume ? "nextAction.deliver" : `nextAction.${retry}`, { defaultValue: t("action.retry") })}
           </button>}
           {compact && blocker && onDetails && <button type="button" className="btn btn-secondary btn-small" aria-haspopup="dialog"
             onClick={event => onDetails(event.currentTarget, blocker)}>{t(`review.blocker.${blocker}`)}</button>}
           {running && phase !== "publish" && run.phase !== "publish" && <button type="button" className="btn btn-secondary" disabled={disabled} onClick={() => onAction("cancel")}><Square size={13} />{t("action.cancel")}</button>}
-          {isDraft && <button type="button" className="btn btn-primary" disabled={disabled} onClick={() => onAction("finish")}><Check size={15} />{t("action.finish")}</button>}
+          {isDraft && <button type="button" className="btn btn-primary" aria-haspopup="dialog" disabled={disabled}
+            onClick={(event) => onAction("finish", event.currentTarget)}><Check size={15} />{t("action.finish")}</button>}
           {compact && (completed || run.files.length > 0) && openFolder}
           {detailsButton}
-          {(isDraft || canRetry) && <button type="button" className="btn btn-ghost btn-small" disabled={disabled} onClick={() => onAction("discard")}><X size={13} />{t("action.discard")}</button>}
+          {(isDraft || canRetry) && <button type="button" className="btn btn-ghost btn-small" aria-haspopup="dialog" aria-busy={ending}
+            disabled={disabled} onClick={(event) => onAction("discard", event.currentTarget)}>
+            {ending ? <Loader2 size={13} className="spin" /> : <X size={13} />}{t(ending ? "action.discarding" : "action.discard")}
+          </button>}
         </div>
       </div>
+      {ending && <p className="rd-muted" role="status">{t("review.discarding")}</p>}
+      {discardError && !discarded && <p className="rd-alert" role="alert">{t("error.discard", { reason: discardError })}</p>}
+      {(skipOnResume || awaitingReview || run.qualityReview?.verdict === "skipped") && <p className="rd-muted" role="status">
+        {t(skipOnResume ? "quality.resumeWithoutReview" : awaitingReview ? "quality.resumeReview" : "review.qualityVerdict.skipped")}
+      </p>}
+      {!compact && discarded && <p className="rd-muted" role="status">{t(direct ? "review.discardedDocuments" : "notice.discarded")}</p>}
       <div className="rd-review-meta">
         <b>{t(reverseDocRunKindKey(run))}</b>
         <time dateTime={timestamp}>{formatReverseDocDate(timestamp, language)}</time>
@@ -451,6 +477,7 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
         {!!run.repairCount && <span>{t("desk.repairs", { count: run.repairCount })}</span>}
       </div>
       {delivery}
+      {protectionNotice && <p className="rd-muted" role="status">{protectionNotice}</p>}
       {pushFailed && <div className="rd-actions">
         <span className="rd-muted">{t(run.commitSha ? "review.pushFailed" : "review.publishFailed")}</span>
         <button type="button" className="btn btn-secondary btn-small" onClick={onOpenRepo}>{t("review.openCodeRepo")}</button>
@@ -473,13 +500,16 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
         {!details && !readError && <p className="rd-muted" role="status">{t("loading")}</p>}
       </>}
       {tab === "overview" && <>
-        {modelFailure ? <div className="rd-run-detail-block">
+        {!awaitingReview && (modelFailure ? <div className="rd-run-detail-block">
           <p className="rd-muted">{t("desk.modelHint")}</p>
           {catalogMessage && <p className="rd-muted" role="status">{catalogMessage}</p>}
+        </div> : coverageIssue ? <div className="rd-run-detail-block" role="alert">
+          <p className="rd-muted">{t("desk.coverageKept")}</p>
+          <p className="rd-run-detail">{coverageIssue}</p>
         </div> : failureParts ? <div className="rd-run-detail-block">
           <p className="rd-run-detail">{failureParts.headline}</p>
           {failureParts.reason && <p className="rd-run-detail">{failureParts.reason}</p>}
-        </div> : !running && (description || run.detail) && <p className="rd-run-detail">{canRetry ? run.detail || summary : description}</p>}
+        </div> : !running && !discarded && (description || run.detail) && <p className="rd-run-detail">{canRetry ? run.detail || summary : description}</p>)}
         {canRetry && run.detail && <TechnicalDetails key={run.detail} detail={run.detail} />}
         {!compact && <>
           {run.dailyLog && <p className="rd-run-detail">{t("review.dailyLog")}{" "}
@@ -490,7 +520,7 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
           {showDirectory && directory && <div className="rd-output-location">
             <div className="rd-output-location-copy">
               <b><FolderOpen size={14} />{t(savedDraft ? "review.savedDraft" : run.files.length ? "review.savedDocuments" : "review.outputFolder")}</b>
-              {revision && direct && run.files.length > 0 && <p>{t("review.qualityKept")}</p>}
+              {revision && !awaitingReview && direct && run.files.length > 0 && <p>{t("review.qualityKept")}</p>}
               <code title={directory}>{directory}</code>
             </div>
             {openFolder}
@@ -509,7 +539,7 @@ export default function ReverseDocRunReview({ projectId, run, busy, actionsBlock
       {tab === "quality" && run.qualityReview && <section aria-label={t("review.qualityEvidence")}>
         <div className="rd-review-meta">
           <b>{t(`review.qualityVerdict.${run.qualityReview.verdict}`)}</b>
-          <span>{t("review.qualityEvidenceCount", { count: run.qualityReview.checkedEvidence })}</span>
+          {run.qualityReview.verdict !== "skipped" && <span>{t("review.qualityEvidenceCount", { count: run.qualityReview.checkedEvidence })}</span>}
         </div>
         {!!run.qualityReview.issues.length && <ul>{run.qualityReview.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul>}
         {!!run.qualityReview.evidence?.length && <details>

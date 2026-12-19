@@ -1,6 +1,5 @@
 //! Engine scene checkpoints, source evidence and UI progress.
 use super::*;
-use crate::db_commands::SqlRow;
 use chrono::TimeZone;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -85,48 +84,6 @@ pub(super) fn migrate_mcp_selection(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
-}
-
-pub(super) fn selected_rows(rows: Vec<SqlRow>, ids: &[String]) -> Vec<SqlRow> {
-    rows.into_iter()
-        .filter(|r| {
-            r.columns
-                .get("id")
-                .and_then(|v| v.as_str())
-                .is_some_and(|id| ids.iter().any(|s| s == id))
-                && r.columns
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|s| {
-                        !matches!(
-                            crate::mcp::sanitize_name(s).as_str(),
-                            "docgen_git" | "docgen_research"
-                        )
-                    })
-        })
-        .collect()
-}
-
-pub(super) async fn tools(
-    app: &AppHandle,
-    ids: Vec<String>,
-) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let rows =
-        crate::db_commands::db_load(app.state(), crate::db_commands::DbTable::McpServers).await?;
-    tokio::task::spawn_blocking(move || {
-        let mut by_server = BTreeMap::new();
-        for row in selected_rows(rows, &ids) {
-            let id = get_model_text(&row.columns, "id");
-            if let Some(spec) = mcp_specs_from_rows(vec![row]).pop() {
-                if let Ok(tools) = crate::mcp::docgen_tool_names(&spec) {
-                    by_server.insert(id, tools);
-                }
-            }
-        }
-        by_server
-    })
-    .await
-    .map_err(|e| e.to_string())
 }
 
 pub(super) fn schedule_preview(time: String, cron: String) -> Result<Vec<String>, String> {
@@ -517,6 +474,12 @@ fn assess(brief: &SceneBrief, summary: &str, findings: &[research::Finding]) -> 
     let mut blocked = HashSet::new();
     for finding in findings {
         let topic = &finding.topic;
+        if finding.impact == "pending" {
+            let services = finding.services.join("、");
+            issues.push(format!("「{topic}」{services} 待核实：{}", finding.conclusion));
+            blocked.extend(finding.services.iter().cloned());
+            continue;
+        }
         let (proofs, invalid) = if finding.impact == "business" {
             finding_proofs(brief, finding, &mut counts)
         } else {
@@ -551,10 +514,6 @@ fn assess(brief: &SceneBrief, summary: &str, findings: &[research::Finding]) -> 
                         issues.push(format!("「{topic}」缺少 {key} 的有效源码依据"));
                         blocked.insert(key);
                     }
-                }
-                "pending" => {
-                    issues.push(format!("「{topic}」{key} 待核实：{}", finding.conclusion));
-                    blocked.insert(key);
                 }
                 _ => {}
             }
@@ -648,6 +607,13 @@ fn check_run(
     mut markdown: impl FnMut(&str) -> Result<String, String>,
 ) -> Assessment {
     let mut result = assess(brief, summary, &run.research.findings);
+    if run.missing_portal_sync(&docs.changed) {
+        let path = format!("{}/index.html", run.config.doc_dir);
+        result.issues.push(format!("子文档已更新，需用 document_sync_portal 将本版日志同步到 {path}；仅更新研究记录不足以交付。"));
+    }
+    if let Some(error) = run.latest_documents.as_ref().and_then(|snapshot| snapshot.check_portal_source().err()) {
+        result.issues.push(error);
+    }
     if run.scene_prompt.is_some() {
         let mut handled = HashSet::new();
         for item in &run.research.findings {
@@ -729,6 +695,21 @@ fn finish_turn(run: &mut Run, quality: bool) {
 
 fn notes(run: &Run) -> String {
     let mut notes = String::new();
+    if let Some(brief) = &run.scene_brief {
+        if brief.regen_start.is_some()
+            || (brief.lookback_days.is_some() && !run.started_without_cursors)
+        {
+            notes.push_str("上次写出的文档已被恢复。请按本次列出的历史提交重新核对，并把缺失或回退的说明写回文档。群通知功能清单要列出这些提交对应的功能与规则变化；只有核实后确实没有业务变化时才写「无」。\n");
+        } else if brief.lookback_days.is_some() {
+            notes.push_str("本轮采集点为空，变更范围是各来源最近 7 个本地日、且当前固定提交可达的提交。群通知功能清单按该范围列出功能与规则变化。\n");
+        }
+    }
+    if !run.protected_documents.is_empty() {
+        notes.push_str("运行前已有未提交的文档必须保持原样。document_read 返回 writable=false 时，只可参考，不得修改；把需要补齐的业务内容写到不冲突的文档中。\n");
+        if run.protects_document(&format!("{}/index.html", run.config.doc_dir)) {
+            notes.push_str("现有 index.html 有未提交改动，本轮跳过门户同步，不要另外写入或声称已同步。\n");
+        }
+    }
     if run.pending_repair.is_empty()
         && (!run.analysis.is_empty()
             || !run.research.results.is_empty()
@@ -737,10 +718,16 @@ fn notes(run: &Run) -> String {
         notes.push_str("已有研究记录可用 research_results 按需查询，旧笔记见 legacy。\n");
     }
     if !run.pending_repair.is_empty() {
+        if run.portal_enabled() {
+            notes.push_str("本轮可用 document_sync_portal：用 document_read 读取最新 Markdown 版本日志及指纹，选本版摘要行同步门户，不用 document_write 写 HTML。检查并纠正文档里过时的待同步说明；摘要变更后再次同步，按原 topic 更新结论，保留其余已核实内容。\n");
+        }
         notes.push_str(&format!(
             "定向修订以下问题，保留正确内容。完成后简述本次任务的整体成果。\n{}",
             run.pending_repair
         ));
+        if run.research.findings.iter().any(|finding| finding.impact == "pending") {
+            notes.push_str("\n查询 findings 中原待核实主题。若仅剩不影响本轮结论的运行验证，确认文档已明确标注后，按原 topic 改为 note，保留已有 business、固定源码证据和文档定位。若本轮结论确实缺证，补足依据或修订结论和对应文档，再用 research_check 核对。");
+        }
     }
     notes
 }
@@ -767,6 +754,9 @@ fn review_handoff(run: &Run, quality_check: bool, verify_dispositions: bool) -> 
     }).count();
     let date = run.request.date_label(&run.view.started_at);
     let mut handoff = format!("宿主检查点事实：{scope}\n任务日期：{date}\n实际变更文档共 {changed} 份（含删除，不计自动日更日志）。");
+    if let Some(path) = run.view.files.iter().find(|path| run.latest_documents.as_ref().is_some_and(|snapshot| snapshot.is_synced_portal(path))) {
+        handoff.push_str(&format!("\n门户也在本轮检查点内，用 research_results(section=diff, path={path}) 核对版本和摘要。"));
+    }
     if changed == 0 {
         handoff.push_str("无差异也须核对已有覆盖与纯维护的依据。");
     }
@@ -812,7 +802,7 @@ fn locator_excerpt(text: &str) -> &str {
     &text[..end]
 }
 
-async fn verify(
+pub(super) async fn verify(
     guard: &JobGuard,
     run_id: &str,
     brief: &SceneBrief,
@@ -967,7 +957,7 @@ fn structured_review(
             }
             let log = run.daily_log_path();
             for path in &run.view.files {
-                if path.to_ascii_lowercase().ends_with(".md")
+                if (path.to_ascii_lowercase().ends_with(".md") || run.latest_documents.as_ref().is_some_and(|snapshot| snapshot.is_synced_portal(path)))
                     && !log.as_ref().is_some_and(|log| path.eq_ignore_ascii_case(log))
                     && !observation.diffs.contains(path)
                 {
@@ -1094,16 +1084,20 @@ pub(super) async fn execute(
         let resolved = broker.materialize().await?;
         verify(guard, run_id, &resolved, run).await?;
         if run.pending_repair.is_empty() {
+            if !settings.quality_check {
+                *run = edit_run(app, id, run_id, |saved| {
+                    saved.skip_review();
+                    Ok(saved.clone())
+                })?;
+                session.stop().await;
+                return Ok(());
+            }
             update_phase(
                 app,
                 id,
                 run_id,
                 "quality",
-                if settings.quality_check {
-                    "正在独立核对文档与固定提交"
-                } else {
-                    "正在整理文档变更"
-                },
+                "正在独立核对文档与固定提交",
             )?;
             // The reviewer owns a read-only process. The writer stays idle with its lease.
             let mut review_settings = settings.clone();
@@ -1113,7 +1107,7 @@ pub(super) async fn execute(
             }
             let mut reviewer = ModelSession::new(&review_settings);
             reviewer.reader = true;
-            reviewer.research = Some(if run.structured_quality && settings.quality_check {
+            reviewer.research = Some(if run.structured_quality {
                 broker.begin_review(run)?
             } else {
                 broker.spec(false)
@@ -1140,15 +1134,11 @@ pub(super) async fn execute(
                 use research::QualityVerdict::*;
                 let observation = broker.end_review()?;
                 let diagnostic;
-                let output = if !settings.quality_check {
-                    Err("项目关闭了模型质检。本轮未核验，开启质检后继续即可交付。")
-                } else {
-                    match &quality {
-                        Ok(output) => Ok(output.as_str()),
-                        Err(error) => {
-                            diagnostic = friendly_turn_error(error);
-                            Err(diagnostic.as_str())
-                        }
+                let output = match &quality {
+                    Ok(output) => Ok(output.as_str()),
+                    Err(error) => {
+                        diagnostic = friendly_turn_error(error);
+                        Err(diagnostic.as_str())
                     }
                 };
                 let review = structured_review(run, output, &observation);
@@ -1158,7 +1148,7 @@ pub(super) async fn execute(
                     let report = match verdict {
                         Approved => "已通过质检".into(),
                         Blocked => review.issues.iter().map(|issue| format!("[阻断] {issue}")).collect::<Vec<_>>().join("\n"),
-                        Unverified => review.issues.join("\n"),
+                        Unverified | Skipped => review.issues.join("\n"),
                     };
                     if verdict == Blocked {
                         saved.pending_repair.clone_from(&report);
@@ -1188,13 +1178,13 @@ pub(super) async fn execute(
                     saved.view.quality = quality.clone();
                     if blocked {
                         saved.pending_repair = quality.clone();
-                    } else if model::quality_passed(&quality) || !settings.quality_check {
+                    } else if model::quality_passed(&quality) {
                         saved.research.last_blockers.clear();
                     }
                     Ok(saved.clone())
                 })?;
                 if !blocked {
-                    if settings.quality_check && !model::quality_passed(&quality) {
+                    if !model::quality_passed(&quality) {
                         return Err("质检未返回明确结论，文档已保留，可继续质检".into());
                     }
                     session.stop().await;
@@ -1300,6 +1290,45 @@ mod tests {
             start_date: Some("2026-11-30".into()),
             end_date: Some("2026-12-02".into()),
         })
+    }
+
+    #[test]
+    fn restored_document_notes_require_business_checklist_items() {
+        let mut run = review_run(Kind::Incremental);
+        run.started_without_cursors = false;
+        run.scene_brief = Some(SceneBrief {
+            kind: "incremental".into(),
+            regen_start: Some("2026-12-14".into()),
+            regen_end: Some("2026-12-16".into()),
+            ..Default::default()
+        });
+        let text = notes(&run);
+        assert!(text.contains("功能与规则变化"), "{text}");
+        assert!(text.contains("群通知功能清单"), "{text}");
+        assert!(!text.contains("只因采集点"), "{text}");
+    }
+
+    #[test]
+    fn required_portal_cannot_be_satisfied_by_claims_or_suppressed_by_reclassifying_a_finding() {
+        let mut run = review_run(Kind::Backfill);
+        run.structured_quality = true;
+        run.tracked_writes = true;
+        run.scene_prompt = Some("@sync-portal index.html".into());
+        let mut docs = documents::DocumentState { changed: vec!["doc/guide.md".into()], markdown: HashSet::new() };
+        let missing = |run: &Run, docs: &documents::DocumentState| check_run(&SceneBrief::default(), run, "门户已完成", docs, |_| Ok(String::new()))
+            .issues.iter().any(|issue| issue.contains("document_sync_portal"));
+        assert!(missing(&run, &docs));
+        run.research.findings.push(research::Finding { topic: "门户".into(), impact: "maintenance".into(), ..Default::default() });
+        assert!(missing(&run, &docs));
+        run.pending_repair = "继续修订".into();
+        assert!(notes(&run).contains("document_sync_portal"));
+        assert!(run.daily_log_path().is_none());
+        run.request.kind = Kind::Incremental;
+        docs.changed = vec![run.daily_log_path().unwrap()];
+        assert!(!missing(&run, &docs));
+        docs.changed = vec!["doc/guide.md".into()];
+        run.scene_prompt = Some("不要更新 index.html".into());
+        assert!(!missing(&run, &docs) && !run.portal_enabled());
     }
 
     #[test]
@@ -1609,6 +1638,23 @@ mod tests {
         assert!(!check(&run, "").issues.is_empty());
         run.research.findings[0].locations[0].end_line = 2;
         assert!(check(&run, "").issues.is_empty());
+        let confirmed = check(&run, "").rows;
+        let mut runtime = research::Finding {
+            topic: "订单在实际环境中的运行表现".into(),
+            impact: "pending".into(),
+            conclusion: "源码已核实，不推断上线状态和实际效果".into(),
+            services: vec!["producer".into(), "consumer".into()],
+            ..Default::default()
+        };
+        run.research.findings.push(runtime.clone());
+        assert_eq!(check(&run, "").issues.len(), 1);
+        run.pending_repair = check(&run, "").issues.join("\n");
+        assert!(notes(&run).contains("按原 topic 改为 note"));
+        runtime.impact = "note".into();
+        run.research.findings[1] = runtime;
+        let check_after = check(&run, "");
+        assert!(check_after.issues.is_empty());
+        assert!(check_after.rows == confirmed);
         run.research.findings[0].evidence.pop();
         assert!(!check(&run, "").issues.is_empty());
         std::fs::remove_dir_all(root).unwrap();
@@ -1659,6 +1705,36 @@ mod tests {
             .services
             .extend((10..14).map(|n| format!("service-{n}")));
         assert!(assess(&brief, "", &[finding]).issues.is_empty());
+    }
+
+    #[test]
+    fn backfill_runtime_notes_do_not_replace_or_block_source_coverage() {
+        let brief = SceneBrief {
+            kind: "backfill".into(),
+            workspace: "fixture".into(),
+            sources: ["api", "ui", "docs"].into_iter().map(|name| SceneSource {
+                path: format!("fixture/{name}"),
+                commits: if name != "ui" { vec!["pinned".into()] } else { Vec::new() },
+                ..Default::default()
+            }).collect(),
+            ..Default::default()
+        };
+        let mut followup = research::Finding {
+            topic: "解析任务运行边界".into(),
+            impact: "pending".into(),
+            services: vec!["api".into(), "ui".into()],
+            conclusion: "固定源码行为已记录；上线和运行验证留待实测".into(),
+            ..Default::default()
+        };
+        let before = assess(&brief, "", &[followup.clone()]);
+        assert_eq!(before.issues.iter().filter(|issue| issue.contains(&followup.topic)).count(), 1);
+        assert!(before.issues[0].contains("api、ui"));
+        assert_eq!(before.rows[1].status, "unchanged");
+        followup.impact = "note".into();
+        let after = assess(&brief, "", &[followup]);
+        assert_eq!(after.issues.len(), 1);
+        assert!(after.issues[0].contains("api、docs"));
+        assert_eq!(after.rows[0].status, "pending");
     }
 
     #[test]

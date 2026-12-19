@@ -68,8 +68,7 @@
 .rd-settings-modal .rd-documentation-fields > :first-child { grid-column: auto; }
 .rd-output-path,
 .rd-settings-note,
-.rd-model-valid,
-.rd-tools-check {
+.rd-model-valid {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -121,8 +120,6 @@
   font-size: 12px;
 }
 .rd-next-times li svg { color: var(--accent); flex: none; }
-.rd-tools-check { flex-wrap: wrap; }
-.rd-tools-check > :is(div, p) { flex-basis: 100%; }
 .rd-settings-modal .cap-picker { min-width: 0; overflow-wrap: anywhere; }
 .rd-settings-modal .im-choice { min-width: 0; white-space: normal; }
 @container rd-settings (max-width: 490px) {

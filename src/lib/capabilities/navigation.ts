@@ -1,5 +1,5 @@
 import type { CapabilityKind } from "./types";
-export interface CapabilityLocation { kind?: CapabilityKind; id?: string; view?: "resources" | "grants"; action?: "skill" | "import-skill" | "connector" | "mcp"; returnTo?: string }
+export interface CapabilityLocation { kind?: CapabilityKind; id?: string; guide?: "reverse-doc"; tool?: string; workspacePath?: string; view?: "resources" | "grants"; action?: "skill" | "import-skill" | "connector" | "mcp"; returnTo?: string }
 let leaveGuard: (() => Promise<boolean>) | null = null;
 export function registerCapabilityLeaveGuard(guard: () => Promise<boolean>) { leaveGuard = guard; return () => { if (leaveGuard === guard) leaveGuard = null; }; }
 export async function allowCapabilityNavigation() { return !leaveGuard || await leaveGuard(); }
@@ -7,6 +7,10 @@ export function canonicalCapabilityRoute(route: string): string {
   const normalized=route.replace(/^#?\/?/, "");
   const [path, raw=""]=normalized.split("?");
   const query=new URLSearchParams(raw);
+  if (path === "capability-center" && query.get("kind") === "builtin" && (!query.has("id") || query.get("id") === "reverse-doc")) {
+    query.delete("kind"); query.delete("id"); query.set("guide", "reverse-doc");
+    return `capability-center?${query}`;
+  }
   if(path==="im-bots"){
     const view=query.get("view") || query.get("tab");
     if(["skills","connectors","mcp"].includes(view || "")) {
@@ -27,5 +31,5 @@ export function openCapabilityCenter(location: CapabilityLocation = {}) {
 }
 export function readCapabilityLocation(): CapabilityLocation {
   const query = new URLSearchParams(canonicalCapabilityRoute(window.location.hash).split("?")[1] || "");
-  return Object.fromEntries([...query].filter(([key]) => ["kind", "id", "view", "action", "returnTo"].includes(key))) as CapabilityLocation;
+  return Object.fromEntries([...query].filter(([key]) => ["kind", "id", "guide", "tool", "workspacePath", "view", "action", "returnTo"].includes(key))) as CapabilityLocation;
 }

@@ -2,13 +2,14 @@ import Select from "../Select";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { Bell, Blocks, CheckCircle2, Clock3, Cpu, FileText, FolderOpen, GitBranch, Loader2, Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
+import { Bell, Blocks, CheckCircle2, Clock3, Cpu, FileText, FolderOpen, GitBranch, Loader2, Plus, RefreshCw, RotateCcw, Save, Trash2, TriangleAlert } from "lucide-react";
 import { useGlobalStore } from "../../core/store";
 import { isPathUnder, normalizePath, projectNameFromPath } from "../../core/pathUtils";
 import { invocations } from "../../core/store/invocations";
 import type { DshModelCatalog, GitScannedRepo } from "../../core/types";
 import { useInvokeErrorTranslator } from "../../hooks/useInvokeError";
 import { resolveSceneModel } from "../../lib/aiSceneModels";
+import { openCapabilityCenter } from "../../lib/capabilities/navigation";
 import { dshModelAvailable, dshModelName, selectedDshModel } from "../../lib/im/engineModels";
 import {
   REVERSE_DOC_SCAN_DEPTH, REVERSE_DOC_SCENES, formatReverseDocDate, formatReverseDocDshModel, reverseDoc, reverseDocEngineWorkspace, reverseDocPathKey, reverseDocSceneKey, scanReverseDocParent, WEBHOOK_SERVICES,
@@ -172,31 +173,6 @@ function SchedulePreview({ time, cron }: { time: string; cron: string }) {
       : !times ? <Loader2 size={15} className="spin" />
       : times.length ? <ol>{times.slice(0, 3).map(value => <li key={value}><Clock3 size={14} /><time dateTime={value}>{formatReverseDocDate(value, i18n.language)}</time></li>)}</ol>
       : <p className="rd-muted">{t("settings.noUpcoming")}</p>}
-  </div>;
-}
-
-function CheckTools({ ids }: { ids: string[] }) {
-  const { t } = useTranslation("reverseDoc");
-  const describeError = useInvokeErrorTranslator();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [result, setResult] = useState<Record<string, string[]>>();
-  const check = async () => {
-    setLoading(true);
-    setError("");
-    setResult(undefined);
-    try { setResult(await reverseDoc.tools(ids)); }
-    catch (raw) { setError(describeError(raw) || t("error.action")); }
-    finally { setLoading(false); }
-  };
-  return <div className="rd-tools-check">
-    <button type="button" className="btn btn-secondary btn-small" disabled={loading || !ids.length} onClick={() => void check()}>
-      {loading ? <Loader2 size={13} className="spin" /> : <ShieldCheck size={13} />}{t("settings.checkTools")}
-    </button>
-    <span className="rd-muted">{t(!ids.length ? "settings.noneSelected" : "settings.toolsHint")}</span>
-    {error && <p className="rd-engine-catalog-error" role="alert">{error}</p>}
-    {result && <div role="status">{Object.keys(result).length ? Object.entries(result).map(([name, tools]) =>
-      <p key={name}><b>{name}</b> · {tools.join(", ") || t("settings.noTools")}</p>) : t("settings.noTools")}</div>}
   </div>;
 }
 
@@ -367,6 +343,12 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
     }
   };
   const capabilityReturn = `reverse-docs?project=${encodeURIComponent(initial.id)}&settings=agent`;
+  const capabilityWorkspace = draft.workspacePath || draft.repoPath;
+  const openBuiltinGuide = async () => {
+    if (await allowManage()) {
+      openCapabilityCenter({ guide: "reverse-doc", workspacePath: capabilityWorkspace, returnTo: capabilityReturn });
+    }
+  };
 
   const appendSource = async (path: string) => {
     const { sources, repoPath } = await reverseDoc.inspect(path);
@@ -601,21 +583,25 @@ export default function ReverseDocSettings({ initial: loadedInitial, configFinge
               <section className="rd-engine-group" aria-labelledby={`${promptId}-caps`}>
                 <h3 id={`${promptId}-caps`} className="rd-engine-group-title">{t("settings.group.capabilities")}</h3>
                 <div className="rd-field rd-skill-field">
-                  <CapabilityResourcePicker kind="skill" label={t("field.docSkill")} single value={draft.docSkill ? [draft.docSkill] : ["reverse-doc"]} onChange={ids => patch("docSkill", ids[0] || "reverse-doc")} workspacePath={draft.workspacePath || draft.repoPath} returnTo={capabilityReturn} disabled={busy || picking} onManage={allowManage} />
+                  <CapabilityResourcePicker kind="skill" label={t("field.docSkill")} single value={draft.docSkill ? [draft.docSkill] : ["reverse-doc"]} onChange={ids => patch("docSkill", ids[0] || "reverse-doc")} workspacePath={capabilityWorkspace} returnTo={capabilityReturn} disabled={busy || picking} onManage={allowManage} />
                 </div>
                 <div className="rd-engine-toggles">
                   <Toggle label={t("field.gitTools")} hint={t("settings.gitToolsHint")} checked={draft.gitTools !== false} onChange={(value) => patch("gitTools", value)} />
                   <Toggle label={t("settings.parallel")} hint={t("settings.parallelHint")} checked={draft.parallelAnalysis !== false} onChange={value => patch("parallelAnalysis", value)} />
                 </div>
+                <div className="rd-model-actions">
+                  <button type="button" className="rd-model-action" disabled={busy || picking || confirmingClose} onClick={openBuiltinGuide}>
+                    <FileText size={14} />{t("settings.viewBuiltinTools")}
+                  </button>
+                </div>
               </section>
               <section className="rd-engine-group">
                 <Toggle label={t("field.mcpEnabled")} hint={t("settings.mcpHint")} checked={draft.mcpEnabled !== false} onChange={value => patch("mcpEnabled", value)} />
-                {draft.mcpEnabled !== false && <>
+                {draft.mcpEnabled !== false && (
                   <CapabilityResourcePicker kind="mcp" label={t("settings.projectMcp")} value={draft.mcpServerIds ?? []}
-                    onChange={ids => patch("mcpServerIds", ids)} workspacePath={draft.workspacePath || draft.repoPath}
+                    onChange={ids => patch("mcpServerIds", ids)} workspacePath={capabilityWorkspace}
                     returnTo={capabilityReturn} disabled={busy || picking} onManage={allowManage} />
-                  <CheckTools key={JSON.stringify(draft.mcpServerIds)} ids={draft.mcpServerIds ?? []} />
-                </>}
+                )}
               </section>
             </div>
           )}

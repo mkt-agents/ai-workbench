@@ -850,7 +850,6 @@ pub fn run() {
             reverse_doc::reverse_doc_details,
             reverse_doc::reverse_doc_preflight,
             reverse_doc::reverse_doc_schedule_preview,
-            reverse_doc::reverse_doc_tools,
             reverse_doc::reverse_doc_dsh_models,
             reverse_doc::reverse_doc_add,
             reverse_doc::reverse_doc_add_group,

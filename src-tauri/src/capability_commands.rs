@@ -311,7 +311,11 @@ fn snapshot(conn: &Connection, workspace_path: Option<&str>) -> Result<Value, St
         .filter_map(|s| s["path"].as_str())
         .filter(|path| !Path::new(path).is_file())
         .collect();
-    let mut result = json!({"workspace":workspace,"skills":skills,"mcpServers":servers,"usages":usages,"checks":[],"missingSkillPaths":missing_skill_paths});
+    let mut result = json!({
+        "workspace":workspace,"skills":skills,"mcpServers":servers,"usages":usages,
+        "checks":[],"missingSkillPaths":missing_skill_paths,
+        "reverseDocBuiltinTools":crate::reverse_doc::research::builtin_catalog(),
+    });
     let checks = json_rows(conn, "capability_checks", "document")?
         .into_iter()
         .filter(|check| {
@@ -753,6 +757,7 @@ pub async fn capability_check(
     };
     let fp = fingerprint(&current);
     let mut tools = vec![];
+    let mut reverse_doc_tools = None;
     let result = match kind.as_str() {
         "connector" => local_connector_check(&current)
             .map(str::to_string)
@@ -781,7 +786,8 @@ pub async fn capability_check(
                     args: text(&current, "args").into(),
                 };
                 match tokio::task::spawn_blocking(move || crate::mcp::probe_tools(&spec)).await {
-                    Ok(Ok(list)) => {
+                    Ok(Ok((list, allowed))) => {
+                        reverse_doc_tools = Some(allowed);
                         tools = list
                             .into_iter()
                             .map(|tool| json!({"name":tool.name,"description":tool.description}))
@@ -798,7 +804,10 @@ pub async fn capability_check(
         }
         _ => return Err("未知能力类型".into()),
     };
-    let check = json!({"kind":kind,"id":id,"fingerprint":fp,"checkedAt":chrono::Utc::now().to_rfc3339(),"ok":result.is_ok(),"message":result.unwrap_or_else(|message|message),"tools":tools});
+    let mut check = json!({"kind":kind,"id":id,"fingerprint":fp,"checkedAt":chrono::Utc::now().to_rfc3339(),"ok":result.is_ok(),"message":result.unwrap_or_else(|message|message),"tools":tools});
+    if let Some(allowed) = reverse_doc_tools {
+        check["reverseDocTools"] = json!(allowed);
+    }
     let state = app.state::<crate::DbState>();
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let latest = snapshot(&conn, workspace_path.as_deref())?;
@@ -857,6 +866,20 @@ mod tests {
             .unwrap()
             .iter()
             .any(|u| u["kind"] == "grant"));
+    }
+
+    #[test]
+    fn snapshot_projects_builtin_catalog_without_creating_mcp_resources() {
+        let db = fixture();
+        let value = snapshot(&db, None).unwrap();
+        let tools = value["reverseDocBuiltinTools"].as_array().unwrap();
+        let writer = tools.iter().find(|tool| tool["name"] == "document_write").unwrap();
+        assert_eq!(writer["group"], "documents");
+        assert_eq!(writer["roles"], json!(["writer"]));
+        assert_eq!(writer["condition"], "tracked");
+        assert!(writer["description"].as_str().is_some_and(|text| !text.is_empty()));
+        assert_eq!(value["mcpServers"].as_array().unwrap().len(), 1);
+        assert!(resource(&value, "mcp", "document_write").is_none());
     }
 
     #[test]

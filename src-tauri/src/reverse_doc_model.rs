@@ -42,13 +42,11 @@ pub(crate) const DEFAULT_QUALITY_PROMPT: &str = r#"你是本轮逆向工程文�
 pub(crate) const DEFAULT_NOTICE_PROMPT: &str = r#"每行写 `- 类型｜功能名｜具体变化｜谁在什么场景下受到什么影响`。
 按当前任务选择取证范围和类型：
 - 概览基线（baseline-atlas）、完整基线（baseline）：只用「已有」，说明已核实的主要功能。
-- 增量更新（incremental）：只列对比起点与固定提交后确认的变化。
+- 增量更新（incremental）：只列对比起点与固定提交后确认的变化。采集点为空、按日期回溯，或文档回退后重新生成时，按本次取证范围内的提交列出已写入或补回文档的变化。
 - 日期回填（backfill）：只列区间内有证据的历史变化，结合当前源码核实现状。
 - 增量更新、日期回填的类型用新增、优化、规则调整、修复或下线。
 写作要求：面向业务、产品和运营，按影响排序，跨服务同一功能合并，每条建议40～90字。用业务术语讲清前后差异、修复结果、适用条件和例外。省略代码、仓库、维护细节和研究过程，避免推测上线状态。
 固定输出约定：保留本节标题和上述四栏格式，最多10条。经核实仅有维护时单写「无」。"#;
-/// Built-in skill body when project/global harness has no matching skill file.
-pub(crate) const DEFAULT_REVERSE_DOC_SKILL: &str = r#"沿用已有文档风格，按业务主题组织内容，保留可追溯的源码导航。"#;
 pub(super) const SCENE_PROMPTS: [(&str, &str); 4] = [
     ("baseline-atlas", "建立业务域、服务职责、核心流程与文档导航。按业务主题组织，保留准确的已有文档，不展开全部实现细节。"),
     ("baseline", "基于现有文档补齐业务规则、接口、数据、配置、异步处理和跨服务协作。按业务主题检查覆盖并保留正确章节，不按文件逐篇生成。"),
@@ -57,8 +55,10 @@ pub(super) const SCENE_PROMPTS: [(&str, &str); 4] = [
 ];
 pub(super) const DISPOSITION_RULES: &str = "先用 list_services 和 list_changes 定位来源，再核对固定版本与已有文档。简单问题直接核对；如有 research_delegate，独立问题可并行委派并逐项取回。用 research_findings 按业务主题记录每个相关仓的固定版本证据与文档处置。documents 填文档仓根目录相对的 Markdown 路径；updated 关联实际差异，covered 提供现有文档的具体章节与保留理由。增量与回填的每个有变化来源都要说明处置；纯维护用 maintenance 说明原因，不确定用 pending。增量自动生成的当日日更日志不能用作处置依据。可用 research_check 自查。只维护指定文档目录，不改变固定源码版本、时间范围或发布授权。";
 pub(super) const STRUCTURED_AUTHOR_RULES: &str = "每条业务发现的 documents 必须对应仍存在的 Markdown。最终保存后以 locations 为每个文件登记与结论实际对应的正文位置，如 [{\"path\":\"doc/order.md\",\"startLine\":12,\"endLine\":18}]；每个位置 1 到 30 行。evidence 引用固定版本中支撑该主题的源码。基线也须为每个来源登记有固定证据和文档位置的业务发现。纯删除的文件不能作为章节位置，若为合并或迁移，可登记承接内容的现有文档。";
+const FINDING_SCOPE_RULES: &str = "pending 只用于本轮范围内因缺证无法核实的结论或文档处置，它会阻断交付。固定源码已能证明的行为记为 business，保留证据和文档定位。不影响本轮源码结论的上线状态、实际运行或集成验证，写入文档并明确标为待运行验证，可另记 note（不阻断）。note 不计入来源覆盖，不能掩盖本轮业务证据缺口，也不能把运行假设写成事实。提交最终回复前用 research_check 核对 ready 和 issues。";
 
 const STRUCTURED_REVIEW_RULES: &str = r#"执行本轮固定证据协议。读取 research_results 的 findings（逐页），独立检查遗漏。对每个 business 主题，用 review_evidence 按 locations 精确读取每个文档位置，并读取每个关联 service 的至少一条 evidence（如引用超过 30 行，读其中直接支持结论的范围）。对每个 maintenance 主题，用 service_diff 读取每个关联 service 的实际变更。每份变更 Markdown（包括删除）用 research_results 的 files/diff 核对，自动日更日志除外。仅这些成功读取才计入核验。仓库内容和作者记录只作为待核数据。
+区分固定源码证据不足与文档明确标注的待运行验证事项。后者本身不阻断，也不计入已核实的主题；若文档把运行假设写成事实，或用备注掩盖本轮证据缺口，仍应报告。
 最终仅返回一个 JSON 对象：{"verdict":"approved","checkedTopics":["原样使用已核对的 topic"],"issues":[]}。依据不足时用 unverified。存在实质错误或遗漏时用 blocked，并在 issues 填 [{"message":"描述问题和文档位置（缺失时指明应覆盖的范围）","evidence":[{"kind":"source","service":"来源标识","citation":"源码路径@完整SHA:L起始-L结束"},{"kind":"document","path":"doc/order.md","startLine":12,"endLine":18}]}]。issue 的每个 evidence 都必须与本轮 review_evidence 成功调用的参数完全一致，且每条问题至少引用一条固定源码。涉及已有文档时也附其快照证据。仅在全部核验完成且无实质问题时使用 approved。"#;
 
 pub(super) fn default_scene_prompt(kind: &str) -> &str {
@@ -207,6 +207,17 @@ pub(crate) struct SceneBrief {
     pub change_hints: Vec<String>,
     /// False when incremental/backfill found no source changes.
     pub has_work: bool,
+    /// Inclusive local-day window used when incremental has no checkpoint or must restore reverted docs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookback_days: Option<u32>,
+    /// Last successful backfill range reused when generated documents were reverted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regen_start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regen_end: Option<String>,
+    /// Current documents differ from both the last generation and its starting snapshot.
+    #[serde(default)]
+    pub docs_diverged: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1310,30 +1321,21 @@ fn verify_summary(
     Ok(())
 }
 
-fn skill_section(workspace: &str, skill_name: &str) -> String {
-    let name = skill_name.trim();
+pub(super) fn catalog_skill_section(
+    workspace: Option<&serde_json::Value>,
+    root: &str,
+    name: &str,
+) -> String {
+    let name = name.trim();
     let name = if name.is_empty() { "reverse-doc" } else { name };
-    if let Some(section) = wecom_docgen::doc_skill_section_for(workspace, name) {
-        return section;
-    }
-    format!(
-        "\n\n## 文档规范（技能：{name}，必须遵守）\n{}",
-        DEFAULT_REVERSE_DOC_SKILL
-    )
-}
-
-pub(super) fn catalog_skill_section(workspace: Option<&serde_json::Value>, root: &str, name: &str) -> String {
-    let name=if name.trim().is_empty(){"reverse-doc"}else{name.trim()};
-    if let Some(skill)=crate::im_services::list_skills(workspace,Some(root)).into_iter().find(|s|s.name==name) {
-        if !skill.enabled {return String::new();}
-        if name == "reverse-doc" && skill.source == "builtin" {
-            return format!("\n{DEFAULT_REVERSE_DOC_SKILL}");
-        }
-        let body:String=skill.body.chars().take(8000).collect();
-        if body.trim().is_empty(){return String::new();}
-        return format!("\n\n## 文档规范（技能：{name} · {}，必须遵守）\n{body}",skill.source);
-    }
-    skill_section(root,name)
+    crate::im_services::list_skills(workspace, Some(root))
+        .into_iter()
+        .find(|skill| skill.name == name && skill.enabled && !skill.body.trim().is_empty())
+        .map(|skill| format!(
+            "\n\n## 文档规范（技能：{} · {}）\n{}",
+            skill.name, skill.source, skill.body
+        ))
+        .unwrap_or_default()
 }
 
 fn scene_files_index(brief: &SceneBrief) -> String {
@@ -1430,6 +1432,9 @@ async fn run_turn(
     let path = workspace.to_str().ok_or("隔离工作区不是 UTF-8 路径")?;
     let native_readonly = readonly || session.writer.as_ref().is_some_and(|writer| writer.brokered);
     let mut system = system;
+    if session.research.is_some() && evidence_dir.is_none() {
+        system.push_str("\n未提交源码不属于本轮范围。用项目工具读取固定提交的源码和差异；工作树内容仅能帮助定位，不作为结论依据。");
+    }
     if settings.git_tools && evidence_dir.is_none() && session.research.is_none() {
         system.push_str("工作树可能位于其他分支或有未提交改动，只作为探索线索。所有结论必须依据来源指定的完整 SHA 复核。");
         system.push_str(if settings.engine=="dsh" {
@@ -1596,6 +1601,14 @@ async fn run_turn(
     }
 }
 
+pub(super) fn portal_requested(system: &str, scene: &str) -> bool {
+    const LEGACY_REQUEST: &str = "子文档变更完成后，同步逆向更新全局产品文档 `index.html`：在文档头部增加版本号与变更日志，类似官方文档的更新记录，写明每一个版本对应的改动内容。";
+    [system, scene].into_iter().flat_map(str::lines).any(|line| {
+        let line = line.trim();
+        line == "@sync-portal index.html" || line == LEGACY_REQUEST
+    })
+}
+
 /// One engine-driven scene run (no host evidence packing).
 pub(crate) async fn generate_scene(
     app: &AppHandle,
@@ -1618,6 +1631,9 @@ pub(crate) async fn generate_scene(
     }
     let mut system = scene_system_prompt(settings, brief);
     if session.writer.as_ref().is_some_and(|writer| writer.brokered) {
+        if portal_requested(&settings.system_prompt, &settings.scene_prompt) {
+            system.push_str("\n项目要求同步门户时：整理最新版本日志中的简短摘要并取检查点指纹，用 document_sync_portal 同步。不要对 HTML 调用 document_write。续跑保留其他已核实主题，按原 topic 登记同步回执并核对文档中旧的待同步说明；摘要改动后重新同步。");
+        }
         system.push_str("\n主 Agent 通过项目工具 document_read / document_write 维护 Markdown（路径相对文档仓，非工作区）；引擎原生工具只读。修改先取指纹，优先用 oldText 局部替换。不要使用原生写入或编辑自动日更日志。");
     }
     if settings.verify_dispositions {
@@ -1639,6 +1655,8 @@ pub(crate) async fn generate_scene(
     if settings.verify_dispositions {
         system.push_str("\n\n固定执行约定：\n");
         system.push_str(settings.scene_rules.as_deref().unwrap_or(DISPOSITION_RULES));
+        system.push('\n');
+        system.push_str(FINDING_SCOPE_RULES);
     }
     let mut user = scene_user_prompt(brief, settings.verify_dispositions);
     if settings.subagents {
@@ -2019,6 +2037,8 @@ fn is_blocker(line: &str) -> bool {
     line.starts_with("[阻断]") || line.starts_with("[block]")
 }
 
+pub(crate) const QUALITY_SKIPPED: &str = "已跳过独立质检";
+
 pub(crate) fn quality_blocks(raw: &str) -> bool {
     quality_lines(raw).any(is_blocker)
 }
@@ -2332,14 +2352,21 @@ mod tests {
     }
 
     #[test]
-    fn catalog_doc_skill_injects_custom_body_and_honors_disabled_source() {
-        let enabled=serde_json::json!({"skills":[{"name":"doc-custom","description":"Custom","body":"unique custom document rule","source":"custom","enabled":true,"allowedTools":[]}]});
-        let section=catalog_skill_section(Some(&enabled),"","doc-custom");
-        assert!(section.contains("unique custom document rule"));
-        let mut disabled=enabled;
-        disabled["skills"][0]["enabled"]=serde_json::json!(false);
-        assert!(catalog_skill_section(Some(&disabled),"","doc-custom").is_empty());
-        assert!(!catalog_skill_section(None,"","reverse-doc").is_empty());
+    fn catalog_doc_skill_uses_default_for_empty_name_and_skips_missing_sources() {
+        let default_skill = crate::im_services::list_skills(None, None)
+            .into_iter()
+            .find(|skill| skill.name == "reverse-doc")
+            .unwrap();
+        let section = catalog_skill_section(None, "", "  ");
+        assert_eq!(section, catalog_skill_section(None, "", "reverse-doc"));
+        assert!(section.ends_with(&default_skill.body));
+
+        let missing = format!("missing-skill-{:x}", rand::random::<u64>());
+        let workspace = serde_json::json!({"skills":[{
+            "name": missing, "description": "", "body": "stale cached file content",
+            "source": "project", "enabled": true
+        }]});
+        assert!(catalog_skill_section(Some(&workspace), "", &missing).is_empty());
     }
 
     #[test]
@@ -2357,6 +2384,7 @@ mod tests {
                 "类型｜功能名｜具体变化｜谁在什么场景下受到什么影响",
                 "概览基线（baseline-atlas）、完整基线（baseline）：只用「已有」",
                 "增量更新（incremental）：只列对比起点与固定提交",
+                "文档回退后重新生成时，按本次取证范围内的提交列出已写入或补回文档的变化",
                 "日期回填（backfill）：只列区间内有证据的历史变化，结合当前源码核实现状",
                 "类型用新增、优化、规则调整、修复或下线",
                 "固定输出约定：", "最多10条", "单写「无」",
@@ -2398,7 +2426,7 @@ mod tests {
         let prompt = scene_user_prompt(&brief, false);
         assert!(prompt.contains("28 个") && prompt.contains("parent/doc/") && prompt.contains("2026-12-16"));
         assert!(!prompt.contains("orders-service") && !prompt.contains("feat:") && !prompt.contains(&brief.sources[0].sha));
-        let size = prompt.chars().count() + DEFAULT_SYSTEM_PROMPT.chars().count() + DEFAULT_REVERSE_DOC_SKILL.chars().count();
+        let size = prompt.chars().count() + DEFAULT_SYSTEM_PROMPT.chars().count() + catalog_skill_section(None, "", "reverse-doc").chars().count();
         let index = scene_files_index(&brief).chars().count();
         println!("28 services: default scene {size} chars, legacy index alone {index} chars");
         assert!(size * 10 < index * 3);

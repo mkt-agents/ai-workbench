@@ -233,7 +233,7 @@ fn source_label(path: &str) -> String {
 
 fn worktree_dirty(repo: &str) -> Result<bool, String> {
     let out = checked(
-        run(repo, &["status", "--porcelain", "-z"])?,
+        run(repo, &["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=normal"])?,
         "无法检查工作区是否干净",
     )?;
     Ok(!out.is_empty())
@@ -288,30 +288,28 @@ fn fast_forward_worktree(repo: &str, tip: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Without fixed-blob tools, disk reads must see the exact configured branch.
 pub(crate) fn resolve_source(source: &Source) -> Result<SourceSnapshot, String> {
-    resolve_scene_source(source, false)
+    resolve_source_version(source, false)
 }
 
-pub(crate) fn resolve_scene_source(
-    source: &Source,
-    git_tools: bool,
-) -> Result<SourceSnapshot, String> {
+pub(crate) fn resolve_pinned_source(source: &Source) -> Result<SourceSnapshot, String> {
+    resolve_source_version(source, true)
+}
+
+fn resolve_source_version(source: &Source, pinned: bool) -> Result<SourceSnapshot, String> {
     let (root, head_branch) = inspect(&source.path)?;
     check_repo_root(&source.path, &root)?;
     let label = source_label(&root);
     let checked_out = head_branch == source.branch;
-    if !checked_out && !git_tools {
+    if !checked_out && !pinned {
         return Err(format!(
-            "{label}：当前分支是「{head_branch}」，请启用只读 Git 或切换到「{}」",
+            "{label}：当前分支是「{head_branch}」。旧任务需要读取工作树，请启用只读 Git 或切换到「{}」",
             source.branch
         ));
     }
-    let dirty = worktree_dirty(&root)?;
-    if dirty && !git_tools {
-        return Err(format!(
-            "{label}：有未提交改动，请启用只读 Git 或先处理改动"
-        ));
+    let dirty = checked_out && worktree_dirty(&root)?;
+    if dirty && !pinned {
+        return Err(format!("{label}：旧任务需要读取工作树，请启用只读 Git 或先处理未提交改动"));
     }
     let reference = branch_ref(&root, &source.branch)?;
     let local = resolve_commit(&root, &reference)?;
@@ -983,6 +981,20 @@ pub(crate) fn backfill(
     changes(&snapshot.path, backfill_commits(snapshot, start, end)?, doc_dir)
 }
 
+pub(crate) fn lookback_commits(
+    snapshot: &SourceSnapshot,
+    days: u32,
+    today: NaiveDate,
+) -> Result<Vec<String>, String> {
+    if days == 0 {
+        return Err("回溯天数必须大于 0".into());
+    }
+    let start = today
+        .checked_sub_days(chrono::Days::new(u64::from(days - 1)))
+        .ok_or("回溯日期超出范围")?;
+    backfill_commits(snapshot, start, today)
+}
+
 pub(crate) fn backfill_commits(
     snapshot: &SourceSnapshot,
     start: NaiveDate,
@@ -1380,26 +1392,32 @@ fn normalize_doc_dir_arg(doc_dir: &str) -> Result<String, String> {
     Ok(trimmed.replace('\\', "/"))
 }
 
-pub(crate) fn ensure_publishable(repo: &str, doc_dir: &str) -> Result<(), String> {
+pub(super) fn dirty_document_paths(repo: &str, doc_dir: &str) -> Result<BTreeSet<String>, String> {
     let dir = normalize_doc_dir_arg(doc_dir)?;
+    let pathspec = format!(":(icase,top,literal){dir}");
     let status = checked(
         run(
             repo,
             &[
-                "--literal-pathspecs",
+                "--no-literal-pathspecs",
+                "--no-optional-locks",
                 "status",
                 "--porcelain",
                 "-z",
+                "--no-renames",
+                "--untracked-files=all",
                 "--",
-                &dir,
+                &pathspec,
             ],
         )?,
-        "无法检查待提交文档",
+        "无法检查文档目录的本地改动",
     )?;
-    if !status.is_empty() {
-        return Err("文档目录已有未提交改动，请先处理或关闭自动提交推送".into());
-    }
-    Ok(())
+    nul_fields(&status).map(|record| {
+        let path = record.get(3..).filter(|path| !path.is_empty()).ok_or("无法识别 Git 文档状态")?;
+        std::str::from_utf8(path)
+            .map(|path| path.trim_end_matches('/').to_owned())
+            .map_err(|_| "Git 文档路径不是有效的 UTF-8".into())
+    }).collect()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -1536,7 +1554,7 @@ pub(super) fn commit_reviewed_docs(
     for (path, content) in paths {
         if !crate::reverse_doc_model::relative_path(path)
             || !path.starts_with(&prefix)
-            || !path.to_ascii_lowercase().ends_with(".md")
+            || !(path.to_ascii_lowercase().ends_with(".md") || (*path == format!("{dir}/index.html") && content.is_some()))
         {
             return Err(format!("质检交付路径无效：{path}"));
         }
@@ -2099,6 +2117,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn lookback_commits_keeps_recent_local_days_and_skips_older_history() {
+        let repo = Repo::new();
+        repo.write("src/lib.rs", "old\n");
+        let at = |day| {
+            use chrono::TimeZone;
+            Local
+                .with_ymd_and_hms(2026, 12, day, 12, 0, 0)
+                .single()
+                .unwrap()
+                .to_rfc3339()
+        };
+        repo.commit("old", Some(&at(10)));
+        repo.write("src/lib.rs", "recent\n");
+        let recent = repo.commit("recent", Some(&at(16)));
+        let snapshot = resolve_source(&repo.source()).unwrap();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+        assert_eq!(lookback_commits(&snapshot, 7, today).unwrap(), [recent]);
+        assert!(lookback_commits(&snapshot, 3, today).unwrap().is_empty());
+    }
+
     fn tracked_clone(upstream: &Repo) -> (Repo, Source) {
         let repo = Repo::new();
         repo.git(&["remote", "add", "other", upstream.path()]);
@@ -2192,11 +2231,33 @@ mod tests {
         repo.write("src/lib.rs", "different");
         let tip = repo.commit("other", None);
         repo.write("src/lib.rs", "uncommitted");
-        let snapshot = resolve_scene_source(&repo.source(), true).unwrap();
+        let snapshot = resolve_pinned_source(&repo.source()).unwrap();
         assert_eq!(snapshot.sha, sha);
         assert_eq!(source_file(&snapshot, "src/lib.rs", 1024).unwrap().unwrap().text, "published");
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
         assert_eq!(fs::read_to_string(repo.0.join("src/lib.rs")).unwrap(), "uncommitted");
+    }
+
+    #[test]
+    fn fixed_source_can_follow_upstream_without_touching_dirty_checkout() {
+        let upstream = Repo::new();
+        upstream.write("src/lib.rs", "old");
+        let old = upstream.commit("old", None);
+        let (repo, source) = tracked_clone(&upstream);
+        repo.write("src/lib.rs", "staged");
+        repo.git(&["add", "src/lib.rs"]);
+        repo.write("src/lib.rs", "unstaged");
+        repo.write("src/new.rs", "untracked");
+        let original = repo.git(&["status", "--porcelain"]);
+        upstream.write("src/lib.rs", "new");
+        let new = upstream.commit("new", None);
+
+        assert_eq!(resolve_pinned_source(&source).unwrap().sha, new);
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), old);
+        assert_eq!(repo.git(&["show", ":src/lib.rs"]), "staged");
+        assert_eq!(fs::read_to_string(repo.0.join("src/lib.rs")).unwrap(), "unstaged");
+        assert_eq!(fs::read_to_string(repo.0.join("src/new.rs")).unwrap(), "untracked");
+        assert_eq!(repo.git(&["status", "--porcelain"]), original);
     }
 
     #[test]
@@ -2411,6 +2472,7 @@ mod tests {
         let repo = Repo::new();
         repo.write("doc/readme.md", "base\n");
         repo.write("doc/old.md", "delete\n");
+        repo.write("doc/index.html", "old portal");
         repo.write("src/app.rs", "fn main() {}\n");
         repo.commit("base", None);
         let base = delivery_base(repo.path()).unwrap();
@@ -2421,12 +2483,14 @@ mod tests {
         repo.git(&["config", "core.autocrlf", "true"]);
         repo.write("doc/readme.md", "updated\r\n");
         repo.write("doc/updates/day.md", "host log\n");
+        repo.write("doc/index.html", "reviewed portal");
         fs::remove_file(repo.0.join("doc/old.md")).unwrap();
         repo.write("src/app.rs", "fn main() { /* dirty */ }\n");
         repo.git(&["add", "--", "src/app.rs"]);
         let expected_staged = repo.git(&["diff", "--cached", "--binary"]);
         let paths = BTreeMap::from([
             ("doc/readme.md".into(), Some(b"updated\r\n".to_vec())),
+            ("doc/index.html".into(), Some(b"reviewed portal".to_vec())),
             ("doc/old.md".into(), None),
             ("doc/updates/day.md".into(), Some(b"host log\n".to_vec())),
         ]);
@@ -2440,7 +2504,8 @@ mod tests {
         clear_delivery(repo.path(), "run-a", &sha).unwrap();
         assert_eq!(recover_delivery(repo.path(), "run-a", &base).unwrap(), None);
         let show = repo.git(&["show", "--name-only", "--pretty=format:", &sha]);
-        assert_eq!(show.lines().collect::<Vec<_>>(), ["doc/old.md", "doc/readme.md", "doc/updates/day.md"]);
+        assert_eq!(show.lines().collect::<Vec<_>>(), ["doc/index.html", "doc/old.md", "doc/readme.md", "doc/updates/day.md"]);
+        assert_eq!(repo.git(&["show", "HEAD:doc/index.html"]), "reviewed portal");
         let stored = checked(run(repo.path(), &["show", "HEAD:doc/readme.md"]).unwrap(), "read").unwrap();
         assert_eq!(stored, b"updated\r\n");
         assert_eq!(repo.git(&["diff", "--cached", "--binary"]), expected_staged);

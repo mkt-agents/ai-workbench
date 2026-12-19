@@ -9,6 +9,7 @@ import { useConfirm } from "../ConfirmModal";
 import Select from "../Select";
 import CapabilityConnectorEditor from "./CapabilityConnectorEditor";
 import CapabilityMcpEditor from "./CapabilityMcpEditor";
+import CapabilityMcpTools from "./CapabilityMcpTools";
 import CapabilitySkillEditor from "./CapabilitySkillEditor";
 import { CapabilityFormatError, formatSkillMarkdown, parseMcpServersJson, parseSkillMarkdown, uniqueSkillName, type ImportedMcpServer } from "./editorFormats";
 
@@ -37,15 +38,15 @@ function newEntity(kind: CapabilityKind): ResourceEntity {
 
 export default function CapabilityDetail(props: CapabilityDetailProps) {
   const { t } = useTranslation("capabilities");
-  if (!props.resource && !props.draftKind) return <section className="cap-detail cap-detail-empty"><BookOpen size={30} /><h3>{t("detail.emptyTitle")}</h3><p>{t("detail.emptyHint")}</p></section>;
+  const kind = props.resource?.kind || props.draftKind;
+  if (!kind) return <section className="cap-detail cap-detail-empty"><BookOpen size={30} /><h3>{t("detail.emptyTitle")}</h3><p>{t("detail.emptyHint")}</p></section>;
   // The shell guards changing this identity while a draft is dirty.
-  return <DetailSession key={props.resource?.key || `new:${props.draftKind}:${props.initialImport || ""}`} {...props} />;
+  return <DetailSession key={props.resource?.key || `new:${props.draftKind}:${props.initialImport || ""}`} {...props} kind={kind} />;
 }
 
-function DetailSession({ resource, snapshot, draftKind, initialImport, busy = false, onSave, onDelete, onCheck, onRefresh, onNavigate, onDirtyChange }: CapabilityDetailProps) {
+function DetailSession({ resource, snapshot, kind, initialImport, busy = false, onSave, onDelete, onCheck, onRefresh, onNavigate, onDirtyChange }: CapabilityDetailProps & { kind: CapabilityKind }) {
   const { t, i18n } = useTranslation("capabilities");
   const confirm = useConfirm();
-  const kind = resource?.kind || draftKind!;
   const [draft, setDraft] = useState<ResourceEntity>(() => structuredClone(entityOf(resource) || newEntity(kind)));
   const [baseline, setBaseline] = useState(() => JSON.stringify(draft));
   const [creating, setCreating] = useState(!resource);
@@ -140,8 +141,12 @@ function DetailSession({ resource, snapshot, draftKind, initialImport, busy = fa
   const tools = skill ? (skill.allowedTools || []).map(name => ({ name, description: "" })) : connector ? connector.kind === "skywalking"
     ? [{ name: "skywalking_query", description: t("detail.tools.skywalking") }]
     : connector.kind === "wecom-business" ? ["wecom_doc_list", "wecom_doc_read", "wecom_doc_create", "wecom_calendar_list", "wecom_calendar_create", "wecom_sheet_list", "wecom_sheet_create", "wecom_sheet_add_row"].map(name => ({ name, description: "" })) : []
-    : check?.tools || [];
+    : [];
   const checkTime = check ? new Date(check.checkedAt).toLocaleString(i18n.language) : "";
+  const checkConfiguration = async () => {
+    await onCheck();
+    if (mcp) setTab("capabilities");
+  };
   const Icon = kind === "skill" ? BookOpen : kind === "connector" ? Cable : Plug;
   const status = resource?.status;
   const resetDraft = () => void run(() => replaceDraft(async () => {
@@ -171,14 +176,14 @@ function DetailSession({ resource, snapshot, draftKind, initialImport, busy = fa
         {skill ? <CapabilitySkillEditor key={editorRevision} draft={skill} existing={!creating} disabled={disabled} onChange={setDraft} /> : connector ? <CapabilityConnectorEditor key={`${connector.kind}:${editorRevision}`} draft={connector} existing={!creating} disabled={disabled} onChange={setDraft} onPendingChange={setPendingSecret} /> : mcp ? <CapabilityMcpEditor key={editorRevision} draft={mcp} disabled={disabled} onChange={setDraft} /> : null}
       </div>
       <div id="cap-panel-capabilities" role="tabpanel" aria-labelledby="cap-tab-capabilities" hidden={tab !== "capabilities"}>
-        <p className="cap-detail-hint">{t(skill ? "detail.skill.capabilitiesHint" : connector?.kind === "notification" ? "detail.tools.notification" : mcp ? "detail.mcp.toolsHint" : "detail.tools.connectorHint")}</p>
-        {tools.length ? <ul className="cap-detail-tools">{tools.map(tool => <li className="cap-detail-tool" key={tool.name}><code>{tool.name}</code>{tool.description ? <p>{tool.description}</p> : null}</li>)}</ul> : <p className="cap-detail-empty">{t("detail.noTools")}</p>}
+        {mcp ? <CapabilityMcpTools check={check} /> : <><p className="cap-detail-hint">{t(skill ? "detail.skill.capabilitiesHint" : connector?.kind === "notification" ? "detail.tools.notification" : "detail.tools.connectorHint")}</p>
+        {tools.length ? <ul className="cap-detail-tools">{tools.map(tool => <li className="cap-detail-tool" key={tool.name}><code>{tool.name}</code>{tool.description ? <p>{tool.description}</p> : null}</li>)}</ul> : <p className="cap-detail-empty">{t("detail.noTools")}</p>}</>}
       </div>
       <div id="cap-panel-usages" role="tabpanel" aria-labelledby="cap-tab-usages" hidden={tab !== "usages"}>
         <p className="cap-detail-hint">{t("detail.usageHint")}</p>
         {usages.length ? <ul className="cap-detail-usages">{usages.map(usage => <li className="cap-detail-usage" key={`${usage.kind}:${usage.id}`}><div><strong>{usage.name}</strong><span>{t(`detail.usageKinds.${usage.kind}`)}</span>{usage.detail ? <p>{usage.detail}</p> : null}</div><button type="button" className="btn btn-ghost btn-small" disabled={disabled} onClick={() => onNavigate(usage.route)}><ExternalLink size={13} />{t("detail.openUsage")}</button></li>)}</ul> : <p className="cap-detail-empty">{t("detail.noUsages")}</p>}
       </div>
-      {!creating && tab === "config" ? <section className={`cap-detail-check${check && !check.ok ? " is-failed" : check?.ok ? " is-checked" : ""}`} aria-label={t("detail.check.title")}><div className="cap-check-heading"><span className="cap-check-icon">{check?.ok ? <CheckCircle2 size={18} /> : <ShieldCheck size={18} />}</span><div><strong>{t("detail.check.title")}</strong><p>{check ? check.message : t("detail.check.notChecked")}</p>{check ? <time dateTime={check.checkedAt}>{t("detail.check.checkedAt", { time: checkTime })}</time> : null}</div><button type="button" className="btn btn-secondary btn-small" disabled={disabled || dirty} onClick={() => void run(onCheck)}><RefreshCw size={13} className={localBusy ? "spin" : ""} />{t(kind === "mcp" ? "detail.check.testMcp" : "detail.check.validate")}</button></div><p className="cap-detail-hint">{t(kind === "connector" ? "detail.connector.checkHint" : kind === "mcp" ? "detail.mcp.checkHint" : "detail.skill.checkHint")}</p>{dirty ? <p className="cap-detail-hint">{t("detail.check.saveFirst")}</p> : null}</section> : null}
+      {!creating && tab === "config" ? <section className={`cap-detail-check${check && !check.ok ? " is-failed" : check?.ok ? " is-checked" : ""}`} aria-label={t("detail.check.title")}><div className="cap-check-heading"><span className="cap-check-icon">{check?.ok ? <CheckCircle2 size={18} /> : <ShieldCheck size={18} />}</span><div><strong>{t("detail.check.title")}</strong><p>{check ? check.message : t("detail.check.notChecked")}</p>{check ? <time dateTime={check.checkedAt}>{t("detail.check.checkedAt", { time: checkTime })}</time> : null}</div><button type="button" className="btn btn-secondary btn-small" disabled={disabled || dirty} onClick={() => void run(checkConfiguration)}><RefreshCw size={13} className={localBusy ? "spin" : ""} />{t(kind === "mcp" ? "detail.check.testMcp" : "detail.check.validate")}</button></div><p className="cap-detail-hint">{t(kind === "connector" ? "detail.connector.checkHint" : kind === "mcp" ? "detail.mcp.checkHint" : "detail.skill.checkHint")}</p>{dirty ? <p className="cap-detail-hint">{t("detail.check.saveFirst")}</p> : null}</section> : null}
     </div>
     <footer className={`cap-detail-footer${dirty ? " is-dirty" : ""}`}><div className="cap-detail-save-state" role="status">{dirty || creating ? <span className="cap-draft-dot" /> : <Check size={14} />}<span>{dirty ? validation || t("detail.saveHint") : t(creating ? "polish.newDraft" : "detail.saved")}</span></div><div className="cap-detail-actions">{dirty ? <button type="button" className="btn btn-ghost btn-small" disabled={disabled} onClick={resetDraft}><RotateCcw size={13} />{t("polish.resetDraft")}</button> : !creating ? <button type="button" className="btn btn-ghost btn-small" disabled={disabled} onClick={() => void run(onRefresh)}><RefreshCw size={13} />{t("detail.refresh")}</button> : null}<button type="button" className="btn btn-primary" disabled={disabled || !dirty || !!validation} onClick={() => void submit()}><Save size={13} />{t(disabled ? "detail.saving" : "detail.save")}</button></div></footer>
   </section>;

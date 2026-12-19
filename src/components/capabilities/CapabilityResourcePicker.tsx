@@ -12,9 +12,10 @@ export default function CapabilityResourcePicker({ kind, value, onChange, worksp
 }) {
   const { t } = useTranslation("capabilities");
   const resources = useCapabilityStore(state => state.resources);
+  const snapshotWorkspacePath = useCapabilityStore(state => state.snapshotWorkspacePath);
   const load = useCapabilityStore(state => state.load);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(!supplied);
+  const [requestPending, setLoading] = useState(!supplied);
   const [attempt, setAttempt] = useState(0);
   const [managing, setManaging] = useState(false);
   useEffect(() => {
@@ -30,12 +31,14 @@ export default function CapabilityResourcePicker({ kind, value, onChange, worksp
   const manage = async () => {
     if (disabled || managing) return;
     setManaging(true);
-    try { if (!onManage || await onManage()) openCapabilityCenter({ kind, returnTo }); }
+    try { if (!onManage || await onManage()) openCapabilityCenter({ kind, id: value.length === 1 ? value[0] : undefined, workspacePath, returnTo }); }
     catch (cause) { setError(String(cause)); }
     finally { setManaging(false); }
   };
   const normalize = (path: string) => path.replace(/\\/g,"/").replace(/\/$/,"").toLowerCase();
-  const options = (supplied || resources).filter(item => item.kind === kind && (item.kind !== "skill" || item.source !== "project" || workspacePath && item.workspacePath && normalize(workspacePath) === normalize(item.workspacePath)));
+  const scoped = snapshotWorkspacePath === workspacePath;
+  const loading = requestPending || (!supplied && !error && !scoped);
+  const options = (supplied ?? (scoped ? resources : [])).filter(item => item.kind === kind && (item.kind !== "skill" || item.source !== "project" || workspacePath && item.workspacePath && normalize(workspacePath) === normalize(item.workspacePath)));
   const missing = value.filter(id => !options.some(option => option.id === id));
   const unavailable = (option: CapabilityResourceSummary) => option.status === "disabled" || option.status === "missing";
   const summary = (option: CapabilityResourceSummary) => `${t(`sources.${option.source}`, { defaultValue: option.source })} · ${t(`statuses.${option.status}`)}${option.description ? ` · ${option.description}` : ""}`;
@@ -61,7 +64,7 @@ export default function CapabilityResourcePicker({ kind, value, onChange, worksp
         staleLabel={value[0] ? t("picker.unavailable", { name: value[0] }) : undefined}
         searchPlaceholder={t("search")} emptyLabel={t("empty.filteredTitle")} disabled={disabled || loading || !!error || !options.length}
         onChange={id => { if (options.some(option => option.id === id && !unavailable(option))) onChange([id]); }} />
-      {!loading && !error && selected && unavailable(selected) && <p className="cap-picker-warning" role="status"><TriangleAlert size={13} />{t("picker.unavailable", { name: selected.name })}</p>}
+      {!loading && !error && selected && unavailable(selected) && <p className="cap-picker-warning" role="status"><TriangleAlert size={13} />{t("picker.unavailableReason", { name: selected.name, reason: t(`statuses.${selected.status}`) })}</p>}
     </> : options.map(option => <label className="im-choice" key={option.key}><input type="checkbox" disabled={disabled || loading || unavailable(option) && !value.includes(option.id)} checked={value.includes(option.id)} onChange={event => onChange(event.target.checked ? [...new Set([...value, option.id])] : value.filter(id => id !== option.id))} /><span><strong>{option.name}</strong><small>{summary(option)}</small></span></label>)}
     {!loading && !error && missing.map(id => <div className="im-choice" key={id}><TriangleAlert size={14} /><span><strong>{id}</strong><small>{t("picker.missing")}</small></span>{!single && <button type="button" className="btn btn-ghost btn-small" disabled={disabled} onClick={() => onChange(value.filter(item => item !== id))}>{t("picker.unbind")}</button>}</div>)}
   </div>;

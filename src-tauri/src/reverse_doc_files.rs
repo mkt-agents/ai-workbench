@@ -18,6 +18,17 @@ const TEXT_LIMIT: u64 = 4 * 1024 * 1024;
 const DIFF_LIMIT: usize = 256 * 1024;
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
+#[path = "reverse_doc_portal.rs"]
+mod portal;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct PortalReceipt {
+    fingerprint: Fingerprint,
+    source: String,
+    start: usize,
+    end: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Snapshot {
@@ -25,6 +36,8 @@ pub(crate) struct Snapshot {
     doc_dir: String,
     storage: PathBuf,
     files: BTreeMap<String, Fingerprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    portal: Option<PortalReceipt>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -352,6 +365,7 @@ pub(crate) fn snapshot(repo: &str, doc_dir: &str, storage: &Path) -> Result<Snap
         doc_dir: doc_dir.to_owned(),
         storage,
         files,
+        portal: None,
     };
     let manifest = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
     let name = format!("snapshot-{}.json", Fingerprint::bytes(&manifest).sha256);
@@ -395,6 +409,25 @@ pub(crate) fn changed(repo: &str, doc_dir: &str, before: &Snapshot) -> Result<Ve
 pub(crate) fn snapshot_changes(before: &Snapshot, after: &Snapshot) -> Result<Vec<String>, String> {
     same_location(before, &after.repo, &after.doc_dir)?;
     Ok(changes(&before.files, &after.files))
+}
+
+/// Files created by a generation run and later deleted from the document directory.
+pub(crate) fn missing_created_files(
+    repo: &str,
+    doc_dir: &str,
+    before: &Snapshot,
+    latest: &Snapshot,
+) -> Result<Vec<String>, String> {
+    let (root, docs) = document_root(repo, doc_dir)?;
+    same_location(before, &root, doc_dir)?;
+    same_location(latest, &root, doc_dir)?;
+    let current = scan(&root, docs, None)?;
+    Ok(latest
+        .files
+        .keys()
+        .filter(|path| !before.files.contains_key(*path) && !current.contains_key(*path))
+        .cloned()
+        .collect())
 }
 
 fn backup_path(snapshot: &Snapshot, file: &str) -> Result<Option<PathBuf>, String> {
@@ -445,7 +478,7 @@ fn verify_unchanged(repo: &str, doc_dir: &str, reviewed: &Snapshot) -> Result<()
     if changed.is_empty() {
         Ok(())
     } else {
-        Err(format!("文档在质检后发生变化，已暂停交付；请核对后重试质检：{}", changed.join("、")))
+        Err(format!("文档与本轮快照不一致，已暂停交付；请核对并恢复到本轮文档后重试：{}", changed.join("、")))
     }
 }
 
@@ -459,14 +492,15 @@ pub(super) fn freeze_delivery(
 ) -> Result<Delivery, String> {
     let changed = snapshot_changes(before, reviewed)?;
     verify_unchanged(repo, doc_dir, reviewed)?;
+    reviewed.check_portal_source()?;
     let daily_path = daily.map(|(date, _, _)| format!("{doc_dir}/updates/{date}.md"));
     let mut paths = BTreeMap::new();
     for path in changed {
         if daily_path.as_ref().is_some_and(|daily| path.eq_ignore_ascii_case(daily)) {
             continue;
         }
-        if !path.to_ascii_lowercase().ends_with(".md") {
-            return Err(format!("质检交付仅包含 Markdown 文档，请先处理本轮其他文件改动：{path}"));
+        if !path.to_ascii_lowercase().ends_with(".md") && !reviewed.is_synced_portal(&path) {
+            return Err(format!("本轮交付仅包含 Markdown 和宿主同步的门户，请先处理其他文件改动：{path}"));
         }
         paths.insert(path.clone(), stored_bytes(reviewed, &path)?);
     }
@@ -485,7 +519,7 @@ pub(super) fn freeze_delivery(
             let fingerprint = Fingerprint::bytes(&content);
             let disk_path = doc_file(&reviewed.repo, doc_dir, &path)?;
             if capture_file(&disk_path, &reviewed.storage)?.as_ref() != Some(&fingerprint) {
-                return Err(format!("每日更新文件在质检后发生变化，已暂停交付：{path}"));
+                return Err(format!("每日更新文件与本轮快照不一致，已暂停交付：{path}"));
             }
             reviewed.files.insert(path.clone(), fingerprint.clone());
             paths.insert(path.clone(), Some(content));
@@ -501,10 +535,54 @@ pub(super) struct DocumentState {
 }
 
 impl Snapshot {
+    pub(super) fn is_synced_portal(&self, path: &str) -> bool {
+        path == format!("{}/index.html", self.doc_dir) && self.portal.as_ref().is_some_and(|receipt| self.files.get(path) == Some(&receipt.fingerprint))
+    }
+
+    pub(super) fn check_portal_source(&self) -> Result<(), String> {
+        let Some(receipt) = &self.portal else { return Ok(()) };
+        let path = format!("{}/index.html", self.doc_dir);
+        let portal = self.checkpoint_text(&path)?.ok_or("门户快照不存在")?.0;
+        let markdown = self.tracked_markdown(&receipt.source)?.ok_or("门户来源日志已不存在")?.0;
+        if !self.is_synced_portal(&path) || portal::render(&portal, &markdown, receipt.start, receipt.end)?.0 != portal {
+            return Err("版本日志与门户不一致，请重新调用 document_sync_portal".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn sync_portal(&self, before: &Self, base: &str, source: &str, sha: &str, start: usize, end: usize) -> Result<(Self, String), String> {
+        let path = format!("{}/index.html", self.doc_dir);
+        let (markdown, revision) = self.tracked_markdown(source)?.ok_or("缺少 Markdown 版本日志")?;
+        if revision != sha { return Err("版本日志指纹已变化，请重新读取".into()); }
+        let (original, _) = self.checkpoint_text(&path)?.ok_or("目录中没有可同步的 index.html 门户")?;
+        if !self.is_synced_portal(&path) && self.files.get(&path) != before.files.get(&path) { return Err("门户有非宿主改动，暂停同步".into()); }
+        let repo = self.repo.to_str().ok_or("文档仓路径无效")?;
+        let committed = read_checkpoint_file(repo, base, &path)?;
+        if committed.is_none() || !equivalent_text(committed.as_deref(), stored_bytes(before, &path)?.as_deref()) {
+            return Err("初始门户不属于干净的 Git 基线，暂停同步".into());
+        }
+        let (html, version) = portal::render(&original, &markdown, start, end)?;
+        let mut updated = if html == original {
+            let live = doc_file(&self.repo, &self.doc_dir, &path)?;
+            if fingerprint(&live, None)?.as_ref() != self.files.get(&path) {
+                return Err("门户已被外部修改，暂停同步".into());
+            }
+            self.clone()
+        } else {
+            self.write_checkpoint(&path, &html, Some(&original))?
+        };
+        updated.portal = Some(PortalReceipt { fingerprint: updated.files[&path].clone(), source: source.into(), start, end });
+        Ok((updated, version))
+    }
+
     pub(super) fn tracked_markdown(&self, path: &str) -> Result<Option<(String, String)>, String> {
         if !path.to_ascii_lowercase().ends_with(".md") || !within_docs(&self.doc_dir, path) {
             return Err("文档路径必须是文档目录内的相对 Markdown 路径".into());
         }
+        self.checkpoint_text(path)
+    }
+
+    fn checkpoint_text(&self, path: &str) -> Result<Option<(String, String)>, String> {
         let Some(fingerprint) = self.files.get(path) else {
             return Ok(None);
         };
@@ -522,6 +600,10 @@ impl Snapshot {
         if !relative.to_ascii_lowercase().ends_with(".md") || content.contains('\0') {
             return Err("只能写入普通 Markdown 文档".into());
         }
+        self.write_checkpoint(relative, content, expected_text)
+    }
+
+    fn write_checkpoint(&self, relative: &str, content: &str, expected_text: Option<&str>) -> Result<Self, String> {
         let repo = self.repo.to_str().ok_or("文档路径无效")?;
         let (root, _) = document_root(repo, &self.doc_dir)?;
         same_location(self, &root, &self.doc_dir)?;
@@ -921,7 +1003,7 @@ fn append_daily_checked(
     let existing = bytes(&path)?;
     let expected = existing.as_deref().map(Fingerprint::bytes);
     if reviewed.is_some_and(|reviewed| reviewed != expected.as_ref()) {
-        return Err(format!("每日更新文件在质检后发生变化，已暂停交付：{relative}"));
+        return Err(format!("每日更新文件与本轮快照不一致，已暂停交付：{relative}"));
     }
     let text = std::str::from_utf8(existing.as_deref().unwrap_or_default())
         .map_err(|_| format!("每日更新文件不是 UTF-8：{relative}"))?;
@@ -1545,6 +1627,46 @@ mod tests {
             fs::read(fixture.0.join("repo/docs/edit.md")).unwrap(),
             b"original\n"
         );
+    }
+
+    #[test]
+    fn portal_resume_freezes_only_a_checked_host_receipt() {
+        let fixture = Fixture::new();
+        let file = "docs/index.html";
+        let source = "docs/releases.md";
+        fixture.write("repo/docs/index.html", b"<script>\nvar DATA = {};\ndocument.getElementById('docs-data').textContent = JSON.stringify(DATA);\ncontentEl.innerHTML = mdRender(changelog.markdown, -1);\n</script>");
+        fixture.git(&["init", "-b", "main"]);
+        fixture.git(&["config", "core.autocrlf", "false"]);
+        fixture.git(&["add", "."]);
+        fixture.git(&["-c", "user.name=test", "-c", "user.email=test@local", "commit", "-m", "initial"]);
+        let base = fixture.git(&["rev-parse", "HEAD"]);
+        let storage = fixture.0.join("storage");
+        let before = snapshot(fixture.repo(), "docs", &storage).unwrap();
+        let markdown = "## v1.1 · Current\nChanged search";
+        let draft = before.tracked_write(source, markdown, None).unwrap();
+        let old = serde_json::to_value(&draft).unwrap();
+        assert!(old.get("portal").is_none());
+        let resumed: Snapshot = serde_json::from_value(old).unwrap();
+        let sha = resumed.tracked_markdown(source).unwrap().unwrap().1;
+        assert!(resumed.tracked_write(file, "arbitrary", None).is_err());
+        assert!(resumed.sync_portal(&before, &base, source, "stale", 2, 2).is_err());
+        assert!(resumed.sync_portal(&before, &base, source, &sha, 2, 3).is_err());
+        let (updated, version) = resumed.sync_portal(&before, &base, source, &sha, 2, 2).unwrap();
+        assert_eq!(version, "v1.1");
+        assert_eq!(updated.sync_portal(&before, &base, source, &sha, 2, 2).unwrap().0, updated);
+        updated.check_portal_source().unwrap();
+        let freeze = |view: &Snapshot| freeze_delivery(fixture.repo(), "docs", &before, view, None, None);
+        let approved = freeze(&updated).unwrap();
+        assert_eq!(approved.paths.len(), 2);
+        assert_eq!(approved.paths[file], Some(fs::read(fixture.1.join(file)).unwrap()));
+        approved.verify(fixture.repo(), "docs").unwrap();
+        assert!(freeze(&snapshot(fixture.repo(), "docs", &storage).unwrap()).is_err());
+        let stale = updated.tracked_write(source, "## v1.1 · Current\nChanged again", Some(markdown)).unwrap();
+        assert!(stale.check_portal_source().is_err() && freeze(&stale).is_err());
+        fixture.write("repo/docs/index.html", b"edited by developer");
+        assert!(updated.sync_portal(&before, &base, source, &sha, 2, 2).is_err());
+        assert!(freeze(&updated).is_err() && approved.verify(fixture.repo(), "docs").is_err());
+        assert_eq!(fs::read(fixture.1.join(file)).unwrap(), b"edited by developer");
     }
 
     #[test]

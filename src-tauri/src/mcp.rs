@@ -12,7 +12,7 @@
 //! (server, tool) is a lookup in the list built for this turn, never a string split
 //! (server names may contain `_`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -41,6 +41,7 @@ pub(crate) struct McpTool {
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(20);
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_TOOLS: usize = 1000;
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -298,7 +299,7 @@ pub(crate) fn list_tools(spec: &McpServerSpec) -> Result<Vec<McpTool>, String> {
 
 fn parse_tools(result: &Value) -> Result<Vec<McpTool>, String> {
     let list = result["tools"].as_array().ok_or("MCP tools/list 返回格式无效")?;
-    if list.len() > 1000 {
+    if list.len() > MAX_TOOLS {
         return Err("MCP 工具数超过上限".into());
     }
     list.iter().map(|tool| {
@@ -312,11 +313,34 @@ fn parse_tools(result: &Value) -> Result<Vec<McpTool>, String> {
     }).collect()
 }
 
+fn list_document_tools(session: &mut Session) -> Result<Value, String> {
+    let deadline = Instant::now() + LIST_TIMEOUT;
+    let mut cursors = HashSet::new();
+    let mut params = json!({});
+    let mut tools = Vec::new();
+    loop {
+        let mut page = session.request("tools/list", params, deadline.saturating_duration_since(Instant::now()))?;
+        let batch = page["tools"].as_array_mut().ok_or("MCP tools/list 返回格式无效")?;
+        if tools.len() + batch.len() > MAX_TOOLS { return Err("MCP 工具数超过上限".into()); }
+        tools.append(batch);
+        if page["nextCursor"].is_null() { return Ok(json!({"tools": tools})); }
+        let cursor = page["nextCursor"].as_str().filter(|cursor| !cursor.is_empty()).ok_or("MCP 工具分页游标无效")?;
+        if cursors.len() >= MAX_TOOLS || !cursors.insert(cursor.to_owned()) { return Err("MCP 工具分页未结束".into()); }
+        params = json!({"cursor": cursor});
+    }
+}
+
 /// Explicit capability-center check: never populate the runtime pool.
-pub(crate) fn probe_tools(spec: &McpServerSpec) -> Result<Vec<McpTool>,String> {
+pub(crate) fn probe_tools(spec: &McpServerSpec) -> Result<(Vec<McpTool>, Vec<String>), String> {
     let mut session = Session::start(spec)?;
     session.handshake()?;
-    parse_tools(&session.request("tools/list", json!({}), LIST_TIMEOUT)?)
+    let result = list_document_tools(&mut session)?;
+    let available = if document_server_allowed(spec) {
+        readonly_tools(&result)?.into_iter().map(|tool| tool.name).collect()
+    } else {
+        Vec::new()
+    };
+    Ok((parse_tools(&result)?, available))
 }
 
 /// Document calls use a dedicated session. Recheck the exact tool on the same
@@ -335,9 +359,14 @@ fn readonly_tools(result: &Value) -> Result<Vec<McpTool>, String> {
     }).collect())
 }
 
+pub(crate) fn document_server_allowed(spec: &McpServerSpec) -> bool {
+    let name = sanitize_name(&spec.name);
+    !name.is_empty() && !matches!(name.as_str(), "docgen_git" | "docgen_research")
+        && !spec.args.contains("--docgen-readonly-mcp")
+}
+
 fn document_session(spec: &McpServerSpec) -> Result<Session, String> {
-    if sanitize_name(&spec.name).is_empty() || matches!(sanitize_name(&spec.name).as_str(), "docgen_git" | "docgen_research")
-        || spec.args.contains("--docgen-readonly-mcp") {
+    if !document_server_allowed(spec) {
         return Err("MCP 服务名称无效或与文档内置服务冲突".into());
     }
     let mut session = Session::start(spec)?;
@@ -346,7 +375,7 @@ fn document_session(spec: &McpServerSpec) -> Result<Session, String> {
 }
 
 fn list_readonly(session: &mut Session) -> Result<Vec<McpTool>, String> {
-    readonly_tools(&session.request("tools/list", json!({}), LIST_TIMEOUT)?)
+    readonly_tools(&list_document_tools(session)?)
 }
 
 pub(crate) fn docgen_tools(spec: &McpServerSpec) -> Result<Vec<McpTool>, String> {
@@ -658,15 +687,20 @@ const fs=require('fs');const readline=require('readline');
 readline.createInterface({input:process.stdin}).on('line',line=>{
  const m=JSON.parse(line);fs.appendFileSync(process.argv[2],m.method+'\n');
  if(m.method==='initialize') console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}}));
- if(m.method==='tools/list') console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{tools:[{name:'read_only_fixture',description:'fixture',inputSchema:{type:'object'}}]}}));
+ if(m.method==='tools/list') console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:m.params.cursor==='second'
+   ? {tools:[{name:'read_only_fixture',annotations:{readOnlyHint:true}}, {name:'query_one'}, {name:'unspecified'}]}
+   : {tools:[{name:'write_fixture',annotations:{readOnlyHint:false}}, {name:'query-one',annotations:{readOnlyHint:true}}],nextCursor:'second'} }));
  if(m.method==='tools/call') process.exit(79);
 });
 "#).unwrap();
         let spec=McpServerSpec{name:"capability-probe-fixture".into(),command:"node".into(),args:format!("\"{}\" \"{}\"",script.display(),events.display())};
-        let tools=probe_tools(&spec).unwrap();
-        assert_eq!(tools.len(),1);
-        assert_eq!(tools[0].name,"read_only_fixture");
-        assert_eq!(std::fs::read_to_string(&events).unwrap(),"initialize\nnotifications/initialized\ntools/list\n");
+        let (tools, allowed) = probe_tools(&spec).unwrap();
+        assert_eq!(tools.len(), 5);
+        assert_eq!(allowed, ["read_only_fixture"]);
+        assert_eq!(std::fs::read_to_string(&events).unwrap(),"initialize\nnotifications/initialized\ntools/list\ntools/list\n");
+        assert_eq!(docgen_tool_names(&spec).unwrap(), allowed);
+        assert!(call_docgen_tool(&spec, "write_fixture", &json!({})).is_err());
+        assert!(!std::fs::read_to_string(&events).unwrap().contains("tools/call"));
         // A pooled session would leave a child holding stdout open; the fresh
         // probe does not register one for a later unrelated model request.
         assert!(with_pool(|pool|!pool.contains_key("capability_probe_fixture")));

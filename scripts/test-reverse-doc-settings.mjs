@@ -27,8 +27,8 @@ const initial = {
   webhooks: { wecom: "encrypted:existing", feishu: "", dingtalk: "" },
 };
 
-function harness() {
-  const slots = [], effects = [], timers = new Map(), saves = [], encrypted = [], events = [];
+function harness({ allowDiscard = false } = {}) {
+  const slots = [], effects = [], timers = new Map(), saves = [], encrypted = [], events = [], locations = [];
   let cursor = 0, timerId = 0, tree, saving, rejectSave, resolveSave, closed = 0, saved = 0;
   const react = {
     useState(value) {
@@ -53,6 +53,7 @@ function harness() {
     "../../core/store": { useGlobalStore: selector => selector(store) },
     "../../hooks/useInvokeError": { useInvokeErrorTranslator: () => error => error.message },
     "../../lib/aiSceneModels": { resolveSceneModel: () => null },
+    "../../lib/capabilities/navigation": { openCapabilityCenter: location => locations.push({ ...location }) },
     "../../lib/wecomChannel": {
       DOCGEN_PROMPT_CHAR_CAP: channel.DOCGEN_PROMPT_CHAR_CAP, normalizeDocgenPrompt: channel.normalizeDocgenPrompt,
       protectSecret: async value => { encrypted.push(value); return `encrypted:${value}`; },
@@ -69,7 +70,7 @@ function harness() {
         },
       },
     },
-    "../ConfirmModal": { useConfirm: () => async () => { events.push("confirm"); return false; } },
+    "../ConfirmModal": { useConfirm: () => async () => { events.push("confirm"); return allowDiscard; } },
   };
   const module = { exports: {} };
   vm.runInNewContext(compiled, {
@@ -100,7 +101,7 @@ function harness() {
     }
     cron().props.onChange({ target: { value } });
   };
-  return { render, effects, timers, saves, encrypted, events, saveButton, status, editCron, find,
+  return { render, effects, timers, saves, encrypted, events, locations, saveButton, status, editCron, find,
     payload: module.exports.testPayload,
     fail: () => rejectSave(new Error("save failed")), succeed: () => resolveSave({ config: initial }),
     state: () => ({ saving, saved, closed }),
@@ -179,6 +180,22 @@ missingTime.find(node => node.props?.children === "action.close").props.onClick(
 await flush();
 assert.deepEqual(missingTime.events, ["confirm"]);
 assert.equal(missingTime.state().closed, 0);
+
+const qualityApp = harness();
+const qualityProps = { initialSection: "prompts", resume: true, initial: { ...initial, engine: "dsh", qualityCheck: true } };
+qualityApp.render(qualityProps);
+const qualityToggle = () => qualityApp.find(node => node.props?.label === "field.qualityCheck");
+assert.equal(qualityToggle().props.checked, true, "opens with the project's saved setting");
+qualityToggle().props.onChange(false);
+qualityApp.render(qualityProps);
+qualityApp.saveButton().props.onClick();
+await flush();
+assert.equal(qualityApp.saves[0].config.qualityCheck, false, "can save and resume with review off");
+assert.equal(qualityApp.saves[0].config.scheduleEnabled, true, "schedule is independent of review");
+assert.equal(qualityApp.saves[0].expectedFingerprint, "opened");
+qualityApp.succeed();
+await flush();
+assert.equal(qualityApp.state().saved, 1);
 
 const promptApp = harness();
 const fullPrompt = "字".repeat(channel.DOCGEN_PROMPT_CHAR_CAP - 1) + "🌐";
@@ -314,14 +331,46 @@ assert.equal(repoApp.saves[0].config.sources[1].branch, "release");
 repoApp.succeed(); await flush();
 
 const agentApp = harness();
-agentApp.render({initialSection: "agent"});
+const existingAgentConfig = {initialSection: "agent", initial: { ...initial, docSkill: "saved-copy", mcpServerIds: ["existing"] }};
+const guideButton = app => app.find(node => node.type === "button" && [node.props.children].flat().includes("settings.viewBuiltinTools"));
+agentApp.render(existingAgentConfig);
+const skillPicker = agentApp.find(node => node.props?.kind === "skill");
+assert.equal(skillPicker.props.value[0], "saved-copy", "opening an existing project preserves its selected skill");
+assert.equal(skillPicker.props.workspacePath, initial.repoPath);
+assert.equal(skillPicker.props.returnTo, "reverse-docs?project=project&settings=agent");
+assert.equal(agentApp.find(node => node.props?.kind === "mcp").props.value[0], "existing");
+assert.equal(await skillPicker.props.onManage(), true, "clean draft allows direct management");
+await guideButton(agentApp).props.onClick();
+assert.deepEqual(agentApp.events, [], "a clean project opens the guide directly");
+assert.deepEqual(agentApp.locations, [{ guide: "reverse-doc", workspacePath: initial.repoPath, returnTo: skillPicker.props.returnTo }]);
+skillPicker.props.onChange(["new-copy"]);
 agentApp.find(node => node.props?.kind === "mcp").props.onChange(["docs"]);
 agentApp.find(node => node.props?.label === "settings.parallel").props.onChange(false);
-agentApp.render(); agentApp.saveButton().props.onClick(); await flush();
+agentApp.render(existingAgentConfig);
+assert.equal(await agentApp.find(node => node.props?.kind === "skill").props.onManage(), false, "rejecting discard keeps a dirty draft in project settings");
+agentApp.find(node => node.props?.label === "field.mcpEnabled").props.onChange(false);
+agentApp.render(existingAgentConfig);
+assert.equal(agentApp.find(node => node.props?.kind === "mcp"), undefined);
+await guideButton(agentApp).props.onClick();
+assert.deepEqual(agentApp.events, ["confirm", "confirm"], "leaving a dirty draft to view the guide requires the same confirmation");
+assert.equal(agentApp.locations.length, 1, "canceling leaves the user in the draft");
+agentApp.saveButton().props.onClick(); await flush();
+assert.equal(agentApp.saves[0].config.docSkill, "new-copy");
+assert.equal(agentApp.saves[0].config.mcpEnabled, false, "switching MCP off keeps the explicit binding for future use");
 assert.deepEqual(agentApp.saves[0].config.mcpServerIds, ["docs"]);
 assert.equal(agentApp.saves[0].config.parallelAnalysis, false);
 assert.equal(agentApp.saves[0].config.autoRepair, true);
 agentApp.succeed(); await flush();
+
+const discardApp = harness({ allowDiscard: true });
+const scopedAgentConfig = { initialSection: "agent", initial: { ...initial, id: "Docs & APIs", workspacePath: "D:/source workspace" } };
+discardApp.render(scopedAgentConfig);
+discardApp.find(node => node.props?.label === "settings.parallel").props.onChange(false);
+discardApp.render(scopedAgentConfig);
+await guideButton(discardApp).props.onClick();
+assert.deepEqual(discardApp.events, ["confirm"]);
+assert.equal(discardApp.saves.length, 0, "confirmed navigation discards the edit without saving it");
+assert.deepEqual(discardApp.locations, [{ guide: "reverse-doc", workspacePath: "D:/source workspace", returnTo: "reverse-docs?project=Docs%20%26%20APIs&settings=agent" }]);
 
 const page = readFileSync(new URL("../src/components/ReverseDocPage.tsx", import.meta.url), "utf8");
 const onSaved = page.match(/onSaved=\{\(saved\) => \{([\s\S]*?)\}\}/)[1];
@@ -330,7 +379,9 @@ assert.ok(!onSaved.includes("refresh()"), "save result avoids redundant full ref
 for (const language of ["zh-CN", "en-US"]) {
   const locale = JSON.parse(readFileSync(new URL(`../src/locales/${language}/reverseDoc.json`, import.meta.url), "utf8"));
   assert.ok(locale.settings.saving && locale.settings.savingHint);
+  assert.ok(locale.settings.viewBuiltinTools);
   assert.ok(locale.field.noticePrompt && locale.settings.noticePromptHint);
+  assert.ok(locale.status["review-pending"] && locale.status["delivery-pending"] && locale.review.qualityVerdict.skipped);
   for (const section of ["repositories", "engine", "agent", "prompts", "schedule", "delivery"]) {
     assert.ok(locale.settings.section[section]);
   }
@@ -342,6 +393,10 @@ vm.runInNewContext(ts.transpileModule(progressSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports: progressApi, require: () => ({}) });
 const progress = {};
+const coverageDetail = "文档已保留，待继续修订。\r\n覆盖核验发现以下问题，请按原 topic 更新 research_findings。\r\n\r\n「任务边界」api、ui 待核实：缺少固定源码依据\r\n其他原因";
+assert.equal(progressApi.reverseDocCoverageIssue({ errorKind: "coverage", detail: coverageDetail }), "「任务边界」api、ui 待核实：缺少固定源码依据");
+assert.equal(progressApi.reverseDocCoverageIssue({ errorKind: "quality", detail: coverageDetail }), undefined);
+assert.equal(progressApi.reverseDocCoverageIssue({ errorKind: "coverage", detail: "旧运行没有结构化原因" }), undefined);
 function emit(projectId, detail, overrides = {}) {
   const event = { projectId, runId: "a", phase: "analyze", detail, done: 0, total: 0, ...overrides };
   progress[projectId] = progressApi.mergeRunProgress(progress[projectId], event, "12:00:00");

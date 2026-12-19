@@ -15,7 +15,7 @@ import { useInvokeErrorTranslator } from "../hooks/useInvokeError";
 import { resolveSceneModel } from "../lib/aiSceneModels";
 import { dshModelAvailable } from "../lib/im/engineModels";
 import {
-  REVERSE_DOC_SCAN_DEPTH, REVERSE_DOC_UPDATED, formatReverseDocDate, formatReverseDocDshModel, formatReverseDocDuration, isUnfinishedRun,
+  REVERSE_DOC_SCAN_DEPTH, REVERSE_DOC_UPDATED, formatReverseDocDate, formatReverseDocDshModel, formatReverseDocDuration, isAwaitingReverseDocReview, isUnfinishedRun, reverseDocDisplayStatus,
   mergeRunProgress, reverseDoc, reverseDocEngineWorkspace, reverseDocPathKey, reverseDocResultKey, reverseDocRunDurationMs, reverseDocRunKindKey, reverseDocSceneKey, scanReverseDocParent,
   type ReverseDocConfig, type ReverseDocProgress, type ReverseDocProject, type ReverseDocRun, type ReverseDocRunAction, type ReverseDocRunRequest, type ReverseDocScene,
 } from "../lib/reverseDoc";
@@ -50,12 +50,14 @@ type HistoryFilter = (typeof HISTORY_FILTERS)[number];
 
 function matchesHistory(run: ReverseDocRun, filter: HistoryFilter) {
   if (filter === "all") return true;
+  if (filter === "failed" && isAwaitingReverseDocReview(run)) return false;
   return filter === "unfinished" ? isUnfinishedRun(run) : run.status === filter;
 }
 
-function RunStatus({ run }: { run: ReverseDocRun }) {
+function RunStatus({ run, qualityDisabled }: { run: ReverseDocRun; qualityDisabled: boolean }) {
   const { t } = useTranslation("reverseDoc");
-  return <span className="rd-status" data-status={run.status}>{t(`status.${run.status}`)}</span>;
+  const status = reverseDocDisplayStatus(run, qualityDisabled);
+  return <span className="rd-status" data-status={status}>{t(`status.${status}`)}</span>;
 }
 
 function WorkspaceOverviewItem({ icon, label, value, title, disabled, onOpen }: {
@@ -76,8 +78,9 @@ function WorkspaceOverviewItem({ icon, label, value, title, disabled, onOpen }: 
   );
 }
 
-function RunDetails({ run, busy, error, onClose, children }: {
+function RunDetails({ run, qualityDisabled, busy, error, onClose, children }: {
   run: ReverseDocRun;
+  qualityDisabled: boolean;
   busy: boolean;
   error: string;
   onClose: () => void;
@@ -113,7 +116,7 @@ function RunDetails({ run, busy, error, onClose, children }: {
             first.focus();
           }
         }}>
-        <ModalTitleRow title={t("review.runTitle")} badge={<RunStatus run={run} />} onClose={onClose} disabled={busy} />
+        <ModalTitleRow title={t("review.runTitle")} badge={<RunStatus run={run} qualityDisabled={qualityDisabled} />} onClose={onClose} disabled={busy} />
         <div className="rd-review-dialog-body">
           {error && <p className="rd-error" role="alert">{error}</p>}
           {children}
@@ -221,6 +224,8 @@ export default function ReverseDocPage() {
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [endingRunId, setEndingRunId] = useState("");
+  const [discardError, setDiscardError] = useState<{ runId: string; message: string } | null>(null);
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
@@ -296,9 +301,10 @@ export default function ReverseDocPage() {
   const reviewingRun = project?.runs.find((run) => run.id === reviewId);
   const filteredRuns = (project?.runs ?? []).filter(run => matchesHistory(run, historyFilter));
   const deliveryPending = latestCompleted?.notifyStatus === "pending";
-  const workspaceBusy = busy || saving || confirming;
+  const workspaceBusy = busy || saving || confirming || !!endingRunId;
   const blocked = workspaceBusy || deliveryPending;
   const tasksBusy = blocked || !!activeRun;
+  const qualityDisabled = project?.config.qualityCheck === false;
   const cannotRemove = blocked || activeRun?.status === "running";
 
   const selectWorkspace = (id: string | undefined) => {
@@ -308,6 +314,7 @@ export default function ReverseDocPage() {
     setHistoryFilter("all");
     setView("workbench");
     setActionError("");
+    setDiscardError(null);
     setNotice("");
   };
 
@@ -414,7 +421,41 @@ export default function ReverseDocPage() {
     });
   };
 
-  const changeRun = async (action: ReverseDocRunAction, run: ReverseDocRun) => {
+  const discardRun = async (projectId: string, run: ReverseDocRun) => {
+    actionPending.current = true;
+    setEndingRunId(run.id);
+    setDiscardError(null);
+    setActionError("");
+    setNotice("");
+    try {
+      const saved = await reverseDoc.discard(projectId, run.id);
+      if (!mounted.current) return;
+      const closed: ReverseDocRun = saved ?? {
+        ...run, status: "discarded", phase: "discarded", detail: "",
+        finishedAt: run.finishedAt || new Date().toISOString(),
+        files: run.directWrite ? run.files : [], nextAction: undefined,
+      };
+      ++activeFetch.current;
+      setProjects(current => current?.map(item => item.config.id === projectId
+        ? { ...item, runs: item.runs.map(row => row.id === run.id ? closed : row) }
+        : item) ?? null);
+      setHistoryFilter("all");
+      setNotice(t("notice.discarded"));
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) historyHeading.current?.focus({ preventScroll: true });
+      });
+    } catch (error) {
+      if (mounted.current) setDiscardError({ runId: run.id, message: describeError(error) || t("error.action") });
+    } finally {
+      actionPending.current = false;
+      if (mounted.current) {
+        setEndingRunId("");
+        void refresh();
+      }
+    }
+  };
+
+  const changeRun = async (action: ReverseDocRunAction, run: ReverseDocRun, trigger?: HTMLButtonElement) => {
     if (!project || actionPending.current || confirmPending.current) return;
     const { id, repoPath, docDir } = project.config;
     if (action === "finish" || action === "discard") {
@@ -430,17 +471,25 @@ export default function ReverseDocPage() {
           icon: "warning",
           size: "md",
         });
-        if (!accepted) return;
+        if (!accepted) {
+          if (trigger) requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
+          return;
+        }
       } finally {
         confirmPending.current = false;
         setConfirming(false);
       }
     }
+    if (!mounted.current) return;
+    if (action === "discard") {
+      await discardRun(id, run);
+      return;
+    }
+    setDiscardError(null);
     await perform(async () => {
       if (action === "retry") clearProgress(id);
       await reverseDoc[action](id, run.id);
-      if (action === "discard" && view === "review") closePanel();
-    }, action === "discard" ? t("notice.discarded") : undefined);
+    });
   };
 
   const openRun = (run: ReverseDocRun, trigger: HTMLButtonElement, section?: ReverseDocReviewTab) => {
@@ -529,6 +578,8 @@ export default function ReverseDocPage() {
   const openPolicy = (scene: ReverseDocScene, trigger: HTMLButtonElement) => openSettings("prompts", trigger, "", scene);
   const review = (run: ReverseDocRun, compact = false) => config && (
     <ReverseDocRunReview key={run.id} projectId={config.id} run={run} compact={compact} busy={workspaceBusy}
+      ending={endingRunId === run.id} discardError={discardError?.runId === run.id ? discardError.message : ""}
+      qualityDisabled={qualityDisabled}
       progress={run.status === "running" && progress?.runId === run.id ? progress : null}
       actionsBlocked={deliveryPending || (!!activeRun && run.id !== activeRun.id)}
       initialTab={compact ? "overview" : reviewSection}
@@ -540,7 +591,7 @@ export default function ReverseDocPage() {
       onChangeModel={(trigger) => openSettings("engine", trigger, run.id)}
       onRefreshModels={enginePath ? () => void loadCatalog(true) : undefined}
       refreshingCatalog={refreshingCatalog} catalogMessage={catalogMessage}
-      onAction={(action) => void changeRun(action, run)} />
+      onAction={(action, trigger) => void changeRun(action, run, trigger)} />
   );
 
   return (
@@ -640,13 +691,13 @@ export default function ReverseDocPage() {
                 <div className="rd-section-heading">
                   <div className="rd-task-copy">
                     <h3 id="rd-run-title">{t(firstRun ? "run.baselineGroup" : "run.updateGroup")}</h3>
-                    <p>{t(firstRun ? "run.baselineHint" : seed ? "desk.seedHint" : "run.incrementalHint")}</p>
+                    <p>{t(firstRun ? "run.baselineHint" : seed ? "desk.lookbackHint" : "run.incrementalHint")}</p>
                   </div>
                   <div className="rd-actions">
                     <button type="button" className="btn btn-primary" disabled={tasksBusy}
                       onClick={() => void start(firstRun ? { kind: "baseline", baselineMode: "atlas" } : { kind: "incremental" })}>
                       {firstRun ? <BookOpen size={15} /> : <Play size={14} />}
-                      {t(firstRun ? "action.baseline" : seed ? "desk.seed" : "action.incremental")}
+                      {t(firstRun ? "action.baseline" : "action.incremental")}
                     </button>
                     {!firstRun && <button type="button" className="btn btn-secondary" disabled={tasksBusy} aria-haspopup="dialog"
                       onClick={(event) => {
@@ -670,12 +721,13 @@ export default function ReverseDocPage() {
                     )}
                   </div>
                 </div>
+                {qualityDisabled && <p className="rd-muted">{t("quality.disabled")}</p>}
+                <p className="rd-muted">{t("scope.committedOnly")}</p>
                 <div className="rd-review-meta">
-                  <span>{t(firstRun ? "scope.baseline" : seed ? "scope.seed" : "scope.incremental", { count: config.sources.length })}</span>
+                  <span>{t(firstRun ? "scope.baseline" : seed ? "scope.lookback" : "scope.incremental", { count: config.sources.length })}</span>
                   {!seed && <span>{t("scope.target")} <code title={`${config.repoPath}/${config.docDir}`}>{projectNameFromPath(config.repoPath)}/{normalizePath(config.docDir)}/</code></span>}
                 </div>
-                <ScenePolicyLinks config={config} scenes={firstRun ? ["baseline-atlas", "baseline"] : seed
-                  ? ["backfill", "baseline-atlas", "baseline"] : ["incremental", "backfill", "baseline-atlas", "baseline"]}
+                <ScenePolicyLinks config={config} scenes={firstRun ? ["baseline-atlas", "baseline"] : ["incremental", "backfill", "baseline-atlas", "baseline"]}
                   disabled={tasksBusy} onOpen={openPolicy} />
                 {(modelMissing || catalogMessage) && <div className="rd-actions rd-model-check" role="status">
                   <span>{catalogMessage || t("desk.modelCheck")}</span>
@@ -689,7 +741,7 @@ export default function ReverseDocPage() {
           {activeRun && review(activeRun, true)}
           {latestCompleted && (!activeRun || deliveryPending || latestCompleted.notifyStatus === "fail") && review(latestCompleted, true)}
           {view === "review" && reviewingRun && (
-            <RunDetails key={"details:" + reviewingRun.id} run={reviewingRun} busy={workspaceBusy} error={actionError} onClose={closePanel}>
+            <RunDetails key={"details:" + reviewingRun.id} run={reviewingRun} qualityDisabled={qualityDisabled} busy={workspaceBusy} error={actionError} onClose={closePanel}>
               {review(reviewingRun)}
             </RunDetails>
           )}
@@ -722,7 +774,7 @@ export default function ReverseDocPage() {
                       <li key={run.id}>
                         <button type="button" className="rd-history-row" aria-haspopup="dialog" onClick={(event) => openRun(run, event.currentTarget)}>
                           <span className="rd-history-kind"><KindIcon size={14} /><b>{kind}</b></span>
-                          <RunStatus run={run} />
+                          <RunStatus run={run} qualityDisabled={qualityDisabled} />
                           <time dateTime={timestamp}>{formatReverseDocDate(timestamp, language)}</time>
                           <span className="rd-history-duration">{duration || "—"}</span>
                           <span className="rd-history-count">{run.files.length > 0 || run.status === "completed"

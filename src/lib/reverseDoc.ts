@@ -130,6 +130,8 @@ export interface ReverseDocRun {
   baseSha?: string | null;
   commitSha?: string | null;
   pushStatus?: string;
+  autoPush?: boolean;
+  protectedDocumentCount?: number;
   notifyStatus: string;
   completedBatches: number;
   totalBatches: number;
@@ -141,7 +143,7 @@ export interface ReverseDocRun {
   sourceHeads?: Record<string, string>;
   quality?: string;
   qualityReview?: {
-    verdict: "approved" | "blocked" | "unverified";
+    verdict: "approved" | "blocked" | "unverified" | "skipped";
     issues: string[];
     checkedEvidence: number;
     evidence?: string[];
@@ -152,7 +154,7 @@ export interface ReverseDocRun {
   baselineMode?: string;
   /** Scene/engine-driven run (no host evidence packing). */
   engineDriven?: boolean;
-  /** Incremental started with empty checkpoints; HEAD was seeded, history was not scanned. */
+  /** Incremental started with empty checkpoints; the host scanned the last 7 local days. */
   startedWithoutCursors?: boolean;
   actualEngine?: string;
   actualModel?: string;
@@ -175,6 +177,15 @@ export interface ReverseDocRun {
   knowledgeHits?: number;
   sessionTurns?: ReverseDocSessionTurn[];
   researchRevision?: number;
+}
+
+export function isAwaitingReverseDocReview(run: ReverseDocRun): boolean {
+  return run.status === "failed" && run.nextAction === "verify" && run.qualityReview?.verdict === "unverified";
+}
+
+export function reverseDocDisplayStatus(run: ReverseDocRun, qualityDisabled: boolean) {
+  if (isAwaitingReverseDocReview(run)) return qualityDisabled ? "delivery-pending" : "review-pending";
+  return run.status;
 }
 
 export interface ReverseDocProgress {
@@ -224,7 +235,6 @@ export const reverseDoc = {
   details: (projectId: string, runId: string) => tauriInvoke<ReverseDocDetails>("reverse_doc_details", { projectId, runId }),
   preflight: (projectId: string) => tauriInvoke<string>("reverse_doc_preflight", { projectId }),
   schedulePreview: (scheduleTime: string, cron: string) => tauriInvoke<string[]>("reverse_doc_schedule_preview", { scheduleTime, cron }),
-  tools: (ids: string[]) => tauriInvoke<Record<string, string[]>>("reverse_doc_tools", { ids }),
   promptDefaults: () => tauriInvoke<ReverseDocPromptDefaults>("reverse_doc_prompt_defaults"),
   testWebhook: (projectId: string, service: WebhookService, url: string | undefined, requestId: string) =>
     tauriInvoke<void>("reverse_doc_test_webhook", { projectId, service, url: url ?? null, requestId }),
@@ -244,7 +254,7 @@ export const reverseDoc = {
   retry: (projectId: string, runId: string) => tauriInvoke<void>("reverse_doc_retry", { projectId, runId }),
   cancel: (projectId: string, runId: string) => tauriInvoke<void>("reverse_doc_cancel", { projectId, runId }),
   finish: (projectId: string, runId: string) => tauriInvoke<void>("reverse_doc_publish", { projectId, runId }),
-  discard: (projectId: string, runId: string) => tauriInvoke<void>("reverse_doc_discard", { projectId, runId }),
+  discard: (projectId: string, runId: string) => tauriInvoke<ReverseDocRun | null>("reverse_doc_discard", { projectId, runId }),
   diff: (projectId: string, runId: string, path: string) =>
     tauriInvoke<string>("reverse_doc_diff", { projectId, runId, path }),
   outputDirectory: (projectId: string, runId: string) =>
@@ -253,6 +263,13 @@ export const reverseDoc = {
 
 export function isUnfinishedRun(run: ReverseDocRun): boolean {
   return run.status !== "completed" && run.status !== "discarded";
+}
+
+export function reverseDocCoverageIssue(run: Pick<ReverseDocRun, "detail" | "errorKind">): string | undefined {
+  if (run.errorKind !== "coverage") return;
+  const lines = run.detail.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const introduction = lines.findIndex(line => line.startsWith("覆盖核验发现以下问题"));
+  return introduction >= 0 ? lines[introduction + 1] : undefined;
 }
 
 export function reverseDocRunKindKey(run: Pick<ReverseDocRun, "kind" | "baselineMode">): string {

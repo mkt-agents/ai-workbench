@@ -27,7 +27,7 @@ pub(crate) fn builtins() -> Vec<ImSkill> {
         ("document-research", "文档检索与溯源", "先检索已绑定工作区的文档；引用准确路径与章节。资料不足时说明缺口，不编造业务结论。必要时再查关联源码。", vec!["read_file", "grep", "symbols"]),
         ("code-analysis", "代码定位与调用链分析", "从入口沿调用链读取实现、校验与错误分支。只报告源码证明的行为，并附上文件与符号；未经用户授权不修改文件。", vec!["read_file", "grep", "symbols", "lsp", "git_read"]),
         ("linked-analysis", "文档、代码与日志联动分析", "先明确问题和检索范围，按已绑定资源关联文档、源码与日志证据。记录每条结论的来源，显式区分已证实、推断和待验证；没有连接器时说明无法查询日志。", vec!["read_file", "grep", "symbols", "skywalking_query"]),
-        ("reverse-doc", "逆向工程与文档维护", "先读源码与已有文档，建立入口、调用链、校验和错误分支的证据，再更新受影响章节。保留原有结构，禁止编造功能；写入、提交和推送遵守本方案权限及审批。", vec!["read_file", "grep", "symbols", "git_read", "write_file", "edit_file"]),
+        ("reverse-doc", "逆向工程与文档维护", "先读源码与已有文档，核实入口、调用链、校验和错误分支，再更新受影响章节。沿用已有结构和文档风格，按业务主题组织内容，保留可追溯的源码引用。只记录有证据的功能，写入和交付遵守本次任务的权限。", vec!["read_file", "grep", "symbols", "git_read", "write_file", "edit_file"]),
         ("wecom-business", "企业微信业务文档、日程与表格", "只使用本方案显式绑定的企业微信业务连接器。先查询、核对对象，再执行用户明确请求的写操作；不得把机器人凭据当作企业应用凭据，也不回落其它 BOT。", vec!["wecom_doc_list", "wecom_doc_read", "wecom_calendar_list", "wecom_sheet_list", "wecom_doc_create", "wecom_calendar_create", "wecom_sheet_create", "wecom_sheet_add_row"]),
         ("log-investigation", "日志与调用链排障", "仅使用本方案显式绑定的日志连接器。先确认时间窗和服务，再关联日志与 trace。区分证据、推断和待验证项，避免宣称未查询的数据。", vec!["skywalking_query", "read_file", "grep"]),
     ].into_iter().map(|(name, description, body, tools)| ImSkill {

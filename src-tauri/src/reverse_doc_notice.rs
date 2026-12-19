@@ -57,10 +57,14 @@ pub(crate) fn business_notice(
     file_count: usize,
     quality: &str,
     maintenance_only: bool,
+    local_only: bool,
 ) -> String {
     let mut notice = notice_header(workspace, kind, start, end);
     let quality = quality_note(quality);
     notice.push_str(&format!("\n\n本次更新 {file_count} 份文档。"));
+    if local_only {
+        notice.push_str("生成结果仅保留在本地，未自动提交或推送。");
+    }
     let mut section = "";
     let mut features = Vec::new();
     let mut fallback = Vec::new();
@@ -73,7 +77,7 @@ pub(crate) fn business_notice(
         let item = list_item(line).unwrap_or(line).trim_matches('*').trim();
         let (items, text) = match section {
             FEATURE_HEADING => {
-                if item.trim_end_matches(['。', '.']) == "无" {
+                if checklist_none(item) {
                     explicit_none = true;
                     continue;
                 }
@@ -99,8 +103,12 @@ pub(crate) fn business_notice(
             items.push(text);
         }
     }
-    if features.is_empty() && explicit_none && maintenance_only {
-        notice.push_str("\n\n本次仅涉及维护，未发现业务变化。");
+    if features.is_empty() && explicit_none && fallback.is_empty() {
+        if maintenance_only {
+            notice.push_str("\n\n本次仅涉及维护，未发现业务变化。");
+        } else {
+            notice.push_str("\n\n本次未发现新的功能或规则变化。");
+        }
     } else {
         let items = if features.is_empty() { &fallback } else { &features };
         if append_section(&mut notice, business_heading(kind), items, MAX_ITEMS, quality) == 0 {
@@ -109,6 +117,17 @@ pub(crate) fn business_notice(
     }
     notice.push_str(quality);
     notice
+}
+
+fn checklist_none(item: &str) -> bool {
+    let text = item.trim().trim_matches('*').trim();
+    if text.trim_end_matches(['。', '.']) == "无" {
+        return true;
+    }
+    let Some(rest) = text.strip_prefix('无') else {
+        return false;
+    };
+    rest.starts_with(['。', '.', '（', '(', '：', ':'])
 }
 
 fn reader_facing(text: &str) -> bool {
@@ -434,7 +453,11 @@ fn quality_note(quality: &str) -> &'static str {
     if quality.trim().is_empty() {
         return "";
     }
-    if crate::reverse_doc_model::quality_blocks(quality) {
+    if quality == crate::reverse_doc_model::QUALITY_SKIPPED {
+        "\n\n质量检查：已跳过（项目未开启）"
+    } else if quality == "已通过质检" {
+        "\n\n质量检查：已通过"
+    } else if crate::reverse_doc_model::quality_blocks(quality) {
         "\n\n质量检查：未通过"
     } else if crate::reverse_doc_model::quality_passed(quality) {
         "\n\n质量检查：已通过"
@@ -793,6 +816,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn incremental_none_checklist_with_explanation_does_not_drop_to_generic_fallback() {
+        let summary = "## 本轮成果\n- 仅换锚与批次登记\n## 群通知功能清单\n无。（本批源码仓固定提交零前移，无任何可确认的功能、流程或规则变化。）";
+        let notice = business_notice("prod", "incremental", Some("2026-12-19"), Some("2026-12-19"), summary, 8, "已跳过独立质检", true, false);
+        assert!(!notice.contains("本次更新的具体内容请查看项目文档。"), "{notice}");
+        assert!(notice.contains("本次仅涉及维护，未发现业务变化。"), "{notice}");
+        assert!(!notice.contains("零前移"), "{notice}");
+        let explained = business_notice("prod", "incremental", Some("2026-12-19"), Some("2026-12-19"), summary, 8, "已跳过独立质检", false, false);
+        assert!(explained.contains("本次未发现新的功能或规则变化。"), "{explained}");
+        assert!(!explained.contains("本次更新的具体内容请查看项目文档。"), "{explained}");
+    }
+
+    #[test]
     fn scene_checklist_skips_incomplete_items_and_preserves_business_terms() {
         let summary = "## 业务摘要\n- 支持旧摘要\n### 群通知功能清单\n\
             - 新增｜报价｜缺少业务影响\n\
@@ -802,12 +837,12 @@ mod tests {
             - 规则调整｜积分｜调整为12倍｜会员可获得额外积分\n\
             - 已有｜历史功能｜提供查询｜采购可查看\n\
             ## 研究记录\n- 修复｜内部说明｜技术细节｜仅供核实";
-        let notice = business_notice("prod", "incremental", None, None, summary, 3, "", false);
+        let notice = business_notice("prod", "incremental", None, None, summary, 3, "", false, false);
         assert_eq!(notice.matches("【修复】商品导入").count(), 1, "{notice}");
         assert_eq!(notice.matches("【规则调整】积分").count(), 2);
         assert!(!notice.contains("旧摘要") && !notice.contains("内部说明"));
         assert!(!notice.contains("历史功能") && !notice.contains("缺少业务影响"));
-        let baseline = business_notice("prod", "baseline", None, None, summary, 3, "", false);
+        let baseline = business_notice("prod", "baseline", None, None, summary, 3, "", false, false);
         assert!(baseline.contains("【已有】历史功能") && !baseline.contains("【修复】"));
     }
 
@@ -817,8 +852,9 @@ mod tests {
             "甲".repeat(1600),
             (0..15).map(|n| format!("- 新增｜方案{n}｜{}｜完整结尾", "乙".repeat(175)))
                 .collect::<Vec<_>>().join("\n"));
-        let body = business_notice("prod", "backfill", None, None, &summary, 16, "未发现过时或矛盾", false);
+        let body = business_notice("prod", "backfill", None, None, &summary, 16, "未发现过时或矛盾", false, true);
         assert!(body.len() <= NOTICE_BYTES && body.chars().count() <= NOTICE_CHARS);
+        assert!(body.contains("仅保留在本地，未自动提交或推送"));
         assert!(!body.contains("过长") && !body.contains('…'));
         assert!((1..=MAX_ITEMS).contains(&body.matches("【新增】").count()));
         assert!(body.lines().filter(|line| line.starts_with("- ")).all(|line| line.ends_with("完整结尾")));

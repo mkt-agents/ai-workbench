@@ -297,7 +297,7 @@
   border-color: var(--green-border);
 }
 
-.rd-status:is([data-status="uninitialized"], [data-status="cancelled"]) {
+.rd-status:is([data-status="uninitialized"], [data-status="cancelled"], [data-status="review-pending"], [data-status="delivery-pending"]) {
   color: var(--yellow);
   background: var(--yellow-dim);
   border-color: var(--yellow-border);
@@ -393,6 +393,7 @@
 .rd-page .rd-review { border-inline-start: 3px solid var(--border); }
 .rd-page .rd-review:is([data-status="draft"], [data-status="running"]) { border-inline-start-color: var(--accent); }
 .rd-page .rd-review[data-status="failed"] { border-inline-start-color: var(--red); }
+.rd-page .rd-review:is([data-status="review-pending"], [data-status="delivery-pending"]) { border-inline-start-color: var(--yellow); }
 
 .rd-review-meta {
   color: var(--text-2);

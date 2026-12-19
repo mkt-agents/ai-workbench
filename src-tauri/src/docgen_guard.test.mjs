@@ -38,14 +38,16 @@ test('document guard allows only scoped writes and readonly review', () => {
     assert.ok(check('mcp__docgen_research__research_delegate'));
     assert.ok(check('mcp__docgen_research__research_findings'));
     assert.ok(check('mcp__docgen_research__document_write'));
+    assert.ok(check('mcp__docgen_research__document_sync_portal'));
     assert.ok(check('git_push'));
     assert.ok(check('mcp__docgen-git__git_commit'));
     assert.ok(check('write', { file_path: 'doc/a.md', sandbox_permissions: 'require_escalated' }));
     apply(ctx, {
       workspace: root, docDir: 'doc', readonly: true,
-      mcpTools: ['mcp__docgen_research__document_read', 'mcp__docgen_research__document_write'],
+      mcpTools: ['mcp__docgen_research__document_read', 'mcp__docgen_research__document_write', 'mcp__docgen_research__document_sync_portal'],
     });
     assert.equal(check('mcp__docgen_research__document_write', { path: 'doc/a.md' }), undefined);
+    assert.equal(check('mcp__docgen_research__document_sync_portal', { path: 'doc/releases.md' }), undefined);
     assert.ok(check('mcp__docgen_research__document_write', { path: 'doc/a.md', sandbox_permissions: 'require_escalated' }));
     assert.ok(check('write', { file_path: 'doc/a.md' }));
     assert.ok(check('edit', { file_path: 'doc/a.md' }));

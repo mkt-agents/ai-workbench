@@ -110,6 +110,19 @@ impl Queries {
                         let (start, end) = git::date_range(start, end)?;
                         git::backfill_commits(&snapshot, start, end)
                     }
+                    "incremental"
+                        if self.brief.regen_start.is_some()
+                            && self.brief.regen_end.is_some() =>
+                    {
+                        let start = self.brief.regen_start.as_deref().unwrap_or_default();
+                        let end = self.brief.regen_end.as_deref().unwrap_or_default();
+                        let (start, end) = git::date_range(start, end)?;
+                        git::backfill_commits(&snapshot, start, end)
+                    }
+                    "incremental" if src.base.is_none() && self.brief.lookback_days.is_some() => {
+                        let days = self.brief.lookback_days.unwrap_or(7);
+                        git::lookback_commits(&snapshot, days, chrono::Local::now().date_naive())
+                    }
                     "incremental" if src.base.as_ref().is_none_or(|base| base == &src.sha) => {
                         Ok(vec![])
                     }
@@ -476,5 +489,57 @@ mod tests {
         assert!(!diff.contains("minimumItems = 3;") && !diff.contains("minimumItems = 4;"));
         assert_eq!(queries.call("service_history", &json!({"service":"."})).unwrap()["total"], 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn incremental_at_head_reuses_restored_backfill_dates() {
+        let dir = std::env::temp_dir().join(format!("rd regen {}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let result = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{:?}", result);
+            String::from_utf8(result.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-b", "main"]);
+        let commit = |year: u32| {
+            let date = format!("{year}-06-10T12:00:00Z");
+            let status = std::process::Command::new("git")
+                .current_dir(&dir)
+                .env("GIT_COMMITTER_DATE", date)
+                .args(["-c", "user.name=Doc", "-c", "user.email=doc@example.test", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "fixture"])
+                .output()
+                .unwrap();
+            assert!(status.status.success(), "{:?}", status);
+            git(&["rev-parse", "HEAD"])
+        };
+        let older = commit(2020);
+        let recent = commit(2021);
+        let workspace = dir.to_string_lossy().into_owned();
+        let cfg = fixture_config(&workspace);
+        let brief = SceneBrief {
+            kind: "incremental".into(),
+            workspace: workspace.clone(),
+            sources: vec![SceneSource {
+                path: workspace,
+                branch: "main".into(),
+                sha: recent.clone(),
+                base: Some(recent.clone()),
+                ..Default::default()
+            }],
+            regen_start: Some("2021-06-09".into()),
+            regen_end: Some("2021-06-11".into()),
+            has_work: true,
+            ..Default::default()
+        };
+        let queries = Queries::new(&brief, &cfg);
+        let stop = AtomicBool::new(false);
+        assert!(queries.has_backfill_commits(&stop).unwrap());
+        assert_eq!(queries.materialize().unwrap().sources[0].commits, vec![recent]);
+        assert_ne!(older, queries.brief.sources[0].sha);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

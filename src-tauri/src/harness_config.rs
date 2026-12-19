@@ -422,6 +422,10 @@ mod tests {
     #[test]
     fn project_layer_wins_over_global() {
         let project = temp_dir("project");
+        let global = temp_dir("skill-global");
+        std::fs::create_dir_all(global.join("skills")).unwrap();
+        std::fs::write(global.join("skills/same.md"), "同名全局正文").unwrap();
+        std::fs::write(global.join("skills/extra.md"), "全局独有正文").unwrap();
         std::fs::create_dir_all(project.join("skills")).unwrap();
         std::fs::write(project.join("context.md"), "项目上下文").unwrap();
         std::fs::write(
@@ -437,15 +441,21 @@ mod tests {
 
         let mut config = HarnessConfig::default();
         read_layer(&project, "project", &mut config, true);
+        read_layer(&global, "global", &mut config, false);
         assert_eq!(config.context.as_ref().unwrap().text, "项目上下文");
-        assert_eq!(config.skills.len(), 1);
-        assert_eq!(config.skills[0].description, "项目版");
-        assert_eq!(config.skills[0].allowed_tools, Vec::<String>::new());
+        assert_eq!(config.skills.len(), 2);
+        let same = config.skill("same").unwrap();
+        assert_eq!(same.description, "项目版");
+        assert_eq!(same.scope, "project");
+        assert_eq!(same.body, "项目正文");
+        assert!(same.allowed_tools.is_empty());
+        assert_eq!(config.skill("extra").unwrap().scope, "global");
         assert_eq!(config.hooks.len(), 1);
         assert_eq!(config.hooks[0].event, "preToolUse");
         assert_eq!(config.hooks[0].timeout_ms, 30_000);
 
         let _ = std::fs::remove_dir_all(&project);
+        let _ = std::fs::remove_dir_all(&global);
     }
 
     #[test]

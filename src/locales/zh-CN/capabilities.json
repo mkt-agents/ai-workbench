@@ -57,6 +57,42 @@
     "connector": "业务服务连接",
     "mcp": "通过本机进程提供工具"
   },
+  "reverseDocBuiltin": {
+    "title": "逆向工程内置工具",
+    "referenceTitle": "运行时工具说明",
+    "overview": "逆向工程 · {{count}} 项工具",
+    "toolCount": "{{count}} 项工具",
+    "matchLabel": "工具说明命中",
+    "accessTitle": "调用权限",
+    "provision": "工具由宿主按本轮任务角色提供，无需配置。",
+    "lead": "主 Agent",
+    "writeScope": "仅可写入指定文档目录",
+    "observers": "研究与质检",
+    "readScope": "只读，不可修改文档",
+    "index": "按用途查找工具",
+    "groups": {
+      "evidence": "固定版本取证",
+      "research": "研究委派",
+      "documents": "文档读写",
+      "quality": "独立质检"
+    },
+    "purposes": {
+      "evidence": "从任务固定的源码版本查找证据。",
+      "research": "委派只读调查，汇总研究结果。",
+      "documents": "读取文档检查点，更新 Markdown。",
+      "quality": "复核证据，检查文档中的待解决问题。"
+    },
+    "roles": { "writer": "主 Agent（编写）", "reader": "只读研究员", "reviewer": "独立质检员" },
+    "conditions": {
+      "always": "该角色执行任务时可用",
+      "parallel": "已启用并行研究",
+      "tracked": "宿主已将本轮文档任务分配给当前主 Agent",
+      "portal": "仅限主 Agent，在已启用门户同步且写入受跟踪的生成或修订回合使用"
+    },
+    "separator": "、",
+    "roleLabel": "可用角色：{{roles}}",
+    "conditionLabel": "生效条件：{{condition}}"
+  },
   "addActions": {
     "skill": "新建技能",
     "import-skill": "导入技能文件",
@@ -145,6 +181,7 @@
   "picker": {
     "manage": "管理能力",
     "unavailable": "{{name}} 当前不可用，请选择其他能力或前往能力中心检查。",
+    "unavailableReason": "{{name}}：{{reason}}。可在上方重新选择，或前往能力中心管理。",
     "empty": "尚无可选能力，先前往能力中心添加。",
     "missing": "引用的能力已缺失，请重新选择或解除引用。",
     "unbind": "解除引用"
@@ -261,7 +298,14 @@
       "args": "命令参数",
       "argsHint": "按命令行格式填写，带空格的路径用引号包住。",
       "checkHint": "手动测试会启动服务并完成 initialize 与 tools/list，只列工具，不调用业务工具。",
-      "toolsHint": "此处仅展示最近一次通过测试返回的工具列表。修改配置后需重新测试。",
+      "unchecked": "在「配置」中选择「测试并列出工具」，查看此服务的工具清单。",
+      "failed": "本次检查未能取得工具清单。",
+      "declaredTools": "服务声明的全部工具（{{count}}）",
+      "readonlyTools": "可供逆向工程使用的只读工具",
+      "readonlyToolsCount": "可供逆向工程使用的只读工具（{{count}}）",
+      "permissionHint": "执行时，宿主会再次核对项目绑定与服务的只读声明。",
+      "noReadonlyTools": "本次检查中，没有工具符合逆向工程的只读条件。",
+      "legacyCheck": "此旧版检查记录未包含只读工具信息，请在「配置」中重新测试服务。",
       "import": "导入 MCP JSON",
       "chooseImport": "选择要导入的服务",
       "importOneHint": "本次只导入选中的条目，保存后可继续导入其它服务。"

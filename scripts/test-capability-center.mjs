@@ -2,11 +2,19 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { transformSync } from 'esbuild';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createInstance } from 'i18next';
 const require = createRequire(import.meta.url);
-function load(path) {
-  const { code }=transformSync(readFileSync(new URL(`../src/lib/capabilities/${path}.ts`,import.meta.url),'utf8'),{loader:'ts',format:'cjs'});
-  const module={exports:{}};new Function('module','exports','require',code)(module,module.exports,require);return module.exports;
+const { I18nextProvider } = require('react-i18next');
+function loadModule(path, loader, dependencies = {}) {
+  const source = readFileSync(new URL(path, import.meta.url), 'utf8');
+  const { code } = transformSync(source, { loader, jsx: 'automatic', format: 'cjs' });
+  const module = { exports: {} };
+  new Function('module', 'exports', 'require', code)(module, module.exports, name => dependencies[name] ?? require(name));
+  return module.exports;
 }
+const load = path => loadModule(`../src/lib/capabilities/${path}.ts`, 'ts');
 let catalog;
 try{catalog=load('catalog');}catch(error){assert.fail(`Unified catalog unavailable: ${error.message}`);}
 const skill={name:'docs',description:'文档研究',source:'project',path:'D:/repo/.ai-workbench/skills/docs/SKILL.md',body:'read docs',enabled:true};
@@ -28,8 +36,97 @@ assert.equal(catalog.buildCapabilityCatalog({...snapshot,mcpServers:[{...mcp,ena
 assert.equal(catalog.filterCapabilityResources(resources,{workspacePath:'D:/other',kind:'skill'}).length,0);
 console.log('Capability catalog: typed statuses, true usages, source scope, tool search and stale check invalidation passed');
 
+const reverseDocBuiltinTools = [
+  { name: 'fixture_write', group: 'documents', roles: ['writer'], condition: 'tracked', description: 'Purpose supplied by the host' },
+  { name: 'fixture_read', group: 'evidence', roles: ['writer', 'reader'], condition: 'always', description: 'Read evidence' },
+  { name: 'fixture_delegate', group: 'research', roles: ['writer'], condition: 'parallel', description: 'Delegate research' },
+  { name: 'fixture_review', group: 'quality', roles: ['reviewer'], condition: 'always', description: 'Review' },
+];
+const withBuiltin = catalog.buildCapabilityCatalog({ ...snapshot, reverseDocBuiltinTools });
+assert.deepEqual(withBuiltin, resources, 'runtime tools cannot change resource counts, filters or selections');
+assert.deepEqual(catalog.filterCapabilityResources(withBuiltin, { query: 'fixture_review' }), []);
+assert.deepEqual(catalog.filterCapabilityResources(withBuiltin, { kind: 'mcp' }), resources.filter(row => row.kind === 'mcp'));
+
+const builtinDetail = loadModule('../src/components/capabilities/ReverseDocBuiltinDetail.tsx', 'tsx').default;
+const referenceLinks = loadModule('../src/components/capabilities/RunToolReferenceLinks.tsx', 'tsx').default;
+const mcpTools = loadModule('../src/components/capabilities/CapabilityMcpTools.tsx', 'tsx').default;
+for (const language of ['en-US', 'zh-CN']) {
+  const labels = JSON.parse(readFileSync(new URL(`../src/locales/${language}/capabilities.json`, import.meta.url), 'utf8'));
+  const i18n = createInstance();
+  await i18n.init({ lng: language, resources: { [language]: { capabilities: labels } } });
+  const render = (component, props) => renderToStaticMarkup(createElement(I18nextProvider, { i18n }, createElement(component, props)));
+  const builtin = render(builtinDetail, { tools: reverseDocBuiltinTools });
+  assert.doesNotMatch(builtin, /<button|<input|<form/);
+  assert.equal((builtin.match(/<summary>/g) || []).length, 4);
+  assert.ok(builtin.includes(labels.reverseDocBuiltin.writeScope) && builtin.includes(labels.reverseDocBuiltin.readScope));
+  assert.match(builtin, /class="cap-guide-preview"[^>]*><code>fixture_write<\/code>/);
+  assert.doesNotMatch(builtin, /<details[^>]* open/);
+  const hit = render(builtinDetail, { tools: reverseDocBuiltinTools, toolName: 'fixture_write' });
+  assert.equal((hit.match(/<details[^>]* open/g) || []).length, 1);
+  assert.ok(hit.split('<details').find(section => section.startsWith(' ') && section.includes(' open=')).includes('fixture_write'));
+  const links = render(referenceLinks, { tools: reverseDocBuiltinTools, query: 'fixture_write', onOpen() {} });
+  assert.ok(links.includes(labels.reverseDocBuiltin.matchLabel) && links.includes('aria-label="fixture_write"'));
+  assert.ok(!links.includes('fixture_review'));
+  const activeLinks = render(referenceLinks, { tools: reverseDocBuiltinTools, query: 'fixture_write', selected: true, selectedTool: 'fixture_write', onOpen() {} });
+  assert.ok(activeLinks.includes('aria-current="page"') && activeLinks.includes('aria-current="location"'));
+  for (const tool of reverseDocBuiltinTools) {
+    assert.ok(builtin.includes(tool.name) && builtin.includes(tool.description));
+    assert.ok(builtin.includes(labels.reverseDocBuiltin.groups[tool.group]));
+    assert.ok(builtin.includes(labels.reverseDocBuiltin.conditions[tool.condition]));
+    for (const role of tool.roles) assert.ok(builtin.includes(labels.reverseDocBuiltin.roles[role]));
+  }
+  const report = render(mcpTools, { check: { ...check, tools: [...check.tools, { name: 'write_only', description: '' }], reverseDocTools: ['git_status'] } });
+  assert.equal(report.split('<code>git_status</code>').length - 1, 2);
+  assert.equal(report.split('<code>write_only</code>').length - 1, 1);
+  assert.ok(report.includes(check.checkedAt) && report.includes(labels.detail.mcp.permissionHint));
+  assert.ok(render(mcpTools, { check }).includes(labels.detail.mcp.legacyCheck));
+  assert.ok(render(mcpTools, { check: { ...check, reverseDocTools: [] } }).includes(labels.detail.mcp.noReadonlyTools));
+  assert.ok(render(mcpTools, {}).includes(labels.detail.mcp.unchecked));
+  const failed = render(mcpTools, { check: { ...check, ok: false, message: 'probe failed' } });
+  assert.ok(failed.includes(labels.detail.mcp.failed) && failed.includes(check.checkedAt));
+  assert.ok(!failed.includes('git_status'));
+}
+console.log('Read-only built-in catalog and timestamped MCP tool reports: bilingual render checks passed');
+
 const nav=load('navigation');
+const legacy = new URLSearchParams(nav.canonicalCapabilityRoute('capability-center?kind=builtin&id=reverse-doc&returnTo=reverse-docs%3Fproject%3Dx%26settings%3Dagent').split('?')[1]);
+assert.deepEqual(Object.fromEntries(legacy), { returnTo: 'reverse-docs?project=x&settings=agent', guide: 'reverse-doc' });
 assert.match(nav.canonicalCapabilityRoute('im-bots?tab=skills'),/^capability-center\?kind=skill/);
 assert.match(nav.canonicalCapabilityRoute('/im-bots?view=mcp'),/^capability-center\?view=grants/);
 assert.equal(nav.canonicalCapabilityRoute('reverse-docs?project=x&settings=engine'),'reverse-docs?project=x&settings=engine');
 console.log('Capability navigation: legacy type aliases and consumer return query preserved');
+
+const labels = require('../src/locales/en-US/capabilities.json');
+const i18n = createInstance();
+await i18n.init({ lng: 'en-US', resources: { 'en-US': { capabilities: labels } } });
+const state = { snapshot, snapshotWorkspacePath: 'D:/repo', resources, busy: false, loading: false };
+const storedUi = { workspacePath: 'D:/old', selectedKey: 'skill:docs', query: 'stale filter', source: 'builtin', status: 'disabled' };
+globalThis.localStorage = { getItem: () => JSON.stringify(storedUi) };
+globalThis.window = { location: { hash: '' } };
+const Center = loadModule('../src/components/CapabilityCenter.tsx', 'tsx', {
+  '../lib/capabilities/catalog': catalog, '../lib/capabilities/navigation': nav,
+  '../lib/capabilities/store': { useCapabilityStore: () => state },
+  './ConfirmModal': { useConfirm: () => () => true }, './Select': () => null, './imBot/ImMcpAccess': () => null,
+  './capabilities/CapabilityList': props => createElement('output', {}, props.resources.map(row => row.key).join(',')),
+  './capabilities/CapabilityDetail': props => createElement('article', {}, props.resource?.name),
+  './capabilities/ReverseDocBuiltinDetail': builtinDetail, './capabilities/RunToolReferenceLinks': referenceLinks,
+}).default;
+const renderRoute = hash => {
+  window.location.hash = hash;
+  return renderToStaticMarkup(createElement(I18nextProvider, { i18n }, createElement(Center)));
+};
+assert.ok(renderRoute('#/capability-center?kind=mcp&workspacePath=D%3A%2Frepo').includes('<output>mcp:m1</output>'));
+assert.doesNotMatch(renderRoute('#/capability-center?kind=mcp&workspacePath=D%3A%2Frepo'), /<article>/);
+const target = '#/capability-center?kind=skill&id=docs&workspacePath=D%3A%2Fother';
+assert.doesNotMatch(renderRoute(target), /<article>/, 'never render the same skill from the previous workspace');
+state.snapshotWorkspacePath = 'D:/other';
+assert.ok(renderRoute(target).includes('<article>docs</article>'));
+console.log('Project management links reset stale filters, restore the requested scope, and wait for its matching snapshot');
+state.snapshot = { ...snapshot, reverseDocBuiltinTools };
+state.resources = [...resources, { ...resources[0], kind: 'skill', key: 'skill:reverse-doc', id: 'reverse-doc', name: 'reverse-doc' }];
+const scoped = '&workspacePath=D%3A%2Fother';
+assert.ok(renderRoute('#/capability-center?kind=builtin&id=reverse-doc' + scoped).includes('cap-guide-access'));
+assert.ok(renderRoute('#/capability-center?guide=reverse-doc&tool=fixture_write' + scoped).includes('tabindex="-1"'));
+const skillView = renderRoute('#/capability-center?kind=skill&id=reverse-doc' + scoped);
+assert.ok(skillView.includes('<article>reverse-doc</article>') && !skillView.includes('cap-guide-access'));
+console.log('Legacy guide, search deep links and the same-name skill resolve independently');

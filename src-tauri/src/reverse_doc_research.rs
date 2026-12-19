@@ -101,6 +101,7 @@ pub(super) enum QualityVerdict {
     Approved,
     Blocked,
     Unverified,
+    Skipped,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -129,7 +130,8 @@ impl ReviewReference {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 enum Role { Writer, Reader, Reviewer }
 
 struct ReviewCheckpoint {
@@ -258,7 +260,7 @@ pub(super) fn references(run: &Run) -> Vec<String> {
     summaries
 }
 
-fn definitions(role: Role, parallel: bool, tracked: bool) -> Vec<Value> {
+fn definitions(role: Role, parallel: bool, tracked: bool, portal: bool) -> Vec<Value> {
     let mut tools = queries::tools();
     let string = json!({"type":"string"});
     let list = json!({"type":"array","items":string});
@@ -274,8 +276,12 @@ fn definitions(role: Role, parallel: bool, tracked: bool) -> Vec<Value> {
         tools.push(json!({"name":"review_evidence","description":"读取用于最终质检的固定证据。kind=document 传文档仓相对 path 和 startLine/endLine，读取最新检查点；kind=source 传 service 和 citation，格式为工作区相对路径@完整SHA:L起始-L结束。每次最多 30 行。","inputSchema":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["document","source"]},"path":string,"startLine":line,"endLine":line,"service":string,"citation":string}},"annotations":{"readOnlyHint":true}}));
     }
     if role == Role::Writer {
+        if tracked && portal {
+            tools.push(json!({"name":"document_sync_portal","description":"仅当项目要求同步 index.html 时使用。宿主将 Markdown 最新二级标题（## v版本号 · 说明）及其下指定摘要行同步到现有离线门户的版本栏和更新记录。传版本日志路径、document_read 返回的 sha256 和摘要行号，不接受 HTML。同版可重复同步；成功后更新原待核实 topic。",
+                "inputSchema":{"type":"object","additionalProperties":false,"required":["path","sha256","startLine","endLine"],"properties":{"path":string,"sha256":string,"startLine":line,"endLine":line}}}));
+        }
         if tracked {
-            tools.push(json!({"name":"document_read","description":"分页读取文档仓相对路径的 Markdown 检查点，返回行号和版本指纹 sha256。查询不存在的路径用于确认可创建。",
+            tools.push(json!({"name":"document_read","description":"分页读取文档仓相对路径的 Markdown 检查点，返回行号和版本指纹 sha256。writable=false 时不得写入，即使文件已删除或不存在。",
                 "inputSchema":{"type":"object","required":["path"],"properties":{"path":string,"offset":{"type":"integer","minimum":0}}},"annotations":{"readOnlyHint":true}}));
             tools.push(json!({"name":"document_write","description":"写入 Markdown（单篇不超过 4 MiB）。新建不传 sha256；修改须传 document_read 返回的 sha256，指定唯一原文 oldText 做局部替换，或省略 oldText 替换全文。外部编辑不会被覆盖。",
                 "inputSchema":{"type":"object","required":["path","content"],"properties":{"path":string,"sha256":string,"oldText":string,"content":string}}}));
@@ -284,10 +290,56 @@ fn definitions(role: Role, parallel: bool, tracked: bool) -> Vec<Value> {
             tools.push(json!({"name":"research_delegate","description":"按需异步委派只读研究。多个独立问题或跨仓链路可连续委派并行核实，简单问题可直接研究。services 为相关仓相对路径。followUpTo 传本轮已完成任务 id 追问，自动附原目标与结论。委派后可继续工作，结束前用 research_results 逐项取回并整合。",
                 "inputSchema":{"type":"object","required":["goal"],"properties":{"goal":string,"services":list,"followUpTo":string}}}));
         }
-        tools.push(json!({"name":"research_findings","description":"单传 plan 更新计划。按 topic 修订发现，services 为关联仓相对路径。business 逐仓附固定版本证据（工作区相对路径@完整SHA:L起始-L结束），maintenance 可合并多仓说明无业务影响依据（同主题同结论自动合并），pending 标明疑点，解决后按原 topic 修订，note 记录旁注。documents 为关联文档。",
+        tools.push(json!({"name":"research_findings","description":"单传 plan 更新计划。按 topic 修订发现，services 为关联仓相对路径。business 逐仓附固定版本证据（工作区相对路径@完整SHA:L起始-L结束），maintenance 可合并多仓说明无业务影响依据（同主题同结论自动合并）。pending 表示本轮结论或文档处置缺证，会阻断交付；note 记录不影响本轮结论的旁注（如文档已注明的待上线或运行验证），不计来源覆盖。解决后按原 topic 修订。documents 为关联文档。",
             "inputSchema":{"type":"object","properties":{"plan":string,"topic":string,"impact":{"type":"string","enum":["business","maintenance","pending","note"]},"conclusion":string,"services":list,"evidence":list,"documents":list,"locations":{"type":"array","items":location,"description":"新任务每份业务文档的具体章节行号范围；path 与 documents 一致"},"disposition":{"type":"string","enum":["updated","covered"],"description":"业务发现：实际更新或已有文档覆盖"},"section":string,"reason":string}}}));
     }
     tools
+}
+
+#[derive(Serialize)]
+pub(crate) struct BuiltinTool {
+    name: String,
+    description: String,
+    group: &'static str,
+    roles: Vec<Role>,
+    condition: &'static str,
+}
+
+pub(crate) fn builtin_catalog() -> &'static [BuiltinTool] {
+    static CATALOG: std::sync::LazyLock<Vec<BuiltinTool>> = std::sync::LazyLock::new(|| {
+        let mut catalog = BTreeMap::new();
+        for role in [Role::Writer, Role::Reader, Role::Reviewer] {
+            let serial = definitions(role, false, true, true);
+            let untracked = definitions(role, true, false, true);
+            let no_portal = definitions(role, true, true, false);
+            for tool in definitions(role, true, true, true) {
+                let name = tool["name"].as_str().expect("project tool name");
+                let entry = catalog.entry(name.to_owned()).or_insert_with(|| BuiltinTool {
+                    name: name.to_owned(),
+                    description: tool["description"].as_str().expect("project tool description").into(),
+                    group: match name {
+                        "research_check" | "review_evidence" => "quality",
+                        name if name.starts_with("research_") => "research",
+                        name if name.starts_with("document_") => "documents",
+                        _ => "evidence",
+                    },
+                    roles: Vec::new(),
+                    condition: if !no_portal.iter().any(|definition| definition["name"] == name) {
+                        "portal"
+                    } else if !serial.iter().any(|definition| definition["name"] == name) {
+                        "parallel"
+                    } else if !untracked.iter().any(|definition| definition["name"] == name) {
+                        "tracked"
+                    } else {
+                        "always"
+                    },
+                });
+                entry.roles.push(role);
+            }
+        }
+        catalog.into_values().collect()
+    });
+    &CATALOG
 }
 
 // Only the host constructs the reserved server. The bridge never receives project settings.
@@ -346,6 +398,7 @@ struct Host {
     reader: McpServerSpec,
     reviewer: McpServerSpec,
     tracked: bool,
+    portal: bool,
     write_open: Mutex<bool>,
     review: Mutex<Option<ReviewCheckpoint>>,
     cancelled: Arc<AtomicBool>,
@@ -413,6 +466,7 @@ impl Broker {
             reader: spec(),
             reviewer: spec(),
             tracked: run.tracked_writes,
+            portal: run.portal_enabled(),
             write_open: Mutex::new(false),
             review: Mutex::default(),
             cancelled: guard.flag.clone(),
@@ -569,7 +623,7 @@ impl Host {
         })
     }
     fn route(self: &Arc<Self>, role: Role, request: &Value) -> Value {
-        let tools = definitions(role, self.settings.subagents, self.tracked);
+        let tools = definitions(role, self.settings.subagents, self.tracked, self.portal);
         if request["method"] == "tools/list" {
             return json!({"tools":tools});
         }
@@ -585,6 +639,7 @@ impl Host {
                 "research_findings" => self.record(args),
                 "document_read" => self.read_document(args),
                 "document_write" => self.write_document(args),
+                "document_sync_portal" => self.sync_portal(args),
                 "review_evidence" => self.read_review_evidence(args),
                 "research_check" => {
                     let brief = self.queries.materialize()?;
@@ -617,16 +672,18 @@ impl Host {
     fn read_document(&self, args: &Value) -> Result<Value, String> {
         let path = args["path"].as_str().ok_or("缺少文档路径")?;
         let saved = project(&self.app, &self.project)?;
-        let snapshot = saved.run(&self.run)?.latest_documents.as_ref().ok_or("缺少文档检查点")?;
+        let run = saved.run(&self.run)?;
+        let writable = !run.protects_document(path) && !run.daily_log_path().is_some_and(|log| path.eq_ignore_ascii_case(&log));
+        let snapshot = run.latest_documents.as_ref().ok_or("缺少文档检查点")?;
         let Some((text, hash)) = snapshot.tracked_markdown(path)? else {
-            return Ok(json!({"path":path,"exists":false}));
+            return Ok(json!({"path":path,"exists":false,"writable":writable}));
         };
         let offset = args["offset"].as_u64().and_then(|value| usize::try_from(value).ok()).unwrap_or(0);
         let total = text.lines().count();
         let items: Vec<_> = text.lines().enumerate().skip(offset).take(30)
             .map(|(index, line)| format!("{}: {}", index + 1, line.chars().take(2000).collect::<String>())).collect();
         let end = offset.saturating_add(items.len());
-        Ok(json!({"path":path,"exists":true,"sha256":hash,"total":total,"next":(end < total).then_some(end),"items":items}))
+        Ok(json!({"path":path,"exists":true,"writable":writable,"sha256":hash,"total":total,"next":(end < total).then_some(end),"items":items}))
     }
 
     fn write_document(&self, args: &Value) -> Result<Value, String> {
@@ -638,6 +695,7 @@ impl Host {
             if !matches!(run.view.phase.as_str(), "generate" | "repair") {
                 return Err("当前阶段不允许写文档".into());
             }
+            run.check_document_editable(path)?;
             if run.daily_log_path().is_some_and(|log| path.eq_ignore_ascii_case(&log)) {
                 return Err("当日日更日志由宿主维护".into());
             }
@@ -658,6 +716,34 @@ impl Host {
             run.view.quality_review = None;
             run.view.quality.clear();
             Ok(json!({"path":path,"sha256":fingerprint}))
+        })
+    }
+    fn sync_portal(&self, args: &Value) -> Result<Value, String> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Input { path: String, sha256: String, start_line: usize, end_line: usize }
+        let input: Input = serde_json::from_value(args.clone()).map_err(|_| "请提供版本日志路径、指纹和摘要行号")?;
+        let lease = self.write_open.lock().map_err(|_| "文档写入会话不可用")?;
+        if !*lease { return Err("文档写入回合已结束".into()); }
+        self.edit(|run| {
+            if !run.tracked_writes || !run.structured_quality || !matches!(run.view.phase.as_str(), "generate" | "repair") {
+                return Err("当前轮次不允许同步门户".into());
+            }
+            run.check_document_editable(&format!("{}/index.html", run.config.doc_dir))?;
+            if !run.portal_enabled() {
+                return Err("项目提示词未指定 index.html 门户，不执行同步".into());
+            }
+            if run.daily_log_path().is_some_and(|log| log.eq_ignore_ascii_case(&input.path)) { return Err("自动日更日志不能作为门户版本来源".into()); }
+            conflict_guard(&run.config.repo_path)?;
+            let before = run.before_documents.as_ref().ok_or("缺少初始文档快照")?;
+            let latest = run.latest_documents.as_ref().ok_or("缺少文档检查点")?;
+            let (updated, version) = latest.sync_portal(before, run.view.base_sha.as_deref().ok_or("缺少文档仓基线")?, &input.path, &input.sha256, input.start_line, input.end_line)?;
+            let path = format!("{}/index.html", run.config.doc_dir);
+            run.view.files = documents::snapshot_changes(before, &updated)?;
+            run.latest_documents = Some(updated);
+            run.view.quality_review = None;
+            run.view.quality.clear();
+            Ok(json!({"path":path,"version":version,"source":input.path,"startLine":input.start_line,"endLine":input.end_line}))
         })
     }
     fn with_review<T>(&self, callback: impl FnOnce(&mut ReviewCheckpoint) -> Result<T, String>) -> Result<T, String> {
@@ -761,6 +847,7 @@ impl Host {
                 return Err("业务发现需提供工作区相对路径@完整SHA:L起始-L结束".into());
             }
         }
+        let blocking = finding.impact == "pending" && !finding.topic.is_empty();
         self.edit(|run| {
             if let Some(plan) = plan {
                 run.view.execution.research_plan = plan.into();
@@ -773,7 +860,11 @@ impl Host {
                     findings.iter().filter(|f| f.impact == "pending").count();
             }
             run.view.execution.research_revision += 1;
-            Ok(json!({"saved":true}))
+            Ok(if blocking {
+                json!({"saved":true,"blocksDelivery":true,"hint":"pending 会阻断交付。若仅为文档已注明且不影响本轮结论的待运行验证，保留已核实的业务记录，按原 topic 改为 note。否则需补证或修订结论。完成前用 research_check 核对。"})
+            } else {
+                json!({"saved":true})
+            })
         })
     }
     fn delegate(self: &Arc<Self>, args: &Value) -> Result<Value, String> {
@@ -1049,7 +1140,7 @@ mod tests {
     #[test]
     fn project_tools_are_role_scoped() {
         let names = |role, parallel, tracked| {
-            definitions(role, parallel, tracked)
+            definitions(role, parallel, tracked, true)
                 .into_iter()
                 .map(|tool| tool["name"].as_str().unwrap().to_owned())
                 .collect::<HashSet<_>>()
@@ -1060,19 +1151,56 @@ mod tests {
         assert!(!reader.contains("research_delegate") && !reader.contains("research_findings"));
         assert!(!reader.contains("review_evidence"));
         assert!(!reader.contains("document_write"));
+        assert!(!reader.contains("document_sync_portal"));
         let serial = names(Role::Writer, false, false);
         assert!(!serial.contains("research_delegate") && serial.contains("service_file"));
         assert!(!serial.contains("review_evidence"));
         assert!(serial.contains("research_findings"));
         assert!(serial.contains("research_check"));
         assert!(!serial.contains("document_write"));
+        assert!(!serial.contains("document_sync_portal"));
         let writer = names(Role::Writer, true, true);
+        assert!(writer.contains("document_sync_portal"));
         assert!(writer.contains("research_delegate") && writer.contains("document_read") && writer.contains("document_write"));
         let reviewer = names(Role::Reviewer, true, true);
         assert!(reviewer.contains("review_evidence"));
         assert!(!reviewer.contains("research_findings") && !reviewer.contains("research_delegate"));
         assert!(!reviewer.contains("research_check"));
         assert!(!reviewer.contains("document_write"));
+        assert!(!reviewer.contains("document_sync_portal"));
+    }
+
+    #[test]
+    fn builtin_catalog_matches_each_broker_role_and_flag_combination() {
+        let catalog = builtin_catalog();
+        let names = catalog.iter().map(|tool| &tool.name).collect::<HashSet<_>>();
+        assert_eq!(names.len(), catalog.len());
+        for role in [Role::Writer, Role::Reader, Role::Reviewer] {
+            for parallel in [false, true] {
+                for (tracked, portal) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let published = catalog.iter()
+                        .filter(|tool| tool.roles.contains(&role))
+                        .filter(|tool| match tool.condition {
+                            "always" => true,
+                            "parallel" => parallel,
+                            "tracked" => tracked,
+                            "portal" => tracked && portal,
+                            other => panic!("unexpected catalog condition {other}"),
+                        })
+                        .map(|tool| (tool.name.as_str(), tool.description.as_str()))
+                        .collect::<BTreeMap<_, _>>();
+                    let runtime = definitions(role, parallel, tracked, portal);
+                    let offered = runtime.iter()
+                        .map(|tool| (tool["name"].as_str().unwrap(), tool["description"].as_str().unwrap()))
+                        .collect::<BTreeMap<_, _>>();
+                    assert_eq!(published, offered, "{} parallel={parallel} tracked={tracked}", json!(role));
+                }
+            }
+        }
+        let evidence = catalog.iter().filter(|tool| tool.group == "evidence")
+            .map(|tool| tool.name.as_str()).collect::<HashSet<_>>();
+        let queries = queries::tools();
+        assert_eq!(evidence, queries.iter().map(|tool| tool["name"].as_str().unwrap()).collect());
     }
 
     #[test]
