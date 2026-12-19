@@ -65,6 +65,44 @@ pub(crate) fn business_notice(
     if local_only {
         notice.push_str("生成结果仅保留在本地，未自动提交或推送。");
     }
+    let parsed = parse_notice_items(summary, kind);
+    if parsed.features.is_empty() && parsed.explicit_none && parsed.fallback.is_empty() {
+        if maintenance_only {
+            notice.push_str("\n\n本次仅涉及维护，未发现业务变化。");
+        } else {
+            notice.push_str("\n\n本次未发现新的功能或规则变化。");
+        }
+    } else {
+        let items = if parsed.features.is_empty() {
+            &parsed.fallback
+        } else {
+            &parsed.features
+        };
+        if append_section(&mut notice, business_heading(kind), items, MAX_ITEMS, quality) == 0 {
+            notice.push_str("\n\n本次更新的具体内容请查看项目文档。");
+        }
+    }
+    notice.push_str(quality);
+    notice
+}
+
+/// True when the final summary has deliverable business items, or when the
+/// checklist did not explicitly confirm that nothing changed.
+pub(crate) fn has_notice_items(summary: &str, kind: &str) -> bool {
+    let parsed = parse_notice_items(summary, kind);
+    if !parsed.features.is_empty() || !parsed.fallback.is_empty() {
+        return true;
+    }
+    !parsed.explicit_none
+}
+
+struct NoticeItems {
+    features: Vec<String>,
+    fallback: Vec<String>,
+    explicit_none: bool,
+}
+
+fn parse_notice_items(summary: &str, kind: &str) -> NoticeItems {
     let mut section = "";
     let mut features = Vec::new();
     let mut fallback = Vec::new();
@@ -103,20 +141,11 @@ pub(crate) fn business_notice(
             items.push(text);
         }
     }
-    if features.is_empty() && explicit_none && fallback.is_empty() {
-        if maintenance_only {
-            notice.push_str("\n\n本次仅涉及维护，未发现业务变化。");
-        } else {
-            notice.push_str("\n\n本次未发现新的功能或规则变化。");
-        }
-    } else {
-        let items = if features.is_empty() { &fallback } else { &features };
-        if append_section(&mut notice, business_heading(kind), items, MAX_ITEMS, quality) == 0 {
-            notice.push_str("\n\n本次更新的具体内容请查看项目文档。");
-        }
+    NoticeItems {
+        features,
+        fallback,
+        explicit_none,
     }
-    notice.push_str(quality);
-    notice
 }
 
 fn checklist_none(item: &str) -> bool {
@@ -825,6 +854,19 @@ mod tests {
         let explained = business_notice("prod", "incremental", Some("2026-12-19"), Some("2026-12-19"), summary, 8, "已跳过独立质检", false, false);
         assert!(explained.contains("本次未发现新的功能或规则变化。"), "{explained}");
         assert!(!explained.contains("本次更新的具体内容请查看项目文档。"), "{explained}");
+        assert!(!has_notice_items(summary, "incremental"));
+    }
+
+    #[test]
+    fn notice_items_follow_checklist_and_keep_missing_lists_deliverable() {
+        let none = "## 群通知功能清单\n无。（本批源码仓固定提交零前移，无任何可确认的功能、流程或规则变化。）";
+        assert!(!has_notice_items(none, "incremental"));
+        let items = "## 群通知功能清单\n- 修复｜商品导入｜按批次统计失败数｜运营可核对 Excel 导入结果";
+        assert!(has_notice_items(items, "incremental"));
+        let missing = "## 本轮成果\n- 仅换锚与批次登记";
+        assert!(has_notice_items(missing, "incremental"));
+        let fallback = "## 业务摘要\n- 支持按日期查询报价\n## 群通知功能清单\n无";
+        assert!(has_notice_items(fallback, "incremental"));
     }
 
     #[test]

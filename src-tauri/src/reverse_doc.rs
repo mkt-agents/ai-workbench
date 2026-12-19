@@ -526,6 +526,25 @@ impl Run {
         })
     }
 
+    fn notice_summary(&self) -> &str {
+        if self.result_summary.trim().is_empty() {
+            self.summaries.last().map(String::as_str).unwrap_or_default()
+        } else {
+            &self.result_summary
+        }
+    }
+
+    fn should_notify(&self) -> bool {
+        if !self.config.webhooks.configured() || !self.has_document_updates() {
+            return false;
+        }
+        !self.engine_driven
+            || crate::reverse_doc_notice::has_notice_items(
+                self.notice_summary(),
+                self.request.kind.name(),
+            )
+    }
+
     fn writer_step(&self) -> NextAction {
         if !self.pending_repair.is_empty() {
             NextAction::Repair
@@ -3558,7 +3577,7 @@ fn finish(
             project.baseline_ready = true;
         }
         let run = project.run_mut(run_id)?;
-        let needs_notification = run.config.webhooks.configured() && run.has_document_updates();
+        let needs_notification = run.should_notify();
         if run.notification_body.is_empty() {
             run.notification_body = notification_body(run);
         }
@@ -3744,10 +3763,9 @@ async fn complete_direct(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     } else {
         "文档已直接写入所选文档仓库".to_owned()
     };
-    // Only notify when files actually changed. Summaries alone can still claim
-    // "文档补充" after a no-op write; sending that made the group notice look
-    // like a successful update while git stayed clean.
-    let should_notify = run.config.webhooks.configured() && run.has_document_updates();
+    // Only notify when files actually changed and the final checklist still has
+    // business items. An explicit "无" after maintenance writes must stay silent.
+    let should_notify = run.should_notify();
     let outcome = if !run.has_document_updates() { RunOutcome::Unchanged } else { RunOutcome::Updated };
     if should_notify {
         finish(app, id, run_id, &detail, true, outcome)?;
@@ -3879,17 +3897,12 @@ fn notification_body(run: &Run) -> String {
     let start = run.request.start_date.as_deref().or(date);
     let end = run.request.end_date.as_deref().or(date);
     if run.engine_driven {
-        let summary = if run.result_summary.trim().is_empty() {
-            run.summaries.last().map(String::as_str).unwrap_or_default()
-        } else {
-            &run.result_summary
-        };
         return crate::reverse_doc_notice::business_notice(
             &run.config.name,
             run.request.kind.name(),
             start,
             end,
-            summary,
+            run.notice_summary(),
             run.view.files.len(),
             &run.view.quality,
             research::maintenance_only(run),
@@ -4709,6 +4722,29 @@ mod tests {
         assert!(!run.has_document_updates());
         run.view.files.push("doc/orders.md".into());
         assert!(run.has_document_updates());
+    }
+
+    #[test]
+    fn verified_empty_checklist_skips_group_notification() {
+        let mut config = fixture_config("notice");
+        config.webhooks.wecom = "https://example.invalid/hook".into();
+        let mut run = new_run(
+            config,
+            Request {
+                kind: Kind::Incremental,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        );
+        run.view.files = vec!["doc/orders.md".into()];
+        run.result_summary = "## 群通知功能清单\n无。（本批仅换锚，无任何可确认的功能或规则变化。）".into();
+        assert!(run.has_document_updates());
+        assert!(!run.should_notify());
+        run.result_summary = "## 群通知功能清单\n- 修复｜商品导入｜按批次统计失败数｜运营可核对导入结果".into();
+        assert!(run.should_notify());
+        run.result_summary = "## 本轮成果\n- 仅换锚与批次登记".into();
+        assert!(run.should_notify());
     }
 
     #[derive(Default)]
