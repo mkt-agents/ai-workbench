@@ -149,18 +149,29 @@ fn response(status: &str, body: &str) -> String {
 #[tokio::test]
 async fn shared_tool_entry_preserves_budget_across_modes_and_calls() {
     let oap = KeepAliveOap::new(|request, _| {
-        let body = if request["query"].as_str().unwrap_or("").contains("queryTrace") {
+        let body = if request["query"]
+            .as_str()
+            .unwrap_or("")
+            .contains("queryTrace")
+        {
             json!({"data":{"trace":{"spans":[]}}})
         } else {
             json!({"data":{"queryLogs":{"logs":[]}}})
         };
         (response("200 OK", &body.to_string()), Duration::ZERO)
-    }).await;
+    })
+    .await;
     let budget = QueryBudget::with_limit(2);
-    run_with_budget(&oap.addr, "", &fixed_args(), &budget).await.unwrap();
-    run_with_budget(&oap.addr, "", &json!({"trace_id":"one"}), &budget).await.unwrap();
+    run_with_budget(&oap.addr, "", &fixed_args(), &budget)
+        .await
+        .unwrap();
+    run_with_budget(&oap.addr, "", &json!({"trace_id":"one"}), &budget)
+        .await
+        .unwrap();
     assert_eq!(budget.used(), 2);
-    let rejected = run_with_budget(&oap.addr, "", &json!({"trace_id":"two"}), &budget).await.unwrap_err();
+    let rejected = run_with_budget(&oap.addr, "", &json!({"trace_id":"two"}), &budget)
+        .await
+        .unwrap_err();
     assert!(rejected.contains("budget exhausted"));
     assert_eq!(oap.captured().len(), 2);
 }

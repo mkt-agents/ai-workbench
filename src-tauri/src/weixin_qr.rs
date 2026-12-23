@@ -70,7 +70,11 @@ pub async fn weixin_qr_poll(
                 bot_token: Some(token),
                 bot_id: Some(bot_id),
                 user_id: Some(user_id),
-                base_url: if base_url.is_empty() { None } else { Some(base_url) },
+                base_url: if base_url.is_empty() {
+                    None
+                } else {
+                    Some(base_url)
+                },
                 detail: "扫码成功，已获取微信 Bot Token".into(),
                 need_verify: false,
             })
@@ -145,15 +149,17 @@ pub async fn weixin_qr_poll(
 mod tests {
     #[test]
     fn status_labels_cover_need_verify() {
-        assert!(super::WeixinQrPoll {
-            status: "need_verifycode".into(),
-            bot_token: None,
-            bot_id: None,
-            user_id: None,
-            base_url: None,
-            detail: String::new(),
-            need_verify: true,
-        }
-        .need_verify);
+        assert!(
+            super::WeixinQrPoll {
+                status: "need_verifycode".into(),
+                bot_token: None,
+                bot_id: None,
+                user_id: None,
+                base_url: None,
+                detail: String::new(),
+                need_verify: true,
+            }
+            .need_verify
+        );
     }
 }

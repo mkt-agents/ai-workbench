@@ -129,11 +129,17 @@ fn finish(outcome: InvestigationOutcome, request: &str, parsed: bool) -> Investi
     diagnostic("investigation", &format!("request={request} parsed={parsed} status={} requests={} cache_hits={} evidence={} source_ready={} may_analyze={} elapsed_ms={}",
         outcome.status.as_str(), outcome.request_count, outcome.cache_hits, outcome.evidence_count, outcome.source_ready, outcome.may_analyze, outcome.collected_ms));
     #[cfg(not(test))]
-    crate::wecom_diagnostics::record(request, "investigation", outcome.status.as_str(), None, Some(outcome.collected_ms),
+    crate::wecom_diagnostics::record(
+        request,
+        "investigation",
+        outcome.status.as_str(),
+        None,
+        Some(outcome.collected_ms),
         json!({"requestCount":outcome.request_count,"cacheHits":outcome.cache_hits,
             "evidenceCount":outcome.evidence_count,"shownCount":outcome.shown_count,
             "warnCount":outcome.warn_count,"truncatedCount":outcome.truncated_count,
-            "incompletePages":outcome.incomplete_pages,"sourceReady":outcome.source_ready}));
+            "incompletePages":outcome.incomplete_pages,"sourceReady":outcome.source_ready}),
+    );
     outcome
 }
 /// Publish only: merging and cumulative coverage remain the orchestrator's responsibility.
@@ -587,7 +593,9 @@ pub async fn investigate_with_intent(
         && query.identifiers.is_empty()
         && query.level.is_none()
         && query.service.is_some()
-        && ["排查", "查日志", "查询日志", "日志"].iter().any(|w| text.contains(w))
+        && ["排查", "查日志", "查询日志", "日志"]
+            .iter()
+            .any(|w| text.contains(w))
     {
         let service_name = query.service.clone().unwrap_or_default();
         let hint = missing_anchor_hint(&service_name);
@@ -669,7 +677,13 @@ pub async fn investigate_with_intent(
     );
     let mut ready = false;
     let work = async {
-        progress(&tx, format!("查询范围：{} 至 {}；正在验证日志源…", query.start, query.end));
+        progress(
+            &tx,
+            format!(
+                "查询范围：{} 至 {}；正在验证日志源…",
+                query.start, query.end
+            ),
+        );
         let args = query_args(&query);
         match source_ready(addr, header, &args, &initial_budget).await {
             Ok(()) => {
@@ -1497,8 +1511,14 @@ fn log_step(report: &Report, stage: &str, outcome: &str, args: &Value, elapsed: 
         "request={} stage={stage} outcome={outcome} condition_hash={} page={} elapsed_ms={elapsed} rows={rows}",
         report.request, &digest[..12], args["page"].as_i64().unwrap_or(1)));
     #[cfg(not(test))]
-    crate::wecom_diagnostics::record(&report.request, "query", outcome, None, Some(elapsed.min(u64::MAX as u128) as u64),
-        json!({"conditionHash":digest,"page":args["page"].as_i64().unwrap_or(1),"rows":rows}));
+    crate::wecom_diagnostics::record(
+        &report.request,
+        "query",
+        outcome,
+        None,
+        Some(elapsed.min(u64::MAX as u128) as u64),
+        json!({"conditionHash":digest,"page":args["page"].as_i64().unwrap_or(1),"rows":rows}),
+    );
 }
 
 // Five possible log calls (three pages, relax, widen), each with at most one
@@ -2479,11 +2499,9 @@ mod tests {
 
     #[test]
     fn needs_investigation_gates_chat_vs_troubleshoot() {
-        for chat in ["你好", "今天天气怎么样", "帮我写一段周报", "介绍一下你自己"] {
-            assert!(
-                !needs_investigation(chat),
-                "普通闲聊不应进调查：{chat}"
-            );
+        for chat in ["你好", "今天天气怎么样", "帮我写一段周报", "介绍一下你自己"]
+        {
+            assert!(!needs_investigation(chat), "普通闲聊不应进调查：{chat}");
         }
         for hit in [
             "查日志 订单号 ABC",
@@ -2492,17 +2510,16 @@ mod tests {
             "service=payment 日志查询",
             "线上报错了帮我排一下",
         ] {
-            assert!(
-                needs_investigation(hit),
-                "排障/显式查询应进调查：{hit}"
-            );
+            assert!(needs_investigation(hit), "排障/显式查询应进调查：{hit}");
         }
         // 2026-11-02：大白话症状也要进排障，否则「登录不上」直接掉进闲聊分支。
-        for plain in ["孙武登录不上", "txmsg 服务登录不上", "页面白屏了", "收不到验证码"] {
-            assert!(
-                needs_investigation(plain),
-                "大白话症状应进调查：{plain}"
-            );
+        for plain in [
+            "孙武登录不上",
+            "txmsg 服务登录不上",
+            "页面白屏了",
+            "收不到验证码",
+        ] {
+            assert!(needs_investigation(plain), "大白话症状应进调查：{plain}");
         }
     }
 
@@ -2510,7 +2527,8 @@ mod tests {
     #[test]
     fn inferred_anchor_cannot_stand_in_for_a_service() {
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-02T19:25:26+08:00").unwrap();
-        let mut q = crate::wecom_investigation_query::parse_query("孙武登录不上", None, now).unwrap();
+        let mut q =
+            crate::wecom_investigation_query::parse_query("孙武登录不上", None, now).unwrap();
         let intent = crate::wecom_natural_query::infer_intent_from_text("孙武登录不上").unwrap();
         crate::wecom_investigation_query::apply_natural_intent(&mut q, &intent);
 

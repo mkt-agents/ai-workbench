@@ -182,7 +182,14 @@ pub type MsgHandler = Arc<dyn Fn(MsgCallback) + Send + Sync>;
 pub type EventHandler = Arc<dyn Fn(EventCallback) + Send + Sync>;
 /// Normalized reply transport for private-text IM adapters. The queue and flush
 /// semantics are shared with the native socket; a successful send is not an ACK.
-pub type VirtualSender = Arc<dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> + Send + Sync>;
+pub type VirtualSender = Arc<
+    dyn Fn(
+            String,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
 
 struct Shared {
     state: RwLock<ConnState>,
@@ -195,6 +202,7 @@ struct Shared {
 
 pub struct WecomSocket {
     virtual_transport: AtomicBool,
+    virtual_media: AtomicBool,
     shared: Arc<Shared>,
     out_tx: Mutex<Option<Arc<Outbox>>>,
     publication: Mutex<()>,
@@ -206,6 +214,7 @@ impl WecomSocket {
     pub fn new() -> Self {
         Self {
             virtual_transport: AtomicBool::new(false),
+            virtual_media: AtomicBool::new(false),
             shared: Arc::new(Shared {
                 state: RwLock::new(ConnState::Disconnected),
                 last_error: RwLock::new(String::new()),
@@ -231,15 +240,22 @@ impl WecomSocket {
     }
 
     pub async fn start_virtual(&self, sender: VirtualSender) {
+        self.start_virtual_with_media(sender, false).await;
+    }
+
+    pub async fn start_virtual_with_media(&self, sender: VirtualSender, supports_media: bool) {
         let _lifecycle = self.lifecycle.lock().await;
         self.stop_inner().await;
         self.virtual_transport.store(true, Ordering::SeqCst);
+        self.virtual_media.store(supports_media, Ordering::SeqCst);
         let out = Arc::new(Outbox::default());
         self.shared.stop.store(false, Ordering::SeqCst);
         self.shared.gen.fetch_add(1, Ordering::SeqCst);
         *self.shared.state.write().await = ConnState::Connected;
         *self.shared.last_error.write().await = String::new();
-        self.shared.connected_since.store(now_ms(), Ordering::SeqCst);
+        self.shared
+            .connected_since
+            .store(now_ms(), Ordering::SeqCst);
         *self.out_tx.lock().await = Some(Arc::clone(&out));
         let shared = Arc::clone(&self.shared);
         let (cancel, mut cancelled) = oneshot::channel();
@@ -256,28 +272,44 @@ impl WecomSocket {
                             failure = Some(e);
                         }
                     }
-                    Some(Outbound::Flush(reply)) => { let _ = reply.send(failure.clone().map_or(Ok(()), Err)); }
+                    Some(Outbound::Flush(reply)) => {
+                        let _ = reply.send(failure.clone().map_or(Ok(()), Err));
+                    }
                     Some(Outbound::Stop) | None => break,
                 }
             }
             out.close().await;
             let _ = done.send(());
         });
-        *self.running.lock().await = Some(Running { cancel: Some(cancel), done: completed });
+        *self.running.lock().await = Some(Running {
+            cancel: Some(cancel),
+            done: completed,
+        });
     }
 
     pub fn supports_media(&self) -> bool {
-        !self.virtual_transport.load(Ordering::SeqCst)
+        !self.virtual_transport.load(Ordering::SeqCst) || self.virtual_media.load(Ordering::SeqCst)
+    }
+
+    pub fn is_virtual(&self) -> bool {
+        self.virtual_transport.load(Ordering::SeqCst)
     }
 
     /// Explicit host status, distinct from an unfinished model answer. Native
     /// WeCom frames remain byte-for-byte in the platform's documented shape.
-    pub(crate) async fn send_feedback(&self,req:&str,stream:&str,text:&str,kind:crate::weixin_feedback::FeedbackKind)->Result<(),String>{
-        let mut raw=wecom_proto::respond_stream(req,stream,text,false);
-        if self.virtual_transport.load(Ordering::SeqCst){
-            let mut value:serde_json::Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
-            value["body"]["_imFeedback"]=serde_json::Value::String(kind.as_str().into());
-            raw=value.to_string();
+    pub(crate) async fn send_feedback(
+        &self,
+        req: &str,
+        stream: &str,
+        text: &str,
+        kind: crate::weixin_feedback::FeedbackKind,
+    ) -> Result<(), String> {
+        let mut raw = wecom_proto::respond_stream(req, stream, text, false);
+        if self.virtual_transport.load(Ordering::SeqCst) {
+            let mut value: serde_json::Value =
+                serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            value["body"]["_imFeedback"] = serde_json::Value::String(kind.as_str().into());
+            raw = value.to_string();
         }
         self.send_raw(raw).await
     }
@@ -327,8 +359,11 @@ impl WecomSocket {
     /// Offline writer seam for orchestrator retirement tests. Caller awaits/aborts
     /// the returned task; stop closes its queue. No AppHandle or socket is created.
     #[cfg(test)]
-    pub(crate) async fn capture_test_frames(&self) -> (
-        tokio::sync::mpsc::UnboundedReceiver<String>, tokio::task::JoinHandle<()>,
+    pub(crate) async fn capture_test_frames(
+        &self,
+    ) -> (
+        tokio::sync::mpsc::UnboundedReceiver<String>,
+        tokio::task::JoinHandle<()>,
     ) {
         let out = Arc::new(Outbox::default());
         {
@@ -341,8 +376,14 @@ impl WecomSocket {
         let task = tokio::spawn(async move {
             while let Some(item) = out.recv().await {
                 match item {
-                    Outbound::Raw(raw) => { if tx.send(raw).is_err() { break; } }
-                    Outbound::Flush(done) => { let _ = done.send(Ok(())); }
+                    Outbound::Raw(raw) => {
+                        if tx.send(raw).is_err() {
+                            break;
+                        }
+                    }
+                    Outbound::Flush(done) => {
+                        let _ = done.send(Ok(()));
+                    }
                     Outbound::Stop => break,
                 }
             }
@@ -377,6 +418,7 @@ impl WecomSocket {
             let _ = (&mut task.done).await;
         }
         *running = None;
+        self.virtual_media.store(false, Ordering::SeqCst);
         emit_status_changed(&self.shared).await;
     }
 
@@ -392,6 +434,7 @@ impl WecomSocket {
         let _lifecycle = self.lifecycle.lock().await;
         self.stop_inner().await;
         self.virtual_transport.store(false, Ordering::SeqCst);
+        self.virtual_media.store(false, Ordering::SeqCst);
         let lease = match crate::wecom_bot_lease::BotLease::acquire(&bot_id) {
             Ok(lease) => lease,
             Err(e) => {
@@ -949,14 +992,32 @@ mod tests {
         let sink = Arc::clone(&frames);
         sock.start_virtual(Arc::new(move |raw| {
             let sink = Arc::clone(&sink);
-            Box::pin(async move { sink.lock().await.push(raw); Ok(()) })
-        })).await;
+            Box::pin(async move {
+                sink.lock().await.push(raw);
+                Ok(())
+            })
+        }))
+        .await;
         sock.send_raw("one".into()).await.unwrap();
         sock.send_raw("two".into()).await.unwrap();
         sock.flush().await.unwrap();
         assert_eq!(*frames.lock().await, vec!["one", "two"]);
         sock.stop().await;
         assert!(sock.send_raw("late".into()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn virtual_media_capability_is_explicit_and_resets_on_stop() {
+        let sock = WecomSocket::new();
+        // A newly constructed socket represents the native enterprise-WeChat
+        // transport.  Its media capability is therefore available until the
+        // socket is switched to a virtual text-only transport.
+        assert!(sock.supports_media());
+        sock.start_virtual_with_media(Arc::new(|_| Box::pin(async { Ok(()) })), true).await;
+        assert!(sock.is_virtual());
+        assert!(sock.supports_media());
+        sock.stop().await;
+        assert!(!sock.supports_media());
     }
 
     #[tokio::test]
@@ -1022,11 +1083,23 @@ mod tests {
         }
     }
 }
-    #[tokio::test]
-    async fn feedback_metadata_is_local_to_virtual_transport(){
-        let sock=WecomSocket::new();let (mut frames,writer)=sock.capture_test_frames().await;
-        sock.send_feedback("native-feedback","s","收到",crate::weixin_feedback::FeedbackKind::Received).await.unwrap();
-        sock.flush().await.unwrap();
-        assert_eq!(frames.recv().await.unwrap(),wecom_proto::respond_stream("native-feedback","s","收到",false));
-        sock.stop().await;writer.await.unwrap();
-    }
+#[tokio::test]
+async fn feedback_metadata_is_local_to_virtual_transport() {
+    let sock = WecomSocket::new();
+    let (mut frames, writer) = sock.capture_test_frames().await;
+    sock.send_feedback(
+        "native-feedback",
+        "s",
+        "收到",
+        crate::weixin_feedback::FeedbackKind::Received,
+    )
+    .await
+    .unwrap();
+    sock.flush().await.unwrap();
+    assert_eq!(
+        frames.recv().await.unwrap(),
+        wecom_proto::respond_stream("native-feedback", "s", "收到", false)
+    );
+    sock.stop().await;
+    writer.await.unwrap();
+}

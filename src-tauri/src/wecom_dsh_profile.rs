@@ -38,7 +38,8 @@ nodeLinker: hoisted
 autoInstallPeers: false
 ";
 
-const ROOT_CONFIG: &str = "# dsh profile root — an empty entry list. The tree is composed as patches:
+const ROOT_CONFIG: &str =
+    "# dsh profile root — an empty entry list. The tree is composed as patches:
 # each bundle in package.json's dsh.profile.bundles, then cordis.patch.yml, then any
 # --patch overlays. Edit cordis.patch.yml, not this file.
 []
@@ -112,8 +113,7 @@ pub fn mirror(source: &Path, target: &Path) -> Result<MirrorReport, String> {
     .map_err(|e| format!("解析 {} 失败：{e}", manifest_path.display()))?;
 
     let (bundles, dropped) = mirror_bundles(&manifest);
-    std::fs::create_dir_all(target)
-        .map_err(|e| format!("创建 {} 失败：{e}", target.display()))?;
+    std::fs::create_dir_all(target).map_err(|e| format!("创建 {} 失败：{e}", target.display()))?;
 
     // 1) manifest：依赖照抄（解析第三方 bundle 靠它），bundle 列表换成镜像后的。
     let mut out = serde_json::Map::new();
@@ -147,7 +147,10 @@ pub fn mirror(source: &Path, target: &Path) -> Result<MirrorReport, String> {
         profile.insert("patchReload".into(), reload.clone());
     }
     out.insert("dsh".into(), serde_json::json!({ "profile": profile }));
-    write_json(&target.join("package.json"), &serde_json::Value::Object(out))?;
+    write_json(
+        &target.join("package.json"),
+        &serde_json::Value::Object(out),
+    )?;
 
     // 2) 用户 patch 层：过滤后整段带过来（保留原格式，`!!js` 不会被重新序列化）。
     let patch_src = source.join("cordis.patch.yml");
@@ -168,7 +171,10 @@ pub fn mirror(source: &Path, target: &Path) -> Result<MirrorReport, String> {
         text.push_str(&kept);
         (text, count)
     } else {
-        ("# ai-workbench 生成：来源 profile 没有用户 patch 层。\n[]\n".to_string(), 0)
+        (
+            "# ai-workbench 生成：来源 profile 没有用户 patch 层。\n[]\n".to_string(),
+            0,
+        )
     };
     std::fs::write(target.join("cordis.patch.yml"), patch_text)
         .map_err(|e| format!("写入 acp cordis.patch.yml 失败：{e}"))?;
@@ -417,10 +423,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "aw-wecom-mirror-{tag}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("aw-wecom-mirror-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -520,7 +524,10 @@ mod tests {
         let report = mirror(&source, &target).unwrap();
         assert_eq!(report.bundles, 3);
         assert_eq!(report.patch_entries, 1);
-        assert!(report.warning.is_some(), "来源没有 node_modules 时要给出提示");
+        assert!(
+            report.warning.is_some(),
+            "来源没有 node_modules 时要给出提示"
+        );
 
         let manifest = std::fs::read_to_string(target.join("package.json")).unwrap();
         assert!(manifest.contains("dsh-acp-app"));

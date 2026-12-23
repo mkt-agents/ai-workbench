@@ -431,15 +431,34 @@ fn time_guard_requires_explicit_des_and_two_known_crossing_ranges() {
 
 #[tokio::test]
 async fn public_investigation_entry_preserves_reserve_and_current_serial_behavior() {
-    let oap = MockOap::start(|req| {
-        if query_name(req, "__typename") { return (200, json!({"data":{"__typename":"Query"}})); }
-        if req["variables"]["condition"]["paging"]["pageSize"] == 1 { return log_page(vec![]); }
-        let keyword = req["variables"]["condition"]["keywordsOfContent"][0].as_str().unwrap_or("unknown");
-        log_page(vec![log("svc", "", keyword, "INFO", 0)])
-    }, Duration::from_millis(20)).await;
+    let oap = MockOap::start(
+        |req| {
+            if query_name(req, "__typename") {
+                return (200, json!({"data":{"__typename":"Query"}}));
+            }
+            if req["variables"]["condition"]["paging"]["pageSize"] == 1 {
+                return log_page(vec![]);
+            }
+            let keyword = req["variables"]["condition"]["keywordsOfContent"][0]
+                .as_str()
+                .unwrap_or("unknown");
+            log_page(vec![log("svc", "", keyword, "INFO", 0)])
+        },
+        Duration::from_millis(20),
+    )
+    .await;
     let (tx, _) = tokio::sync::mpsc::unbounded_channel();
-    let result = investigate(&oap.addr, "", "public-entry-budget-fixture",
-        "orderId=ORD123456 requestId=REQ654321 查日志", fixture_now(), "public-entry-budget-fixture", tx).await.unwrap();
+    let result = investigate(
+        &oap.addr,
+        "",
+        "public-entry-budget-fixture",
+        "orderId=ORD123456 requestId=REQ654321 查日志",
+        fixture_now(),
+        "public-entry-budget-fixture",
+        tx,
+    )
+    .await
+    .unwrap();
     assert!(result.evidence_count >= 2);
     assert!(result.request_count <= 18);
     assert!(result.budget.remaining() >= 6);
@@ -1509,17 +1528,9 @@ async fn assert_public_calendar_window(
     .await;
     let id = format!("public-calendar-window-{}", oap.addr);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let out = investigate(
-        &oap.addr,
-        "",
-        &id,
-        text,
-        calendar_fixture_now(),
-        &id,
-        tx,
-    )
-    .await
-    .unwrap();
+    let out = investigate(&oap.addr, "", &id, text, calendar_fixture_now(), &id, tx)
+        .await
+        .unwrap();
     assert_eq!(out.status, InvestigationStatus::Empty, "{text}: {out:?}");
     assert!(out.source_ready && !out.may_analyze);
     assert_eq!(out.evidence_count, 0);
@@ -1532,12 +1543,25 @@ async fn assert_public_calendar_window(
         .context
         .contains(&format!("查询时间：{start} 至 {end}；OAP偏移=480分钟")));
     let fallback = crate::wecom_report::fallback(out.query.as_ref(), &out.context, "empty");
-    let readable_start = chrono::DateTime::parse_from_rfc3339(start).unwrap().format("%Y-%m-%d %H:%M:%S").to_string();
+    let readable_start = chrono::DateTime::parse_from_rfc3339(start)
+        .unwrap()
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
     let end_dt = chrono::DateTime::parse_from_rfc3339(end).unwrap();
     let start_dt = chrono::DateTime::parse_from_rfc3339(start).unwrap();
-    let readable_end = end_dt.format(if start_dt.date_naive() == end_dt.date_naive() { "%H:%M:%S" } else { "%Y-%m-%d %H:%M:%S" }).to_string();
-    assert!(fallback.contains(&format!("证据范围：{readable_start} — {readable_end}（UTC+08:00）")),
-        "fallback lost the executed window: {fallback}");
+    let readable_end = end_dt
+        .format(if start_dt.date_naive() == end_dt.date_naive() {
+            "%H:%M:%S"
+        } else {
+            "%Y-%m-%d %H:%M:%S"
+        })
+        .to_string();
+    assert!(
+        fallback.contains(&format!(
+            "证据范围：{readable_start} — {readable_end}（UTC+08:00）"
+        )),
+        "fallback lost the executed window: {fallback}"
+    );
 
     let requests = oap.captured();
     assert_eq!(requests.len(), 2 + entry_keywords.len(), "{text}");
@@ -1573,17 +1597,10 @@ async fn public_calendar_month_day_keeps_both_ids_and_full_day_through_fallback(
     )
     .await;
     let q = out.query.as_ref().unwrap();
-    let identifiers: Vec<_> = q
-        .identifiers
-        .iter()
-        .map(|id| id.value.as_str())
-        .collect();
+    let identifiers: Vec<_> = q.identifiers.iter().map(|id| id.value.as_str()).collect();
     assert_eq!(
         identifiers,
-        vec![
-            "7700855226234612751",
-            "1454114372766658560",
-        ]
+        vec!["7700855226234612751", "1454114372766658560",]
     );
     // Colon-labelled fields currently use the unlabelled-ID fallback; date support
     // must preserve both values and their separate HTTP queries, not invent field extraction.
@@ -1681,14 +1698,23 @@ async fn public_calendar_invalid_or_missing_month_is_not_executed_without_http()
 
 #[tokio::test]
 async fn public_calendar_conflicting_dates_or_clock_are_not_executed_without_http() {
-    for phrase in ["10月26号 最近三天", "10月26号 今天10点", "10月26号 昨天10点"] {
+    for phrase in [
+        "10月26号 最近三天",
+        "10月26号 今天10点",
+        "10月26号 昨天10点",
+    ] {
         assert_public_calendar_rejected(phrase).await;
     }
 }
 
 #[tokio::test]
 async fn public_calendar_clock_fragments_are_not_executed_without_http() {
-    for phrase in ["10月26号 10:", "10月26号 10点到", "10月26号 下午", "10月26号 25:00"] {
+    for phrase in [
+        "10月26号 10:",
+        "10月26号 10点到",
+        "10月26号 下午",
+        "10月26号 25:00",
+    ] {
         assert_public_calendar_rejected(phrase).await;
     }
 }

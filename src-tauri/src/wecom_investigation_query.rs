@@ -64,7 +64,11 @@ pub fn apply_natural_intent(
         query.service = intent.service.clone();
     }
     for anchor in &intent.anchors {
-        if !query.keywords.iter().any(|v| v.eq_ignore_ascii_case(anchor)) {
+        if !query
+            .keywords
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(anchor))
+        {
             query.keywords.push(anchor.clone());
         }
     }
@@ -122,7 +126,9 @@ pub fn starts_new_investigation(text: &str) -> bool {
 /// orchestrator handle `新对话，你好` without sending the control words to the model.
 pub fn new_session_remainder(text: &str) -> Option<String> {
     let source = text.trim_start();
-    let pattern = re(r"^(?:请|帮我)?\s*(?:新会话|新对话|起新会话|起新对话|新起会话|新起对话|重新起会话|重新起对话|开新会话|开新对话|新建会话|新建对话|开启新会话|开启新对话|开始新会话|开始新对话|新开会话|新开对话|重新开始排查|start_new)(?:\s*$|\s*[，,。；;\n]\s*)");
+    let pattern = re(
+        r"^(?:请|帮我)?\s*(?:新会话|新对话|起新会话|起新对话|新起会话|新起对话|重新起会话|重新起对话|开新会话|开新对话|新建会话|新建对话|开启新会话|开启新对话|开始新会话|开始新对话|新开会话|新开对话|重新开始排查|start_new)(?:\s*$|\s*[，,。；;\n]\s*)",
+    );
     let matched = pattern.find(source)?;
     Some(source[matched.end()..].trim().to_string())
 }
@@ -171,8 +177,8 @@ fn normalize_dates(text: &str, today: NaiveDate) -> String {
     for m in re(r#""[^"]*"|'[^']*'|“[^”]*”"#).find_iter(text) {
         skip.push((m.start(), m.end()));
     }
-    for m in re(r#"[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:"[^"]*"|'[^']*'|[A-Za-z0-9_.:+-]+)"#)
-        .find_iter(text)
+    for m in
+        re(r#"[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:"[^"]*"|'[^']*'|[A-Za-z0-9_.:+-]+)"#).find_iter(text)
     {
         skip.push((m.start(), m.end()));
     }
@@ -886,20 +892,40 @@ type Window = (
 );
 type TimeParse = (Option<Window>, Vec<(usize, usize)>);
 
-const CALENDAR_DATE: &str = r"(?:\d{4}-\d{1,2}-\d{1,2}|(?:\d{4}\s*年\s*)?\d{1,2}\s*月\s*\d{1,2}\s*[日号])";
+const CALENDAR_DATE: &str =
+    r"(?:\d{4}-\d{1,2}-\d{1,2}|(?:\d{4}\s*年\s*)?\d{1,2}\s*月\s*\d{1,2}\s*[日号])";
 
 fn validate_time_token(text: &str, start: usize, end: usize) -> Result<(), String> {
-    let invalid_before = text[..start].chars().next_back().is_some_and(|c| c.is_ascii_digit() || c == ':' || c == '/');
-    let invalid_after = text[end..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == ':' || c == '/' || c == '年' || c == '月' || c == '秒' || c == '分');
-    if invalid_before || invalid_after { return Err("日期或时刻数字格式不完整，请核对年月日和时分秒。".into()); }
+    let invalid_before = text[..start]
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_ascii_digit() || c == ':' || c == '/');
+    let invalid_after = text[end..].chars().next().is_some_and(|c| {
+        c.is_ascii_digit()
+            || c == ':'
+            || c == '/'
+            || c == '年'
+            || c == '月'
+            || c == '秒'
+            || c == '分'
+    });
+    if invalid_before || invalid_after {
+        return Err("日期或时刻数字格式不完整，请核对年月日和时分秒。".into());
+    }
     Ok(())
 }
 
 fn calendar_date(text: &str, base: NaiveDate) -> Result<NaiveDate, String> {
     if text.contains('月') {
         let cap = re(r"^(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]$")
-            .captures(text).ok_or("日期格式未识别")?;
-        let year = cap.get(1).map(|v| v.as_str().parse::<i32>()).transpose().map_err(|_| "年份无效")?.unwrap_or(base.year());
+            .captures(text)
+            .ok_or("日期格式未识别")?;
+        let year = cap
+            .get(1)
+            .map(|v| v.as_str().parse::<i32>())
+            .transpose()
+            .map_err(|_| "年份无效")?
+            .unwrap_or(base.year());
         let month = cap[2].parse::<u32>().map_err(|_| "月份无效")?;
         let day = cap[3].parse::<u32>().map_err(|_| "日期无效")?;
         let date = NaiveDate::from_ymd_opt(year, month, day).ok_or("日期不存在，请核对年月日。")?;
@@ -926,7 +952,10 @@ fn parse_window(
         residual.replace_range(start..end, &" ".repeat(end - start));
     }
     if residual_hides_time_literal(&residual) {
-        return Err("时间条件未完整识别或存在冲突，请明确一个查询日期或起止范围；未执行默认时间查询。".into());
+        return Err(
+            "时间条件未完整识别或存在冲突，请明确一个查询日期或起止范围；未执行默认时间查询。"
+                .into(),
+        );
     }
     Ok(result)
 }
@@ -965,7 +994,9 @@ fn parse_window_inner(
         r"(?i)\d{{4}}-\d{{2}}-\d{{2}}[Tt]\d{{2}}:\d{{2}}:\d{{2}}(?:\.\d+)?(?:[Zz]|[+-]\d{{2}}:\d{{2}})|(?:(?:{CALENDAR_DATE}|今天|昨天|前天|昨晚|今晚)\s*(?:大概|大约|约)?\s*)?(?:(?:上午|下午|晚上|晚间|早上)\s*)?(?:\d{{1,2}}:\d{{2}}(?::\d{{2}})?|[0-9零一二两三四五六七八九十]{{1,3}}点(?:半|[0-9零一二两三四五六七八九十]{{1,3}}分?)?)"
     ));
     let clocks: Vec<_> = clock.find_iter(text).collect();
-    for token in &clocks { validate_time_token(text, token.start(), token.end())?; }
+    for token in &clocks {
+        validate_time_token(text, token.start(), token.end())?;
+    }
     if !clocks.is_empty() {
         if clocks.len() == 1 {
             let m = clocks[0];
@@ -995,9 +1026,10 @@ fn parse_window_inner(
         }
         let (start, evening) =
             parse_clock(clocks[0].as_str(), now.date_naive(), *now.offset(), false)?;
-        let end_base = if re(&format!(r"^{CALENDAR_DATE}")).is_match(clocks[1].as_str()) || ["今天", "昨天", "前天", "昨晚", "今晚"]
-            .iter()
-            .any(|w| clocks[1].as_str().contains(w))
+        let end_base = if re(&format!(r"^{CALENDAR_DATE}")).is_match(clocks[1].as_str())
+            || ["今天", "昨天", "前天", "昨晚", "今晚"]
+                .iter()
+                .any(|w| clocks[1].as_str().contains(w))
         {
             now.date_naive()
         } else {
@@ -1063,9 +1095,20 @@ fn parse_window_inner(
     if let Some(day) = calendar_matches.first() {
         validate_time_token(text, day.start(), day.end())?;
         let date = calendar_date(day.as_str(), now.date_naive())?;
-        let start = at(date, NaiveTime::from_hms_opt(0, 0, 0).unwrap(), *now.offset())?;
-        let end = at(date.succ_opt().ok_or("日期超出支持范围")?, NaiveTime::from_hms_opt(0, 0, 0).unwrap(), *now.offset())?;
-        return Ok((Some((start, end, TimeKind::Range, None)), vec![(day.start(), day.end())]));
+        let start = at(
+            date,
+            NaiveTime::from_hms_opt(0, 0, 0).unwrap(),
+            *now.offset(),
+        )?;
+        let end = at(
+            date.succ_opt().ok_or("日期超出支持范围")?,
+            NaiveTime::from_hms_opt(0, 0, 0).unwrap(),
+            *now.offset(),
+        )?;
+        return Ok((
+            Some((start, end, TimeKind::Range, None)),
+            vec![(day.start(), day.end())],
+        ));
     }
     let days = re(r"今天|昨天|前天");
     let day_matches: Vec<_> = days.find_iter(text).collect();
@@ -1073,8 +1116,15 @@ fn parse_window_inner(
         return Err("多个日期缺少明确起止时刻。".into());
     }
     if let Some(day) = day_matches.first() {
-        let days_back = match day.as_str() { "昨天" => 1, "前天" => 2, _ => 0 };
-        let date = now.date_naive().checked_sub_signed(Duration::days(days_back)).ok_or("日期超出支持范围")?;
+        let days_back = match day.as_str() {
+            "昨天" => 1,
+            "前天" => 2,
+            _ => 0,
+        };
+        let date = now
+            .date_naive()
+            .checked_sub_signed(Duration::days(days_back))
+            .ok_or("日期超出支持范围")?;
         let start = at(
             date,
             NaiveTime::from_hms_opt(0, 0, 0).unwrap(),
@@ -1146,7 +1196,8 @@ fn parse_clock(
     let date = if let Some(m) = explicit_date {
         calendar_date(m.as_str(), base)?
     } else if text.contains("前天") {
-        base.checked_sub_signed(Duration::days(2)).ok_or("日期超出支持范围")?
+        base.checked_sub_signed(Duration::days(2))
+            .ok_or("日期超出支持范围")?
     } else if text.contains("昨天") || text.contains("昨晚") {
         base.pred_opt().ok_or("日期超出支持范围")?
     } else {
@@ -1296,7 +1347,10 @@ mod tests {
         let narrow = error_scan_fallback(&base).expect("bounded fallback");
         assert_eq!(narrow.level.as_deref(), Some("ERROR"));
         assert_eq!(narrow.service.as_deref(), Some("txmsg"));
-        assert_eq!((narrow.start.as_str(), narrow.end.as_str()), (base.start.as_str(), base.end.as_str()));
+        assert_eq!(
+            (narrow.start.as_str(), narrow.end.as_str()),
+            (base.start.as_str(), base.end.as_str())
+        );
 
         // 没有服务名：不是「服务对了但缺对象」，不放宽。
         let mut no_service = base.clone();
@@ -1370,8 +1424,12 @@ mod tests {
     fn date_normalization_keeps_values_and_guards() {
         let now = DateTime::parse_from_rfc3339("2026-10-30T20:00:00+08:00").unwrap();
         // Business values and quoted literals keep their own bytes.
-        let q = parse_query("查日志 matchId=2026-10-28 keyword=\"2026 10-30\"", None, now)
-            .unwrap_or_else(|e| panic!("{e}"));
+        let q = parse_query(
+            "查日志 matchId=2026-10-28 keyword=\"2026 10-30\"",
+            None,
+            now,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(q.identifiers.len(), 1);
         assert_eq!(q.identifiers[0].value, "2026-10-28");
         assert_eq!(q.keywords, vec!["2026 10-30"]);
@@ -1382,8 +1440,12 @@ mod tests {
         // Impossible explicit dates still reach the calendar validator instead of being dropped.
         assert!(parse_query("2026 2-30 10点到11点", None, now).is_err());
         // Identifier fragments inside a channel key must not look like a date.
-        let q = parse_query("时间： 2026 10-30 16:12:13 关键信息 4745BD58-16-C7-41F7-ACD0-BBE82CBA5CCD", None, now)
-            .unwrap();
+        let q = parse_query(
+            "时间： 2026 10-30 16:12:13 关键信息 4745BD58-16-C7-41F7-ACD0-BBE82CBA5CCD",
+            None,
+            now,
+        )
+        .unwrap();
         assert_eq!(q.time_kind, TimeKind::Anchor);
     }
 
@@ -1397,7 +1459,11 @@ mod tests {
             now,
         )
         .unwrap();
-        assert!(!q.keywords.contains(&"orderNo".to_string()), "{:?}", q.keywords);
+        assert!(
+            !q.keywords.contains(&"orderNo".to_string()),
+            "{:?}",
+            q.keywords
+        );
         assert!(!q.keywords.contains(&"matchId".to_string()));
         assert!(!q.keywords.contains(&"keyword".to_string()));
         // Eleven distinct literals: the AND list is capped, the raw count is kept for diagnostics.
@@ -1444,23 +1510,88 @@ mod tests {
     fn calendar_forms_and_relative_days_are_explicit() {
         let now = DateTime::parse_from_rfc3339("2026-10-29T18:56:11+08:00").unwrap();
         for (text, start, end) in [
-            ("10月26日", "2026-10-26T00:00:00+08:00", "2026-10-27T00:00:00+08:00"),
-            ("2026年10月26号", "2026-10-26T00:00:00+08:00", "2026-10-27T00:00:00+08:00"),
-            ("2026-10-26", "2026-10-26T00:00:00+08:00", "2026-10-27T00:00:00+08:00"),
-            ("前天", "2026-10-27T00:00:00+08:00", "2026-10-28T00:00:00+08:00"),
-            ("昨天", "2026-10-28T00:00:00+08:00", "2026-10-29T00:00:00+08:00"),
-            ("近三天", "2026-10-26T18:56:11+08:00", "2026-10-29T18:56:11+08:00"),
-            ("10月26日10点到11点", "2026-10-26T10:00:00+08:00", "2026-10-26T11:00:00+08:00"),
-            ("前天10点到11点", "2026-10-27T10:00:00+08:00", "2026-10-27T11:00:00+08:00"),
-            ("10月26号10点到10月27号11点", "2026-10-26T10:00:00+08:00", "2026-10-27T11:00:00+08:00"),
-            ("10月26号 11:31:12", "2026-10-26T11:16:12+08:00", "2026-10-26T11:46:12+08:00"),
-            ("10月26号大概11点", "2026-10-26T10:45:00+08:00", "2026-10-26T11:15:00+08:00"),
-            ("2024年2月29日", "2024-02-29T00:00:00+08:00", "2024-03-01T00:00:00+08:00"),
+            (
+                "10月26日",
+                "2026-10-26T00:00:00+08:00",
+                "2026-10-27T00:00:00+08:00",
+            ),
+            (
+                "2026年10月26号",
+                "2026-10-26T00:00:00+08:00",
+                "2026-10-27T00:00:00+08:00",
+            ),
+            (
+                "2026-10-26",
+                "2026-10-26T00:00:00+08:00",
+                "2026-10-27T00:00:00+08:00",
+            ),
+            (
+                "前天",
+                "2026-10-27T00:00:00+08:00",
+                "2026-10-28T00:00:00+08:00",
+            ),
+            (
+                "昨天",
+                "2026-10-28T00:00:00+08:00",
+                "2026-10-29T00:00:00+08:00",
+            ),
+            (
+                "近三天",
+                "2026-10-26T18:56:11+08:00",
+                "2026-10-29T18:56:11+08:00",
+            ),
+            (
+                "10月26日10点到11点",
+                "2026-10-26T10:00:00+08:00",
+                "2026-10-26T11:00:00+08:00",
+            ),
+            (
+                "前天10点到11点",
+                "2026-10-27T10:00:00+08:00",
+                "2026-10-27T11:00:00+08:00",
+            ),
+            (
+                "10月26号10点到10月27号11点",
+                "2026-10-26T10:00:00+08:00",
+                "2026-10-27T11:00:00+08:00",
+            ),
+            (
+                "10月26号 11:31:12",
+                "2026-10-26T11:16:12+08:00",
+                "2026-10-26T11:46:12+08:00",
+            ),
+            (
+                "10月26号大概11点",
+                "2026-10-26T10:45:00+08:00",
+                "2026-10-26T11:15:00+08:00",
+            ),
+            (
+                "2024年2月29日",
+                "2024-02-29T00:00:00+08:00",
+                "2024-03-01T00:00:00+08:00",
+            ),
         ] {
             let q = parse_query(text, None, now).unwrap_or_else(|e| panic!("{text}: {e}"));
             assert_eq!((q.start.as_str(), q.end.as_str()), (start, end), "{text}");
         }
-        for text in ["2月30号", "2026年2月29日", "26号", "10月26号 最近三天", "10月26号 今天10点", "10月26号 10:", "10月26号 10点到", "12月31号", "10月26号 10月27号", "110月26号", "12026年10月26号", "10月26号 10:300", "110:00", "10月26号 晚间", "10月26号10点30分20秒", "10月26号10点30秒"] {
+        for text in [
+            "2月30号",
+            "2026年2月29日",
+            "26号",
+            "10月26号 最近三天",
+            "10月26号 今天10点",
+            "10月26号 10:",
+            "10月26号 10点到",
+            "12月31号",
+            "10月26号 10月27号",
+            "110月26号",
+            "12026年10月26号",
+            "10月26号 10:300",
+            "110:00",
+            "10月26号 晚间",
+            "10月26号10点30分20秒",
+            "10月26号10点30秒",
+        ] {
             assert!(parse_query(text, None, now).is_err(), "{text}");
         }
     }
@@ -1541,10 +1672,19 @@ mod tests {
     }
     #[test]
     fn new_session_remainder_removes_only_the_leading_control_clause() {
-        assert_eq!(new_session_remainder("新对话，你好").as_deref(), Some("你好"));
-        assert_eq!(new_session_remainder(" 请新会话；你是谁？ ").as_deref(), Some("你是谁？"));
+        assert_eq!(
+            new_session_remainder("新对话，你好").as_deref(),
+            Some("你好")
+        );
+        assert_eq!(
+            new_session_remainder(" 请新会话；你是谁？ ").as_deref(),
+            Some("你是谁？")
+        );
         assert_eq!(new_session_remainder("新会话").as_deref(), Some(""));
-        assert_eq!(new_session_remainder("起新会话，继续排查").as_deref(), Some("继续排查"));
+        assert_eq!(
+            new_session_remainder("起新会话，继续排查").as_deref(),
+            Some("继续排查")
+        );
         assert_eq!(new_session_remainder("说明：新会话").as_deref(), None);
         assert_eq!(new_session_remainder("不要新对话").as_deref(), None);
     }
@@ -1566,8 +1706,13 @@ mod tests {
         assert!(q.level.is_none());
         assert!(q.exclude_keyword.is_empty());
         assert_eq!(q.page, 1);
-        let literal=parse_query("起新会话，service=new-api keyword=只看",Some(&previous),now()).unwrap();
-        assert_eq!(literal.keywords,vec!["只看"]); // Explicit user literals are not verb inference.
+        let literal = parse_query(
+            "起新会话，service=new-api keyword=只看",
+            Some(&previous),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(literal.keywords, vec!["只看"]); // Explicit user literals are not verb inference.
     }
     #[test]
     fn explicit_keyword_and_business_fields_remain_separate() {

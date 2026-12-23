@@ -12,7 +12,7 @@
 
 use aes::Aes256;
 use base64::Engine;
-use cbc::cipher::{BlockDecryptMut, KeyIvInit, block_padding::NoPadding};
+use cbc::cipher::{block_padding::NoPadding, BlockDecryptMut, KeyIvInit};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -81,8 +81,7 @@ pub fn friendly_media_fetch_error(raw: &str) -> String {
         || lower.contains("schannel")
         || (lower.contains("certificate") && lower.contains("tls"))
         || lower.contains("native-tls")
-        || (lower.contains("tls")
-            && (lower.contains("handshake") || lower.contains("connector")))
+        || (lower.contains("tls") && (lower.contains("handshake") || lower.contains("connector")))
     {
         return format!(
             "{raw}。本机 TLS/代理可能拦截了企微图片下载；请检查系统时间、公司 HTTPS 代理，或稍后重发图片。"
@@ -148,24 +147,101 @@ async fn target_sock(
     Ok((sock, req_id, stream_id))
 }
 
-/// 把本地图片作为 inline base64 发回当前企微对话。
-pub async fn send_image(
+/// Deliver an already bounded and scope-checked Codex attachment using its
+/// own stream. Wait for the upload and transport barrier before reporting it.
+pub(crate) async fn send_codex_attachment(
     app: &AppHandle,
-    path: &str,
+    name: &str,
+    bytes: Vec<u8>,
+    image: bool,
     request_id: &str,
 ) -> Result<String, String> {
+    let bot_id = app
+        .state::<WecomState>()
+        .out_targets
+        .lock()
+        .await
+        .get(request_id)
+        .map(|target| target.bot_id.clone())
+        .ok_or("当前回合出站目标已过期")?;
+    if bot_id.starts_with("im-weixin-") {
+        if crate::cancellation::is_cancelled(request_id) {
+            return Err("本轮已取消".into());
+        }
+        if image {
+            if sniff_media_type(&bytes).is_none_or(|mime| !mime.starts_with("image/")) {
+                return Err("附件不是有效的图片格式".into());
+            }
+        } else if let Ok(text) = std::str::from_utf8(&bytes) {
+            if text.contains("PRIVATE KEY-----") {
+                return Err("拒绝发送凭证类文件".into());
+            }
+        }
+        return crate::weixin_ilink::send_reply_attachment(&bot_id, request_id, name, &bytes, image).await;
+    }
+    let (sock, req_id, stream_id) = target_sock(app, request_id).await?;
+    if !sock.supports_media() || crate::cancellation::is_cancelled(request_id) {
+        return Err("当前通道或回合无法发送附件".into());
+    }
+    let stream = format!("{stream_id}-attachment-{:016x}", rand::random::<u64>());
+    let frame = if image {
+        let mime = sniff_media_type(&bytes).filter(|mime| mime.starts_with("image/")).ok_or("附件不是有效的图片格式")?;
+        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        wecom_proto::respond_image(&req_id, &stream, mime, &data)
+    } else {
+        let bytes = if let Ok(text) = std::str::from_utf8(&bytes) {
+            if text.contains("PRIVATE KEY-----") {
+                return Err("拒绝发送凭证类文件".into());
+            }
+            crate::wecom_sanitize::redact_credentials(text).into_bytes()
+        } else {
+            bytes
+        };
+        let media = upload_media(app, request_id, &bytes, &mime_of(name)).await.map_err(|_| "企微文件上传失败，请检查业务 API 凭据及文件大小")?;
+        wecom_proto::respond_file(&req_id, &stream, &media, name)
+    };
+    if crate::cancellation::is_cancelled(request_id) {
+        return Err("本轮已取消".into());
+    }
+    sock.send_raw(frame).await?;
+    sock.flush().await?;
+    Ok(format!("附件已提交企微通道：{name}（尚无收件确认）"))
+}
+
+/// 把本地图片作为 inline base64 发回当前企微对话。
+pub async fn send_image(app: &AppHandle, path: &str, request_id: &str) -> Result<String, String> {
+    if crate::cancellation::is_cancelled(request_id) {
+        return Err("本轮已取消".into());
+    }
     if crate::wecom_sanitize::is_sensitive_file_path(path) {
         return Err("拒绝发送凭证类文件（安全策略）".into());
     }
-    let (sock, req_id, stream_id) = target_sock(app, request_id).await?;
     let name = file_name(path);
     let bytes = tokio::fs::read(path)
         .await
         .map_err(|e| format!("读取图片失败：{e}"))?;
+    if crate::cancellation::is_cancelled(request_id) {
+        return Err("本轮已取消".into());
+    }
+    let bot_id = app
+        .state::<WecomState>()
+        .out_targets
+        .lock()
+        .await
+        .get(request_id)
+        .map(|target| target.bot_id.clone())
+        .ok_or("当前回合出站目标已过期")?;
+    if bot_id.starts_with("im-weixin-") {
+        return crate::weixin_ilink::send_reply_attachment(&bot_id, request_id, &name, &bytes, true).await;
+    }
+    let (sock, req_id, stream_id) = target_sock(app, request_id).await?;
     let media_type = mime_of(path);
     let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
     sock.send_raw(wecom_proto::respond_image(
-        &req_id, &stream_id, &media_type, &data,
+        &req_id,
+        &stream_id,
+        &media_type,
+        &data,
     ))
     .await
     .map_err(|e| format!("发送图片失败：{e}"))?;
@@ -173,19 +249,41 @@ pub async fn send_image(
 }
 
 /// 把本地文件发回当前企微对话：文本直接贴出，二进制尝试上传，失败兜底提示。
-pub async fn send_file(
-    app: &AppHandle,
-    path: &str,
-    request_id: &str,
-) -> Result<String, String> {
+pub async fn send_file(app: &AppHandle, path: &str, request_id: &str) -> Result<String, String> {
+    if crate::cancellation::is_cancelled(request_id) {
+        return Err("本轮已取消".into());
+    }
     if crate::wecom_sanitize::is_sensitive_file_path(path) {
         return Err("拒绝发送凭证类文件（安全策略）".into());
     }
-    let (sock, req_id, stream_id) = target_sock(app, request_id).await?;
     let name = file_name(path);
     let bytes = tokio::fs::read(path)
         .await
         .map_err(|e| format!("读取文件失败：{e}"))?;
+    if crate::cancellation::is_cancelled(request_id) {
+        return Err("本轮已取消".into());
+    }
+
+    let bot_id = app
+        .state::<WecomState>()
+        .out_targets
+        .lock()
+        .await
+        .get(request_id)
+        .map(|target| target.bot_id.clone())
+        .ok_or("当前回合出站目标已过期")?;
+    if bot_id.starts_with("im-weixin-") {
+        let bytes = if let Ok(text) = std::str::from_utf8(&bytes) {
+            if text.contains("PRIVATE KEY-----") {
+                return Err("拒绝发送凭证类文件".into());
+            }
+            crate::wecom_sanitize::redact_credentials(text).into_bytes()
+        } else {
+            bytes
+        };
+        return crate::weixin_ilink::send_reply_attachment(&bot_id, request_id, &name, &bytes, false).await;
+    }
+    let (sock, req_id, stream_id) = target_sock(app, request_id).await?;
 
     if let Ok(text) = std::str::from_utf8(&bytes) {
         // 文本文件是原样贴进对话的：先脱敏再截断，避免密钥随附件外发。
@@ -206,13 +304,13 @@ pub async fn send_file(
         return Ok(format!("已发送文件内容：{name}"));
     }
 
+    if crate::cancellation::is_cancelled(request_id) {
+        return Err("本轮已取消".into());
+    }
     match upload_media(app, request_id, &bytes, &mime_of(path)).await {
         Ok(media_id) => {
             sock.send_raw(wecom_proto::respond_file(
-                &req_id,
-                &stream_id,
-                &media_id,
-                &name,
+                &req_id, &stream_id, &media_id, &name,
             ))
             .await
             .map_err(|e| format!("发送文件失败：{e}"))?;
@@ -264,9 +362,7 @@ async fn upload_media(
     let boundary = "----wecomrustbnd";
     let mut body: Vec<u8> = Vec::new();
     body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-    body.extend_from_slice(
-        b"Content-Disposition: form-data; name=\"media\"; filename=\"f\"\r\n",
-    );
+    body.extend_from_slice(b"Content-Disposition: form-data; name=\"media\"; filename=\"f\"\r\n");
     body.extend_from_slice(format!("Content-Type: {media_type}\r\n\r\n").as_bytes());
     body.extend_from_slice(bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
@@ -364,10 +460,7 @@ pub async fn materialize_inbound(
             }
             Err(e) => {
                 let tip = friendly_media_fetch_error(&e);
-                crate::wecom_log::write(
-                    "media-in",
-                    &format!("msgid={msgid} fetch failed: {tip}"),
-                );
+                crate::wecom_log::write("media-in", &format!("msgid={msgid} fetch failed: {tip}"));
                 errors.push(tip);
             }
         }
@@ -387,11 +480,14 @@ pub async fn materialize_inbound(
     }
 }
 
-async fn fetch_inbound_bytes(
+pub(crate) async fn fetch_inbound_bytes(
     app: &AppHandle,
     bot_id: &str,
     m: &MediaRef,
 ) -> Result<(Vec<u8>, String), String> {
+    if m.protocol == "weixin" {
+        return crate::weixin_ilink::fetch_media(m).await;
+    }
     if !m.url.trim().is_empty() {
         match download_and_decrypt_url(m).await {
             Ok(v) => return Ok(v),
@@ -460,13 +556,14 @@ async fn download_and_decrypt_url(m: &MediaRef) -> Result<(Vec<u8>, String), Str
                 raw
             } else {
                 return Err(
-                    "入站图片缺少 aeskey，且下载内容不是可识别图片（长连接媒体需 AES 解密）"
-                        .into(),
+                    "入站图片缺少 aeskey，且下载内容不是可识别图片（长连接媒体需 AES 解密）".into(),
                 );
             }
         }
     };
-    let media_type = sniff_media_type(&bytes).unwrap_or(hinted);
+    let media_type = sniff_media_type(&bytes)
+        .map(str::to_owned)
+        .unwrap_or(hinted);
     Ok((bytes, media_type))
 }
 
@@ -488,7 +585,7 @@ async fn download_url(url: &str) -> Result<(Vec<u8>, String), String> {
         .trim()
         .to_string();
     if !status.is_success() {
-        let body = resp.bytes().await.unwrap_or_default();
+        let body = read_inbound_body(resp).await.unwrap_or_default();
         let hint = if body.is_empty() {
             String::new()
         } else {
@@ -498,14 +595,29 @@ async fn download_url(url: &str) -> Result<(Vec<u8>, String), String> {
         };
         return Err(http_status_error(status, &hint));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("读取失败：{e}"))?;
-    if bytes.len() > MAX_INBOUND_BYTES {
-        return Err(format!("媒体超过 {}MB 上限", MAX_INBOUND_BYTES / (1024 * 1024)));
+    Ok((read_inbound_body(resp).await?, media_type))
+}
+
+async fn read_inbound_body(mut resp: reqwest::Response) -> Result<Vec<u8>, String> {
+    let too_large = || format!("媒体超过 {}MB 上限", MAX_INBOUND_BYTES / (1024 * 1024));
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_INBOUND_BYTES as u64)
+    {
+        return Err(too_large());
     }
-    Ok((bytes.to_vec(), media_type))
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("媒体读取失败：{}", e.without_url()))?
+    {
+        if chunk.len() > MAX_INBOUND_BYTES - bytes.len() {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 type Aes256CbcDec = cbc::Decryptor<Aes256>;
@@ -513,11 +625,7 @@ type Aes256CbcDec = cbc::Decryptor<Aes256>;
 /// 对齐 Node `Buffer.from(aesKey, 'base64')` / SDK `decryptFile`：企微常下发无 `=` 的
 /// 32 字节密钥 Base64；Rust `STANDARD` 会报 Invalid padding，需补齐后再解。
 pub fn decode_wecom_media_aeskey(raw: &str) -> Result<[u8; 32], String> {
-    let mut s: String = raw
-        .trim()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
+    let mut s: String = raw.trim().chars().filter(|c| !c.is_whitespace()).collect();
     if s.is_empty() {
         return Err("aeskey 为空".into());
     }
@@ -585,23 +693,21 @@ fn looks_like_image_magic(bytes: &[u8]) -> bool {
     sniff_media_type(bytes).is_some_and(|m| m.starts_with("image/"))
 }
 
-fn sniff_media_type(bytes: &[u8]) -> Option<String> {
+pub(crate) fn sniff_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
-        return Some("image/jpeg".into());
+        return Some("image/jpeg");
     }
     if bytes.len() >= 8 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
-        return Some("image/png".into());
+        return Some("image/png");
     }
-    if bytes.len() >= 6
-        && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"))
-    {
-        return Some("image/gif".into());
+    if bytes.len() >= 6 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        return Some("image/gif");
     }
     if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp".into());
+        return Some("image/webp");
     }
     if bytes.len() >= 5 && bytes.starts_with(b"%PDF-") {
-        return Some("application/pdf".into());
+        return Some("application/pdf");
     }
     None
 }
@@ -633,9 +739,7 @@ async fn download_media_id(
         .to_string();
     // 企微错误时常常返回 JSON application/json。
     if media_type.contains("application/json") || media_type.contains("text/plain") {
-        let v: Value = resp
-            .json()
-            .await
+        let v: Value = serde_json::from_slice(&read_inbound_body(resp).await?)
             .map_err(|e| format!("media/get 错误体解析失败：{e}"))?;
         let code = v.get("errcode").and_then(|c| c.as_i64()).unwrap_or(-1);
         return Err(format!(
@@ -644,20 +748,14 @@ async fn download_media_id(
             v.get("errmsg").and_then(|m| m.as_str()).unwrap_or("")
         ));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("media/get 读取失败：{e}"))?;
-    if bytes.len() > MAX_INBOUND_BYTES {
-        return Err(format!("媒体超过 {}MB 上限", MAX_INBOUND_BYTES / (1024 * 1024)));
-    }
+    let bytes = read_inbound_body(resp).await?;
     let mt = media_type
         .split(';')
         .next()
         .unwrap_or("application/octet-stream")
         .trim()
         .to_string();
-    Ok((bytes.to_vec(), mt))
+    Ok((bytes, mt))
 }
 
 fn media_root() -> Option<PathBuf> {
@@ -671,7 +769,13 @@ fn write_inbound(msgid: &str, filename: &str, bytes: &[u8]) -> Result<PathBuf, S
     let root = media_root().ok_or_else(|| "无法创建 wecom-media 目录".to_string())?;
     let safe_msg: String = msgid
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let dir = root.join(&safe_msg);
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败：{e}"))?;
@@ -877,10 +981,7 @@ mod tests {
         let key = *b"0123456789abcdef0123456789abcdef";
         let padded = base64::engine::general_purpose::STANDARD.encode(key);
         let unpadded = padded.trim_end_matches('=').to_string();
-        assert!(
-            !unpadded.ends_with('='),
-            "fixture 应去掉填充：{unpadded}"
-        );
+        assert!(!unpadded.ends_with('='), "fixture 应去掉填充：{unpadded}");
         assert_ne!(unpadded.len() % 4, 0, "无填充长度通常非 4 倍数");
         let mut plain = vec![0xff, 0xd8, 0xff, 0xe0];
         plain.extend_from_slice(b"unpadded-aeskey");
@@ -934,9 +1035,8 @@ mod tests {
         assert!(empty.contains("图片获取失败"), "{empty}");
         assert!(!empty.to_ascii_lowercase().contains("http"), "{empty}");
 
-        let with_err = media_fetch_failure_text(&[
-            "下载失败：HTTP 403（临时链接可能已过期或无权限）".into(),
-        ]);
+        let with_err =
+            media_fetch_failure_text(&["下载失败：HTTP 403（临时链接可能已过期或无权限）".into()]);
         assert!(with_err.contains("图片获取失败"), "{with_err}");
         assert!(with_err.contains("403"), "{with_err}");
         assert!(
@@ -953,7 +1053,8 @@ mod tests {
         assert!(tls.contains("代理") || tls.contains("TLS"), "{tls}");
         assert!(tls.contains("SEC_E_NO_CREDENTIALS"), "{tls}");
 
-        let expired = friendly_media_fetch_error("下载失败：HTTP 403（临时链接可能已过期或无权限）");
+        let expired =
+            friendly_media_fetch_error("下载失败：HTTP 403（临时链接可能已过期或无权限）");
         assert!(expired.contains("重新发送"), "{expired}");
 
         assert_eq!(

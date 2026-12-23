@@ -485,9 +485,14 @@ fn query_header(original: Option<&InvestigationQuery>, clarification: Option<&st
             None => "> 证据范围：查询条件未解析。\n".into(),
         };
     };
-    let zone = q.timezone_offset_minutes.checked_mul(60).and_then(FixedOffset::east_opt);
-    let dates = DateTime::parse_from_rfc3339(&q.start).ok()
-        .zip(DateTime::parse_from_rfc3339(&q.end).ok()).zip(zone);
+    let zone = q
+        .timezone_offset_minutes
+        .checked_mul(60)
+        .and_then(FixedOffset::east_opt);
+    let dates = DateTime::parse_from_rfc3339(&q.start)
+        .ok()
+        .zip(DateTime::parse_from_rfc3339(&q.end).ok())
+        .zip(zone);
     let range = if let Some(((start, end), zone)) = dates {
         let start = start.with_timezone(&zone);
         let end = end.with_timezone(&zone);
@@ -496,8 +501,15 @@ fn query_header(original: Option<&InvestigationQuery>, clarification: Option<&st
         } else {
             end.format("%Y-%m-%d %H:%M:%S%.f").to_string()
         };
-        format!("{} — {}（UTC{}）", start.format("%Y-%m-%d %H:%M:%S%.f"), right, zone)
-    } else { format!("{} — {}", q.start, q.end) };
+        format!(
+            "{} — {}（UTC{}）",
+            start.format("%Y-%m-%d %H:%M:%S%.f"),
+            right,
+            zone
+        )
+    } else {
+        format!("{} — {}", q.start, q.end)
+    };
     let mut scope = vec![range];
     for (key, value) in [
         ("服务", &q.service),
@@ -573,14 +585,17 @@ fn business_excerpt(body: &str) -> String {
     let framework = FRAMEWORK.get_or_init(|| Regex::new(
         r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2} )?[0-9]{2}:[0-9]{2}:[0-9]{2}[.,][0-9]{3} \[[^\[\]\r\n]+\] +(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL) +[A-Za-z_$][A-Za-z0-9_.$]* +-[ ]"
     ).expect("framework prefix regex"));
-    let business = framework.find(body).map_or(body, |prefix| &body[prefix.end()..]);
+    let business = framework
+        .find(body)
+        .map_or(body, |prefix| &body[prefix.end()..]);
     // The known service/environment/instance/topic envelope has four delimiters.
     // Retain topic and everything after it as one contiguous original fragment;
     // unknown environments and missing components deliberately remain untouched.
     let envelope = ENVELOPE.get_or_init(|| Regex::new(
         r"^[A-Za-z0-9_.-]+-\[\|\]-(?:prod|production|dev|development|test|testing|qa|uat|stage|staging|pre|sit|local)-\[\|\]-[A-Za-z0-9_.:-]+-\[\|\]-(?P<topic>[A-Za-z0-9_.-]+-\[\|\]-\S.*)$"
     ).expect("business envelope regex"));
-    let business = envelope.captures(business)
+    let business = envelope
+        .captures(business)
         .and_then(|captures| captures.name("topic"))
         .map_or(business, |topic| topic.as_str());
     let signal = SIGNAL.get_or_init(|| Regex::new(
@@ -769,7 +784,6 @@ fn render_inner(
 ) -> String {
     let mut out = format!(
         "## 排障结论\n\n{}{}\n\n{}",
-
         highlight(&short(&report.summary.text, 240)),
         if report.summary.evidence_refs.is_empty() {
             String::new()
@@ -782,11 +796,18 @@ fn render_inner(
         if !query.identifiers.is_empty() {
             out.push_str("\n**查询对象**\n");
             for id in &query.identifiers {
-                let label = if id.field.is_empty() { "业务ID" } else { &id.field };
+                let label = if id.field.is_empty() {
+                    "业务ID"
+                } else {
+                    &id.field
+                };
                 out.push_str(&format!("- {}：{}\n", display(label), display(&id.value)));
             }
         } else if !query.keywords.is_empty() {
-            out.push_str(&format!("\n查询条件：{}\n", display(&query_subject(original))));
+            out.push_str(&format!(
+                "\n查询条件：{}\n",
+                display(&query_subject(original))
+            ));
         }
     }
     let mut view = EvidenceDisplay::new(
@@ -1029,15 +1050,22 @@ mod tests {
         let mut query = original();
         query.start = "2026-10-26T00:00:00+08:00".into();
         query.end = "2026-10-27T00:00:00+08:00".into();
-        query.identifiers = vec![crate::wecom_investigation_query::BusinessIdentifier {
-            field: "matchId".into(), value: "1454114372766658560".into(),
-        }, crate::wecom_investigation_query::BusinessIdentifier {
-            field: "nlpIdOriginal".into(), value: "7700855226234612751".into(),
-        }];
+        query.identifiers = vec![
+            crate::wecom_investigation_query::BusinessIdentifier {
+                field: "matchId".into(),
+                value: "1454114372766658560".into(),
+            },
+            crate::wecom_investigation_query::BusinessIdentifier {
+                field: "nlpIdOriginal".into(),
+                value: "7700855226234612751".into(),
+            },
+        ];
         let out = render(&sample(), &query, EVIDENCE);
         assert_eq!(out.lines().next(), Some("## 排障结论"));
         assert!(out.contains("2026-10-26 00:00:00 — 2026-10-27 00:00:00（UTC+08:00）"));
-        assert!(out.contains("- matchId：1454114372766658560\n- nlpIdOriginal：7700855226234612751"));
+        assert!(
+            out.contains("- matchId：1454114372766658560\n- nlpIdOriginal：7700855226234612751")
+        );
         assert!(!out.contains("2026-10-26T"));
         let unchanged = query.clone();
         query.start = "2026-10-26T00:00:00.123+08:00".into();
@@ -1272,7 +1300,13 @@ mod tests {
         assert!(out.contains("时间条件未完整识别"), "{out}");
         assert!(!out.contains("查询条件未解析。\n"), "{out}");
         // The same reason also leads 未完成项, so the chat shows what to fix.
-        assert!(out.contains(&format!("**待核对**：{}。", "查询条件未解析：时间条件未完整识别。请写成 2026-10-30 16:12:13。")) || out.contains("**待核对**：查询条件未解析"), "{out}");
+        assert!(
+            out.contains(&format!(
+                "**待核对**：{}。",
+                "查询条件未解析：时间条件未完整识别。请写成 2026-10-30 16:12:13。"
+            )) || out.contains("**待核对**：查询条件未解析"),
+            "{out}"
+        );
         // Without a host reason the previous rendering is untouched.
         assert!(fallback(None, "", "empty").contains("证据范围：查询条件未解析。"));
         let empty_body = fallback(None, "", "empty");
@@ -1280,20 +1314,39 @@ mod tests {
             empty_body.contains("已按解析出的自然语言条件执行日志查询"),
             "{empty_body}"
         );
-        let windowed = fallback_with_reason(Some(&original()), EVIDENCE, "empty", Some("缺决策输入"));
-        assert!(windowed.contains("证据范围：2026-10-29 10:00:00 — 10:10:00"), "{windowed}");
+        let windowed =
+            fallback_with_reason(Some(&original()), EVIDENCE, "empty", Some("缺决策输入"));
+        assert!(
+            windowed.contains("证据范围：2026-10-29 10:00:00 — 10:10:00"),
+            "{windowed}"
+        );
         assert!(windowed.contains("缺决策输入"), "{windowed}");
     }
 
     #[test]
     fn highlights_only_exact_severity_and_keeps_refs_and_original_plain() {
-        for level in ["WARN", "warning", "error", "ERROR", "INFO", "WARN-ish", "**ERROR**"] {
-            let evidence = format!("[L1] service=orders level={level}\n  WARN actual=23 ERROR_count=2\n");
+        for level in [
+            "WARN",
+            "warning",
+            "error",
+            "ERROR",
+            "INFO",
+            "WARN-ish",
+            "**ERROR**",
+        ] {
+            let evidence =
+                format!("[L1] service=orders level={level}\n  WARN actual=23 ERROR_count=2\n");
             let out = render(&sample(), &original(), &evidence);
             let important = ["WARN", "warning", "error", "ERROR"].contains(&level);
             let shown = display(level);
-            let expected = if important { format!("**{shown}**") } else { shown };
-            assert!(out.contains(&format!("· {expected}\n  > 原文：WARN actual=23 ERROR\\_count=2")));
+            let expected = if important {
+                format!("**{shown}**")
+            } else {
+                shown
+            };
+            assert!(out.contains(&format!(
+                "· {expected}\n  > 原文：WARN actual=23 ERROR\\_count=2"
+            )));
             assert!(out.contains("（[L1]）"));
             assert!(!out.contains("\\[L1\\]"));
         }
@@ -1301,15 +1354,28 @@ mod tests {
 
     #[test]
     fn emphasis_escapes_boundaries_and_leaves_long_explanations_plain() {
-        assert_eq!(highlight(" **bold**。后续解释。 "), r"**\*\*bold\*\*。** 后续解释。");
-        assert_eq!(highlight(" 事实。\n> # 假标题 "), "**事实。** &gt; \\# 假标题");
-        assert_eq!(highlight("<img> & [link](x) `code`\\"),
-            r"**&lt;img&gt; &amp; \[link\]\(x\) \`code\`\\**");
-        assert_eq!(highlight("Observed 17.50. Trigger remains unknown."),
-            "**Observed 17.50.** Trigger remains unknown.");
+        assert_eq!(
+            highlight(" **bold**。后续解释。 "),
+            r"**\*\*bold\*\*。** 后续解释。"
+        );
+        assert_eq!(
+            highlight(" 事实。\n> # 假标题 "),
+            "**事实。** &gt; \\# 假标题"
+        );
+        assert_eq!(
+            highlight("<img> & [link](x) `code`\\"),
+            r"**&lt;img&gt; &amp; \[link\]\(x\) \`code\`\\**"
+        );
+        assert_eq!(
+            highlight("Observed 17.50. Trigger remains unknown."),
+            "**Observed 17.50.** Trigger remains unknown."
+        );
         let long = "长解释".repeat(60);
         assert_eq!(highlight(&long), format!("**要点：** {long}"));
-        assert_eq!(highlight(&format!("短结论。{long}")), format!("**短结论。** {long}"));
+        assert_eq!(
+            highlight(&format!("短结论。{long}")),
+            format!("**短结论。** {long}")
+        );
         let controls = highlight("观察\u{202e}结果。后续\u{2066}解释。");
         assert!(!controls.contains('\u{202e}'));
         assert!(!controls.contains('\u{2066}'));
@@ -1321,7 +1387,10 @@ mod tests {
     #[test]
     fn display_preserves_paths_credentials_and_business_metadata_verbatim_except_escaping() {
         let raw = r#"C:\Users\alice\file.txt /home/alice/log password="a b" secret=abc token=xyz Bearer abc.def digest=sha256:abc offset=7 byte_offset=8 full_length=99"#;
-        assert_eq!(display(raw), r#"C:\\Users\\alice\\file.txt /home/alice/log password="a b" secret=abc token=xyz Bearer abc.def digest=sha256:abc offset=7 byte\_offset=8 full\_length=99"#);
+        assert_eq!(
+            display(raw),
+            r#"C:\\Users\\alice\\file.txt /home/alice/log password="a b" secret=abc token=xyz Bearer abc.def digest=sha256:abc offset=7 byte\_offset=8 full\_length=99"#
+        );
         let hash = "a".repeat(64);
         assert_eq!(display(&hash), hash);
         assert_eq!(display("a\r\n\tb\u{0}\u{202e}\u{2066}"), "a   b");
@@ -1502,11 +1571,17 @@ mod tests {
         ] {
             assert_eq!(business_excerpt(body), body, "unexpected trimming: {body}");
         }
-        let envelope = "orders.service-[|]-prod-[|]-10.0.0.1-[|]-MATCH_TOPIC-[|]-WARN actual=23 - limit=17";
+        let envelope =
+            "orders.service-[|]-prod-[|]-10.0.0.1-[|]-MATCH_TOPIC-[|]-WARN actual=23 - limit=17";
         let expected = "MATCH_TOPIC-[|]-WARN actual=23 - limit=17";
         assert_eq!(business_excerpt(envelope), expected);
         assert!(envelope.contains(expected));
-        assert_eq!(business_excerpt(&format!("10:00:01.123 [worker] WARN com.acme.Decision - {envelope}")), expected);
+        assert_eq!(
+            business_excerpt(&format!(
+                "10:00:01.123 [worker] WARN com.acme.Decision - {envelope}"
+            )),
+            expected
+        );
     }
 
     #[test]
@@ -1612,7 +1687,9 @@ mod tests {
         let instruction = schema_instruction();
         assert!(instruction.contains("expanded only on first use across the report"));
         assert!(instruction.contains("Do not mechanically repeat summary text in cause layers"));
-        assert!(!instruction.contains("Each claim is rendered with its own real short log quotations"));
+        assert!(
+            !instruction.contains("Each claim is rendered with its own real short log quotations")
+        );
     }
 
     #[test]

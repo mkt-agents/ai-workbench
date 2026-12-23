@@ -102,7 +102,9 @@ fn phase_label(phase: &str) -> &'static str {
     match phase {
         "queued" => "排队等待",
         "acquisition" => "采集资料",
-        "planning" | "planning_initial" | "planning_followup" => "制定查询计划（日志定点核对与补查）",
+        "planning" | "planning_initial" | "planning_followup" => {
+            "制定查询计划（日志定点核对与补查）"
+        }
         "evidence_expand" => "展开已采集证据",
         "render_verified_answer" => "整理核验报告",
         "planning_repair" => "修正查询计划",
@@ -171,7 +173,13 @@ struct Task {
 fn sanitize_hint(raw: &str) -> String {
     let flat: String = raw
         .chars()
-        .map(|c| if c.is_control() || c == '\n' || c == '\r' { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() || c == '\n' || c == '\r' {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -230,10 +238,7 @@ impl Task {
             self.hint.as_str()
         };
         let middle = if idle >= BUBBLE_IDLE.as_secs() {
-            format!(
-                "{base}（已等待{}，未断线；可发停止）",
-                format_elapsed(idle)
-            )
+            format!("{base}（已等待{}，未断线；可发停止）", format_elapsed(idle))
         } else {
             base.to_string()
         };
@@ -413,7 +418,15 @@ impl State {
         if let Some(task) = self.active_mut(request) {
             task.terminal = Some(Final {
                 at: now,
-                code: match status {"completed"=>"completed","cancelled"=>"cancelled","timeout"=>"timeout","failed"=>"failed","busy"=>"busy","no_evidence"=>"no_evidence",_=>"ended"},
+                code: match status {
+                    "completed" => "completed",
+                    "cancelled" => "cancelled",
+                    "timeout" => "timeout",
+                    "failed" => "failed",
+                    "busy" => "busy",
+                    "no_evidence" => "no_evidence",
+                    _ => "ended",
+                },
                 status: status_label(status),
                 reason: reason_label(reason),
             });
@@ -535,9 +548,15 @@ pub fn begin(session: &str, request: &str) -> bool {
 
 /// Structured lifecycle status for local delegates. A flushed reply alone does
 /// not establish whether execution succeeded or admission/timeout ended it.
-pub fn terminal_status(request:&str)->Option<&'static str> {
-    let request=normalize_request(request);
-    with_state(|state,_|state.tasks.iter().find(|task|task.request==request).and_then(|task|task.terminal.as_ref().map(|end|end.code)))
+pub fn terminal_status(request: &str) -> Option<&'static str> {
+    let request = normalize_request(request);
+    with_state(|state, _| {
+        state
+            .tasks
+            .iter()
+            .find(|task| task.request == request)
+            .and_then(|task| task.terminal.as_ref().map(|end| end.code))
+    })
 }
 
 /// Accepts a stable phase code only; unrecognized text becomes a static generic label.
@@ -716,11 +735,7 @@ mod tests {
         assert!(first.contains("制定查询计划"), "{first}");
         assert!(first.contains("已用时 30秒…"), "{first}");
         assert!(state.bubble_pulse("wecom-9", at(40)).is_none());
-        state.hint(
-            "wecom-9",
-            "读日志\npath=/secret/foo",
-            at(45),
-        );
+        state.hint("wecom-9", "读日志\npath=/secret/foo", at(45));
         let nudged = state.bubble_nudge("wecom-9", at(55)).expect("nudge");
         assert!(nudged.starts_with("深入分析"), "{nudged}");
         assert!(!nudged.contains(ACK_PLACEHOLDER), "{nudged}");

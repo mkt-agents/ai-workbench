@@ -2411,6 +2411,8 @@ mod tests {
         assert_eq!(queries[0]["keywords"][0], "积压");
         assert_eq!(visible, "先看代码再查日志。");
         assert!(extract_wecom_log_query("没有标记").is_none());
-        assert!(extract_wecom_log_query("WECOM_LOG_QUERY:{\"queries\":[],\"reason\":\"x\"}").is_none());
+        assert!(
+            extract_wecom_log_query("WECOM_LOG_QUERY:{\"queries\":[],\"reason\":\"x\"}").is_none()
+        );
     }
 }

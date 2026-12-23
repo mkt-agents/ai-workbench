@@ -476,7 +476,11 @@ fn normalize_doc_dir(workspace: &str, doc_dir: &str) -> Result<String, String> {
     let raw = strip_verbatim_prefix(Path::new(doc_dir.trim()))
         .to_string_lossy()
         .replace('\\', "/");
-    if raw.starts_with("//") || raw.split('/').any(|p| p == ".." || p.eq_ignore_ascii_case(".git") || p.ends_with('.') || p.ends_with(' ')) {
+    if raw.starts_with("//")
+        || raw.split('/').any(|p| {
+            p == ".." || p.eq_ignore_ascii_case(".git") || p.ends_with('.') || p.ends_with(' ')
+        })
+    {
         return Err("文档目录不能包含 ..、.git 或网络共享路径".into());
     }
     if raw.contains(':') && !std::path::Path::new(&raw).is_absolute() {
@@ -499,12 +503,18 @@ fn normalize_doc_dir(workspace: &str, doc_dir: &str) -> Result<String, String> {
         .map(|c| c.as_os_str().to_string_lossy().to_string())
         .collect();
     let is_same = raw_components.len() == ws_components.len()
-        && raw_components.iter().zip(&ws_components).all(|(a, b)| a.to_lowercase() == *b);
+        && raw_components
+            .iter()
+            .zip(&ws_components)
+            .all(|(a, b)| a.to_lowercase() == *b);
     if is_same {
         return Ok("doc".into());
     }
     if raw_components.len() <= ws_components.len()
-        || raw_components.iter().zip(&ws_components).any(|(a, b)| a.to_lowercase() != *b)
+        || raw_components
+            .iter()
+            .zip(&ws_components)
+            .any(|(a, b)| a.to_lowercase() != *b)
     {
         return Err(format!(
             "文档目录必须位于工作区内：{}（工作区 {}）",
@@ -675,8 +685,7 @@ pub(crate) fn format_mapping_lines(refs: &[DocgenReference], limit: usize) -> St
     for item in refs {
         by_repo.entry(item.repo.as_str()).or_default().push(item);
     }
-    let mut indexes: BTreeMap<&str, usize> =
-        by_repo.keys().map(|repo| (*repo, 0usize)).collect();
+    let mut indexes: BTreeMap<&str, usize> = by_repo.keys().map(|repo| (*repo, 0usize)).collect();
     let mut picked = Vec::new();
     while picked.len() < limit {
         let mut progressed = false;
@@ -732,34 +741,87 @@ pub(crate) fn upsert_references(new: Vec<DocgenReference>) -> Result<(), String>
     let _guard = WRITE_LOCK.lock().map_err(|e| e.to_string())?;
     let mut all = load_references();
     for r in new {
-        all.retain(|old| !(old.project_id == r.project_id && old.repo == r.repo
-            && old.source_path == r.source_path && old.symbol == r.symbol));
+        all.retain(|old| {
+            !(old.project_id == r.project_id
+                && old.repo == r.repo
+                && old.source_path == r.source_path
+                && old.symbol == r.symbol)
+        });
         all.push(r);
     }
     // 上限避免历史映射无限增长；保留最近 2000 条。
-    if all.len() > 2000 { all.drain(0..all.len() - 2000); }
+    if all.len() > 2000 {
+        all.drain(0..all.len() - 2000);
+    }
     save_references(&all)
 }
 
-fn extract_summary_references(summary: &str, repo: &str, sha: &str, doc_dir: &str) -> Vec<DocgenReference> {
+fn extract_summary_references(
+    summary: &str,
+    repo: &str,
+    sha: &str,
+    doc_dir: &str,
+) -> Vec<DocgenReference> {
     let mut out = Vec::new();
     for line in summary.lines().map(str::trim).filter(|l| !l.is_empty()) {
         // 只识别显式格式 `path:symbol` / `path#section`，不把自由文本全量当事实。
         let source = if let Some((left, right)) = line.split_once("→") {
-            let doc = right.trim().trim_matches(|c: char| c == '`' || c == '-').trim().to_string();
-            (left.trim().trim_matches(|c: char| c == '`' || c == '-').trim(), doc)
+            let doc = right
+                .trim()
+                .trim_matches(|c: char| c == '`' || c == '-')
+                .trim()
+                .to_string();
+            (
+                left.trim()
+                    .trim_matches(|c: char| c == '`' || c == '-')
+                    .trim(),
+                doc,
+            )
         } else {
-            (line.trim().trim_matches(|c: char| c == '`' || c == '-').trim(), format!("{}/{}", doc_dir.trim_matches('/'), line.trim().trim_matches(|c: char| c == '`' || c == '-').trim()))
+            (
+                line.trim()
+                    .trim_matches(|c: char| c == '`' || c == '-')
+                    .trim(),
+                format!(
+                    "{}/{}",
+                    doc_dir.trim_matches('/'),
+                    line.trim()
+                        .trim_matches(|c: char| c == '`' || c == '-')
+                        .trim()
+                ),
+            )
         };
         let (path, doc_path) = source;
-        let Some((path, symbol)) = path.split_once(':').or_else(|| path.split_once('#')) else { continue; };
+        let Some((path, symbol)) = path.split_once(':').or_else(|| path.split_once('#')) else {
+            continue;
+        };
         let path = path.trim().trim_matches('`');
-        if path.contains(' ') || path.is_empty() || !path.contains(['/', '.']) { continue; }
-        let symbol = symbol.trim().trim_matches('`').split_whitespace().next().unwrap_or("").to_string();
-        if symbol.is_empty() || symbol.len() > 200 || symbol.contains(':') { continue; }
+        if path.contains(' ') || path.is_empty() || !path.contains(['/', '.']) {
+            continue;
+        }
+        let symbol = symbol
+            .trim()
+            .trim_matches('`')
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        if symbol.is_empty() || symbol.len() > 200 || symbol.contains(':') {
+            continue;
+        }
         let doc_path = doc_path.trim();
-        if doc_path.is_empty() || !doc_path.starts_with(doc_dir.trim_matches('/')) { continue; }
-        out.push(DocgenReference { project_id: String::new(), repo: repo.into(), sha: sha.into(), source_path: path.into(), symbol, doc_path: doc_path.to_string(), section: String::new() });
+        if doc_path.is_empty() || !doc_path.starts_with(doc_dir.trim_matches('/')) {
+            continue;
+        }
+        out.push(DocgenReference {
+            project_id: String::new(),
+            repo: repo.into(),
+            sha: sha.into(),
+            source_path: path.into(),
+            symbol,
+            doc_path: doc_path.to_string(),
+            section: String::new(),
+        });
     }
     out
 }
@@ -913,7 +975,11 @@ fn history_from_report(
         pushed: report.pushed,
         commit_status: Some(report.commit_status.clone()),
         push_status: Some(report.push_status.clone()),
-        notify_status: Some(if report.pushed { "sent".into() } else { "not-sent".into() }),
+        notify_status: Some(if report.pushed {
+            "sent".into()
+        } else {
+            "not-sent".into()
+        }),
         error: if report.failed() {
             report.error.clone()
         } else {
@@ -943,14 +1009,28 @@ pub async fn auto_tick(app: AppHandle) -> Result<(), String> {
             continue;
         }
         if let Err(e) = auto_tick_one(&app, &bot, &cfg).await {
-            crate::wecom_log::write("docgen", &format!("auto tick bot={}: {e}", bot.applied.lock().await.as_ref().map(|c| c.bot_id.as_str()).unwrap_or("?")));
+            crate::wecom_log::write(
+                "docgen",
+                &format!(
+                    "auto tick bot={}: {e}",
+                    bot.applied
+                        .lock()
+                        .await
+                        .as_ref()
+                        .map(|c| c.bot_id.as_str())
+                        .unwrap_or("?")
+                ),
+            );
         }
     }
     Ok(())
 }
 
-async fn auto_tick_one(app: &AppHandle, bot: &BotRuntime, cfg: &DocgenConfig) -> Result<(), String> {
-
+async fn auto_tick_one(
+    app: &AppHandle,
+    bot: &BotRuntime,
+    cfg: &DocgenConfig,
+) -> Result<(), String> {
     let now = chrono::Local::now();
     let state = load_state();
 
@@ -974,7 +1054,9 @@ async fn auto_tick_one(app: &AppHandle, bot: &BotRuntime, cfg: &DocgenConfig) ->
         st.pending_daily_slot = None;
         save_state(&st)?;
         match run_update_with_trigger(&app, &cfg, RunTrigger::Schedule, Some(bot)).await {
-            Ok(report) => crate::wecom_log::write("docgen", &format!("补跑完成：{}", report.summary_line())),
+            Ok(report) => {
+                crate::wecom_log::write("docgen", &format!("补跑完成：{}", report.summary_line()))
+            }
             Err(e) => {
                 crate::wecom_log::write("docgen", &format!("补跑失败：{e}"));
                 let mut st = load_state();
@@ -998,7 +1080,10 @@ async fn auto_tick_one(app: &AppHandle, bot: &BotRuntime, cfg: &DocgenConfig) ->
         let run_started = std::time::Instant::now();
         match run_update_with_trigger(&app, &cfg, RunTrigger::Schedule, Some(bot)).await {
             Ok(report) => {
-                crate::wecom_log::write("docgen", &format!("auto schedule done: {}", report.summary_line()));
+                crate::wecom_log::write(
+                    "docgen",
+                    &format!("auto schedule done: {}", report.summary_line()),
+                );
             }
             Err(e) => {
                 crate::wecom_log::write("docgen", &format!("auto schedule failed: {e}"));
@@ -1007,11 +1092,8 @@ async fn auto_tick_one(app: &AppHandle, bot: &BotRuntime, cfg: &DocgenConfig) ->
                     st.pending_daily_slot = Some(minute.clone());
                     save_state(&st)?;
                 }
-                let (pushed, errs) = notify_all(
-                    &cfg,
-                    &format!("⚠️ 逆向文档自动更新失败：{e}"),
-                )
-                .await;
+                let (pushed, errs) =
+                    notify_all(&cfg, &format!("⚠️ 逆向文档自动更新失败：{e}")).await;
                 append_history(&DocgenHistoryItem {
                     at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
                     trigger: RunTrigger::Schedule.as_str().into(),
@@ -1027,7 +1109,11 @@ async fn auto_tick_one(app: &AppHandle, bot: &BotRuntime, cfg: &DocgenConfig) ->
                     pushed,
                     commit_status: Some("not-run".into()),
                     push_status: Some("not-run".into()),
-                    notify_status: Some(if pushed { "sent".into() } else { "not-sent".into() }),
+                    notify_status: Some(if pushed {
+                        "sent".into()
+                    } else {
+                        "not-sent".into()
+                    }),
                     error: e.clone(),
                     preview: false,
                     webhook_errors: errs,
@@ -1094,7 +1180,12 @@ fn missed_cron_minute(
         candidate += chrono::Duration::minutes(1);
         let stamp = candidate.format("%Y-%m-%d %H:%M").to_string();
         let naive = candidate;
-        if cron_matches(cfg.cron.trim(), chrono::TimeZone::from_local_datetime(&chrono::Local, &naive).single().unwrap())? {
+        if cron_matches(
+            cfg.cron.trim(),
+            chrono::TimeZone::from_local_datetime(&chrono::Local, &naive)
+                .single()
+                .unwrap(),
+        )? {
             return Ok(Some(stamp));
         }
     }
@@ -1102,8 +1193,13 @@ fn missed_cron_minute(
 }
 
 /// 下次计划时间（配置值或可计算的下一次 cron 分钟）；UI 直接显示后端结果。
-pub fn next_run_at(cfg: &DocgenConfig, now: chrono::DateTime<chrono::Local>) -> Result<Option<String>, String> {
-    if !cfg.enabled || cfg.workspace.trim().is_empty() { return Ok(None); }
+pub fn next_run_at(
+    cfg: &DocgenConfig,
+    now: chrono::DateTime<chrono::Local>,
+) -> Result<Option<String>, String> {
+    if !cfg.enabled || cfg.workspace.trim().is_empty() {
+        return Ok(None);
+    }
     if !cfg.cron.trim().is_empty() {
         let mut candidate = now;
         for _ in 0..(24 * 60) {
@@ -1115,9 +1211,16 @@ pub fn next_run_at(cfg: &DocgenConfig, now: chrono::DateTime<chrono::Local>) -> 
         return Ok(None);
     }
     let time = cfg.time_or_default();
-    let Some(minutes) = crate::daily_schedule::parse_hhmm(&time) else { return Ok(None); };
-    let mut candidate = now.date_naive().and_hms_opt(minutes / 60, minutes % 60, 0).unwrap();
-    if candidate <= now.naive_local() { candidate += chrono::Duration::days(1); }
+    let Some(minutes) = crate::daily_schedule::parse_hhmm(&time) else {
+        return Ok(None);
+    };
+    let mut candidate = now
+        .date_naive()
+        .and_hms_opt(minutes / 60, minutes % 60, 0)
+        .unwrap();
+    if candidate <= now.naive_local() {
+        candidate += chrono::Duration::days(1);
+    }
     Ok(Some(candidate.format("%Y-%m-%d %H:%M").to_string()))
 }
 
@@ -1161,24 +1264,26 @@ async fn maybe_poll_release(
     // 返回「第一个落后的仓」及其 (HEAD, 旧游标)，去重键要带上游标：
     // 只按 HEAD 去重时，改白名单 / 重新勾上某个仓会被上一次的 tip 直接挡掉，等不到新提交。
     let ahead = {
-        tokio::task::spawn_blocking(move || -> Result<Option<(String, String, String)>, String> {
-            for repo in &sources {
-                if crate::git_commands::ensure_git_repo(repo).is_err() {
-                    continue;
+        tokio::task::spawn_blocking(
+            move || -> Result<Option<(String, String, String)>, String> {
+                for repo in &sources {
+                    if crate::git_commands::ensure_git_repo(repo).is_err() {
+                        continue;
+                    }
+                    let local = crate::git_commands::git_stdout(repo, &["rev-parse", "HEAD"])
+                        .unwrap_or_default();
+                    let local = local.trim().to_string();
+                    if local.is_empty() {
+                        continue;
+                    }
+                    let cur = cursor_for(&st, repo);
+                    if cur.as_deref() != Some(local.as_str()) {
+                        return Ok(Some((repo.clone(), local, cur.unwrap_or_default())));
+                    }
                 }
-                let local = crate::git_commands::git_stdout(repo, &["rev-parse", "HEAD"])
-                    .unwrap_or_default();
-                let local = local.trim().to_string();
-                if local.is_empty() {
-                    continue;
-                }
-                let cur = cursor_for(&st, repo);
-                if cur.as_deref() != Some(local.as_str()) {
-                    return Ok(Some((repo.clone(), local, cur.unwrap_or_default())));
-                }
-            }
-            Ok(None)
-        })
+                Ok(None)
+            },
+        )
         .await
         .map_err(|e| e.to_string())?
     };
@@ -1212,7 +1317,10 @@ async fn maybe_poll_release(
     let run_started = std::time::Instant::now();
     match run_update_with_trigger(app, cfg, RunTrigger::Poll, Some(bot)).await {
         Ok(report) => {
-            crate::wecom_log::write("docgen", &format!("auto poll done: {}", report.summary_line()));
+            crate::wecom_log::write(
+                "docgen",
+                &format!("auto poll done: {}", report.summary_line()),
+            );
             Ok(())
         }
         Err(e) => {
@@ -1227,12 +1335,16 @@ async fn maybe_poll_release(
                 references: Vec::new(),
                 commit_note: String::new(),
                 quality: String::new(),
-                    quality_blocking: 0,
+                quality_blocking: 0,
                 coverage: String::new(),
                 pushed,
                 commit_status: Some("not-run".into()),
                 push_status: Some("not-run".into()),
-                notify_status: Some(if pushed { "sent".into() } else { "not-sent".into() }),
+                notify_status: Some(if pushed {
+                    "sent".into()
+                } else {
+                    "not-sent".into()
+                }),
                 error: e.clone(),
                 preview: false,
                 webhook_errors: errs,
@@ -1549,8 +1661,7 @@ async fn run_update_inner(
     if !String::from_utf8_lossy(&dirty.stdout).trim().is_empty() && !preview {
         let reason = "工作区有未提交改动，已跳过自动更新（请先提交或暂存）".to_string();
         progress.stage("notify", 90);
-        let (pushed, errs) =
-            notify_all(cfg, &format!("⚠️ 逆向文档自动更新已跳过：{reason}")).await;
+        let (pushed, errs) = notify_all(cfg, &format!("⚠️ 逆向文档自动更新已跳过：{reason}")).await;
         let report = UpdateReport {
             branch,
             new_commits: 0,
@@ -1564,7 +1675,7 @@ async fn run_update_inner(
             skipped_reason: Some(reason),
             preview,
             quality: String::new(),
-                    quality_blocking: 0,
+            quality_blocking: 0,
             coverage: String::new(),
             webhook_errors: errs,
             error: String::new(),
@@ -1582,32 +1693,66 @@ async fn run_update_inner(
     progress.stage("branch", 20);
     if !preview {
         if let Some(pending) = load_state().pending_publication {
-            if norm_repo_key(&pending.workspace) == norm_repo_key(&workspace) && pending.branch == branch {
+            if norm_repo_key(&pending.workspace) == norm_repo_key(&workspace)
+                && pending.branch == branch
+            {
                 if !cfg.auto_push {
-                    return Err("存在待发布提交，但自动推送已关闭；未发送，请恢复自动推送后重试".into());
+                    return Err(
+                        "存在待发布提交，但自动推送已关闭；未发送，请恢复自动推送后重试".into(),
+                    );
                 }
                 let mut error = String::new();
-                if let Err(e) = retry_publication(&pending) { error = e; }
+                if let Err(e) = retry_publication(&pending) {
+                    error = e;
+                }
                 if error.is_empty() {
                     let mut st = load_state();
-                    for (repo, head) in &pending.sources { set_cursor(&mut st, repo, head); }
+                    for (repo, head) in &pending.sources {
+                        set_cursor(&mut st, repo, head);
+                    }
                     st.pending_publication = None;
                     save_state(&st)?;
                 }
-                let summary = if error.is_empty() { "已重试发布成功（复用已有提交，未重新调用模型）".into() }
-                    else { format!("发布重试失败：{error}") };
+                let summary = if error.is_empty() {
+                    "已重试发布成功（复用已有提交，未重新调用模型）".into()
+                } else {
+                    format!("发布重试失败：{error}")
+                };
                 let (pushed, webhook_errors) = notify_all(cfg, &summary).await;
                 let report = UpdateReport {
-                    branch, new_commits: 0, changed_files: pending.changed_files,
-                    updated_docs: pending.summary, references: Vec::new(), commit_note: summary, pushed,
-                    commit_status: "reused".into(), push_status: if error.is_empty() { "ok".into() } else { "fail".into() },
-                    skipped_reason: None, preview: false, quality: String::new(), quality_blocking: 0,
-                    coverage: String::new(), webhook_errors, error,
+                    branch,
+                    new_commits: 0,
+                    changed_files: pending.changed_files,
+                    updated_docs: pending.summary,
+                    references: Vec::new(),
+                    commit_note: summary,
+                    pushed,
+                    commit_status: "reused".into(),
+                    push_status: if error.is_empty() {
+                        "ok".into()
+                    } else {
+                        "fail".into()
+                    },
+                    skipped_reason: None,
+                    preview: false,
+                    quality: String::new(),
+                    quality_blocking: 0,
+                    coverage: String::new(),
+                    webhook_errors,
+                    error,
                 };
-                append_history(&history_from_report(trigger, &report, "", &report.webhook_errors, progress.elapsed_ms()));
+                append_history(&history_from_report(
+                    trigger,
+                    &report,
+                    "",
+                    &report.webhook_errors,
+                    progress.elapsed_ms(),
+                ));
                 return Ok(report);
             }
-            return Err("另一个文档目标有待发布提交，请先恢复原目标并重试，避免覆盖待发布状态".into());
+            return Err(
+                "另一个文档目标有待发布提交，请先恢复原目标并重试，避免覆盖待发布状态".into(),
+            );
         }
     }
     // 正式轮：原仓必须已在目标分支，fetch 后仅快进。预览同样要求分支正确，避免写错分支文档。
@@ -1740,7 +1885,7 @@ async fn run_update_inner(
             skipped_reason: Some(reason),
             preview,
             quality: String::new(),
-                    quality_blocking: 0,
+            quality_blocking: 0,
             coverage: String::new(),
             webhook_errors: webhook_errors.clone(),
             error: String::new(),
@@ -1774,7 +1919,10 @@ async fn run_update_inner(
             "agent",
             agent_pct,
             "running",
-            &format!("第 {batch_no}/{batch_total} 批（{} 个文件）", batch.files.len()),
+            &format!(
+                "第 {batch_no}/{batch_total} 批（{} 个文件）",
+                batch.files.len()
+            ),
         );
         let append_batch = |updated_docs: &mut String, summary: &str| {
             if !updated_docs.is_empty() {
@@ -1992,7 +2140,8 @@ async fn run_update_inner(
         let br = branch.clone();
         let n = delta.files.len();
         match tokio::task::spawn_blocking(move || commit_docs(&ws, &dd, &br, n))
-            .await.map_err(|e| e.to_string())?
+            .await
+            .map_err(|e| e.to_string())?
         {
             Err(e) => {
                 progress.mark_fail_at("commit", 82);
@@ -2084,7 +2233,12 @@ async fn run_update_inner(
     let updated_docs = format!("{commit_note}\n\n{updated_docs}");
     let mut references = Vec::new();
     for (repo, head) in &heads {
-        references.extend(extract_summary_references(&updated_docs, repo, &head, &doc_dir));
+        references.extend(extract_summary_references(
+            &updated_docs,
+            repo,
+            &head,
+            &doc_dir,
+        ));
     }
     if !references.is_empty() && step_error.is_empty() {
         if let Err(e) = upsert_references(references.clone()) {
@@ -2164,11 +2318,21 @@ fn humanize_docgen_git_error(raw: &str) -> String {
 
 fn retry_publication(pending: &PendingPublication) -> Result<(), String> {
     use crate::git_commands::{git_output, git_stdout};
-    let tip = git_stdout(&pending.workspace, &["rev-parse", &format!("refs/heads/{}", pending.branch)])?;
+    let tip = git_stdout(
+        &pending.workspace,
+        &["rev-parse", &format!("refs/heads/{}", pending.branch)],
+    )?;
     if tip != pending.head {
         return Err("待发布分支已发生变化，拒绝将用户的新提交一起推送".into());
     }
-    let out = git_output(&pending.workspace, &["push", "origin", &format!("{}:refs/heads/{}", pending.head, pending.branch)])?;
+    let out = git_output(
+        &pending.workspace,
+        &[
+            "push",
+            "origin",
+            &format!("{}:refs/heads/{}", pending.head, pending.branch),
+        ],
+    )?;
     if !out.status.success() {
         return Err(format!(
             "推送失败：{}",
@@ -2242,7 +2406,8 @@ fn sync_source_repos(workspace: &str, repos: &[String], branch: &str) -> Vec<Str
             notes.push(format!("{name}：有未提交改动，跳过同步"));
             continue;
         }
-        let current = git_stdout(repo, &["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_default();
+        let current =
+            git_stdout(repo, &["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_default();
         if current != branch {
             notes.push(format!("{name}：当前分支不是 {branch}，跳过同步"));
             continue;
@@ -2284,8 +2449,11 @@ fn sync_source_repos(workspace: &str, repos: &[String], branch: &str) -> Vec<Str
         }
         match git_output(repo, &["merge", "--ff-only", &track]) {
             Ok(o) if o.status.success() => {
-                let count = git_stdout(repo, &["rev-list", "--count", &format!("{local}..{remote}")])
-                    .unwrap_or_default();
+                let count = git_stdout(
+                    repo,
+                    &["rev-list", "--count", &format!("{local}..{remote}")],
+                )
+                .unwrap_or_default();
                 notes.push(format!("{name}：快进 {} 个提交", count.trim()));
             }
             Ok(o) => notes.push(format!(
@@ -2529,8 +2697,16 @@ fn chunk_repo_delta(
             },
             diff_truncated: delta.diff_truncated && *first,
             // 区间与规模索引只给第一批（commit 摘要也在第一批），后续批看文件清单即可。
-            range: if *first { delta.range.clone() } else { String::new() },
-            stat: if *first { delta.stat.clone() } else { String::new() },
+            range: if *first {
+                delta.range.clone()
+            } else {
+                String::new()
+            },
+            stat: if *first {
+                delta.stat.clone()
+            } else {
+                String::new()
+            },
         });
         *first = false;
     };
@@ -2566,10 +2742,7 @@ fn chunk_repo_delta(
 }
 
 /// 合并多仓 delta；files/commits 加 `仓名:` 前缀；diff 按仓拼接并截断。
-pub(crate) fn merge_change_deltas(
-    parts: &[(String, ChangeDelta)],
-    diff_cap: usize,
-) -> ChangeDelta {
+pub(crate) fn merge_change_deltas(parts: &[(String, ChangeDelta)], diff_cap: usize) -> ChangeDelta {
     let mut files = Vec::new();
     let mut commits = Vec::new();
     let mut stat = String::new();
@@ -2580,7 +2753,12 @@ pub(crate) fn merge_change_deltas(
     // 采集区间：单仓一行；多仓按仓分组（模型据此自己 git log/diff）。
     let mut ranges: Vec<(String, String)> = Vec::new();
     // 各仓至少分到一份 diff 线索，完整元数据不受 diff 预算影响。
-    let per_repo_cap = diff_cap / parts.iter().filter(|(_, d)| !d.diff_excerpt.trim().is_empty()).count().max(1);
+    let per_repo_cap = diff_cap
+        / parts
+            .iter()
+            .filter(|(_, d)| !d.diff_excerpt.trim().is_empty())
+            .count()
+            .max(1);
     for (repo, d) in parts {
         let label = repo_short_name(repo);
         head = d.head.clone();
@@ -2599,7 +2777,9 @@ pub(crate) fn merge_change_deltas(
         }
         if !d.diff_excerpt.trim().is_empty() {
             let block = format!("### {label}\n{}\n", d.diff_excerpt.trim_end());
-            if block.chars().count() > per_repo_cap || diff.chars().count() + block.chars().count() > diff_cap {
+            if block.chars().count() > per_repo_cap
+                || diff.chars().count() + block.chars().count() > diff_cap
+            {
                 truncated = true;
                 let remain = per_repo_cap.min(diff_cap.saturating_sub(diff.chars().count()));
                 if remain > 0 {
@@ -2629,7 +2809,10 @@ pub(crate) fn merge_change_deltas(
     };
     // 区间只是索引：极端多仓时截断，模型仍可用 git 自己查。
     let range = if range.chars().count() > 1_000 {
-        format!("{}…（区间已截断）", range.chars().take(1_000).collect::<String>())
+        format!(
+            "{}…（区间已截断）",
+            range.chars().take(1_000).collect::<String>()
+        )
     } else {
         range
     };
@@ -2670,7 +2853,10 @@ pub(crate) fn clamp_delta_prev(
 ) -> Result<Option<String>, String> {
     use crate::git_commands::{git_output, git_stdout};
     if lookback_days == 0 {
-        return Ok(prev.map(str::trim).filter(|p| !p.is_empty()).map(str::to_string));
+        return Ok(prev
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string));
     }
     let before = format!("{lookback_days} days ago");
     let boundary = git_stdout(
@@ -2680,7 +2866,10 @@ pub(crate) fn clamp_delta_prev(
     .unwrap_or_default();
     let boundary = boundary.trim();
     if boundary.is_empty() {
-        return Ok(prev.map(str::trim).filter(|p| !p.is_empty()).map(str::to_string));
+        return Ok(prev
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string));
     }
     let prev_clean = prev.map(str::trim).filter(|p| !p.is_empty());
     let ancestor = match prev_clean {
@@ -2720,9 +2909,8 @@ fn collect_delta(
         Some(p) => p,
         None => {
             // 首个 root commit 没有 HEAD~1，用空树作为基线。
-            git_stdout(workspace, &["rev-parse", "--verify", "HEAD~1"]).or_else(|_| {
-                git_stdout(workspace, &["hash-object", "-t", "tree", "--stdin"])
-            })?
+            git_stdout(workspace, &["rev-parse", "--verify", "HEAD~1"])
+                .or_else(|_| git_stdout(workspace, &["hash-object", "-t", "tree", "--stdin"]))?
         }
     };
     let range = format!("{}..{}", base.trim(), head.trim());
@@ -2732,13 +2920,13 @@ fn collect_delta(
 fn collect_delta_range(workspace: &str, head: &str, range: &str) -> Result<ChangeDelta, String> {
     use crate::git_commands::{git_output, git_stdout};
     // 比较失败必须报错，不能退回最近一条提交后把整个区间标成已处理。
-    let files = parse_names(&git_stdout(workspace, &["-c", "core.quotepath=false", "diff", "--name-only", &range])?);
+    let files = parse_names(&git_stdout(
+        workspace,
+        &["-c", "core.quotepath=false", "diff", "--name-only", &range],
+    )?);
 
     let mut commits = {
-        let out = git_output(
-            workspace,
-            &["log", "--format=%h %s", &range, "--"],
-        )?;
+        let out = git_output(workspace, &["log", "--format=%h %s", &range, "--"])?;
         if out.status.success() {
             parse_names(&String::from_utf8_lossy(&out.stdout))
         } else {
@@ -2787,7 +2975,8 @@ fn format_numstat(raw: &str, cap: usize) -> String {
     let mut out: Vec<String> = Vec::new();
     for line in raw.lines() {
         let mut parts = line.splitn(3, '\t');
-        let (Some(adds), Some(dels), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+        let (Some(adds), Some(dels), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
             continue;
         };
         let path = path.trim();
@@ -2821,7 +3010,10 @@ pub fn bound_diff(raw: &str, cap: usize) -> (String, bool) {
         return (raw.to_string(), false);
     }
     let cut: String = raw.chars().take(cap).collect();
-    (format!("{cut}\n…（diff 已截断，共超 {cap} 字符上限）"), true)
+    (
+        format!("{cut}\n…（diff 已截断，共超 {cap} 字符上限）"),
+        true,
+    )
 }
 
 fn format_file_list(files: &[String]) -> String {
@@ -2897,9 +3089,8 @@ pub fn parse_quality_verdict(raw: &str) -> QualityVerdict {
         if is_suggest {
             continue;
         }
-        let tagged_block = lower.contains("[阻断]")
-            || lower.contains("[block]")
-            || lower.contains("blocking:");
+        let tagged_block =
+            lower.contains("[阻断]") || lower.contains("[block]") || lower.contains("blocking:");
         if tagged_block {
             blocking.push(text.to_string());
         }
@@ -3071,7 +3262,11 @@ fn doc_skill_section(workspace: &str, skill_name: &str) -> Option<String> {
     }
     crate::wecom_log::write(
         "docgen",
-        &format!("doc skill injected: {name}（{}，{} 字符）", skill.scope, body.chars().count()),
+        &format!(
+            "doc skill injected: {name}（{}，{} 字符）",
+            skill.scope,
+            body.chars().count()
+        ),
     );
     Some(format!("\n\n## 文档规范（技能：{name}，必须遵守）\n{body}"))
 }
@@ -3092,7 +3287,14 @@ async fn update_docs_with_agent(
     tianji_agent: &Option<crate::wecom_orchestrator::WecomAgentConfig>,
     cancel: impl Fn() -> bool + Send + 'static,
 ) -> Result<String, String> {
-    let mut system = build_docgen_prompt(system_template, doc_dir, branch, delta, workspace, git_tools);
+    let mut system = build_docgen_prompt(
+        system_template,
+        doc_dir,
+        branch,
+        delta,
+        workspace,
+        git_tools,
+    );
     if let Some(section) = skill_section {
         system.push_str(section);
     }
@@ -3114,7 +3316,9 @@ async fn update_docs_with_agent(
         .await?
     } else {
         let Some(agent_cfg) = tianji_agent.as_ref() else {
-            return Err("文档任务未绑定独立天玑模型；请在「逆向工程 → 引擎提示词」选择模型后再运行".into());
+            return Err(
+                "文档任务未绑定独立天玑模型；请在「逆向工程 → 引擎提示词」选择模型后再运行".into(),
+            );
         };
 
         let request_id = format!("wecom-docgen-{}", chrono::Utc::now().timestamp_millis());
@@ -3143,7 +3347,11 @@ async fn update_docs_with_agent(
             web_search_key: agent_cfg.web_search_key.clone(),
             subagents: false,
             subagent_write: false,
-            mcp: if mcp_enabled { mcp_specs.to_vec() } else { Vec::new() },
+            mcp: if mcp_enabled {
+                mcp_specs.to_vec()
+            } else {
+                Vec::new()
+            },
             parallel_reads: agent_cfg.parallel_reads,
             retries: agent_cfg.retries,
             grep_ignore: agent_cfg.grep_ignore,
@@ -3189,7 +3397,14 @@ async fn quality_check_with_agent(
     cancel: impl Fn() -> bool + Send + 'static,
 ) -> Result<String, String> {
     let user = "请尽快输出质量自检结论列表（优先摘要；最多抽查 3 个文件）。";
-    let system = build_quality_prompt(quality_template, doc_dir, branch, changed, summary, coverage);
+    let system = build_quality_prompt(
+        quality_template,
+        doc_dir,
+        branch,
+        changed,
+        summary,
+        coverage,
+    );
     let qc_label = quality_timeout_label();
 
     if engine.trim().eq_ignore_ascii_case("dsh") {
@@ -3209,7 +3424,9 @@ async fn quality_check_with_agent(
     }
 
     let Some(agent_cfg) = tianji_agent.as_ref() else {
-        return Err("文档任务未绑定独立天玑模型；请在「逆向工程 → 引擎提示词」选择模型后再运行".into());
+        return Err(
+            "文档任务未绑定独立天玑模型；请在「逆向工程 → 引擎提示词」选择模型后再运行".into(),
+        );
     };
     let request_id = format!("wecom-docgen-qc-{}", chrono::Utc::now().timestamp_millis());
     let req = crate::agent::AgentRunRequest {
@@ -3297,7 +3514,22 @@ async fn dsh_turn(
     timeout_label: &str,
 ) -> Result<String, String> {
     let dsh = docgen_dsh_engine(app, bot).await?;
-    dsh_turn_scoped(&dsh, workspace, doc_dir, None, session_key == DOCGEN_QC_SESSION, system, user, cancel, timeout, timeout_label, false, None, None).await
+    dsh_turn_scoped(
+        &dsh,
+        workspace,
+        doc_dir,
+        None,
+        session_key == DOCGEN_QC_SESSION,
+        system,
+        user,
+        cancel,
+        timeout,
+        timeout_label,
+        false,
+        None,
+        None,
+    )
+    .await
 }
 
 pub(crate) async fn dsh_turn_scoped(
@@ -3315,11 +3547,23 @@ pub(crate) async fn dsh_turn_scoped(
     writer: Option<&crate::reverse_doc_model::Writer>,
     report: Option<crate::reverse_doc_model::TurnReport>,
 ) -> Result<String, String> {
-    let session_key = if readonly { DOCGEN_QC_SESSION } else { DOCGEN_SESSION };
-    dsh.configure_docgen_scope(workspace.into(), doc_dir.into(), readonly, evidence_dir.map(str::to_owned)).await;
+    let session_key = if readonly {
+        DOCGEN_QC_SESSION
+    } else {
+        DOCGEN_SESSION
+    };
+    dsh.configure_docgen_scope(
+        workspace.into(),
+        doc_dir.into(),
+        readonly,
+        evidence_dir.map(str::to_owned),
+    )
+    .await;
     let label = timeout_label.to_string();
     let cancelled = async {
-        while !cancel() { tokio::time::sleep(Duration::from_millis(200)).await; }
+        while !cancel() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         Err("DSH 文档回合已请求停止".to_string())
     };
     let result = match tokio::time::timeout(
@@ -3379,11 +3623,17 @@ async fn dsh_turn_inner(
     dsh.ensure_ready().await?;
     dsh.verify_docgen_guard().await?;
     let (session, action) = dsh.acquire_session_with_action(&key).await?;
-    let (model,effort)=dsh.apply_selection(&session).await.map_err(|e| format!("文档任务模型选择失败，未继续：{e}"))?;
+    let (model, effort) = dsh
+        .apply_selection(&session)
+        .await
+        .map_err(|e| format!("文档任务模型选择失败，未继续：{e}"))?;
     if let Some(report) = &report {
         report("selection", &serde_json::json!([model, effort]).to_string());
         if writer.is_some() {
-            report("writer", &serde_json::json!({"scope": key, "id": session}).to_string());
+            report(
+                "writer",
+                &serde_json::json!({"scope": key, "id": session}).to_string(),
+            );
         }
         report("session", &action);
     }
@@ -3403,10 +3653,7 @@ async fn dsh_turn_inner(
             Ok(ev) => ev,
             Err(_) => {
                 turn.cancel();
-                crate::wecom_log::write(
-                    "docgen",
-                    &format!("dsh 回合超过 {timeout_label}，已取消"),
-                );
+                crate::wecom_log::write("docgen", &format!("dsh 回合超过 {timeout_label}，已取消"));
                 return Err(format!(
                     "DSH 文档回合超过 {timeout_label} 超时，产物未确认完成，未提交、未推进采集点"
                 ));
@@ -3436,7 +3683,9 @@ async fn dsh_turn_inner(
                             .filter(|s| !s.is_empty())
                         {
                             crate::wecom_log::write("docgen", &format!("dsh 工具：{title}"));
-                            if let Some(report)=&report {report("tool", title);}
+                            if let Some(report) = &report {
+                                report("tool", title);
+                            }
                             last_tool = title.to_string();
                         }
                     }
@@ -3456,7 +3705,10 @@ async fn dsh_turn_inner(
                 return Err(crate::wecom_dsh::friendly_turn_error(&e));
             }
             Some(crate::wecom_dsh::DshEvent::Done(Ok(result))) => {
-                let reason = result.get("stopReason").and_then(|v| v.as_str()).unwrap_or("");
+                let reason = result
+                    .get("stopReason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 if reason != "end_turn" {
                     return Err(format!("DSH 回合未完整结束（stopReason={reason}）"));
                 }
@@ -3512,7 +3764,8 @@ pub(crate) async fn run_agent_collect(
     let label = timeout_label.to_string();
     let run = match tokio::time::timeout_at(deadline, async {
         if let Some(dir) = evidence_dir {
-            crate::agent::agent_run_document_evidence(app.clone(), req, doc_dir.into(), dir.into()).await
+            crate::agent::agent_run_document_evidence(app.clone(), req, doc_dir.into(), dir.into())
+                .await
         } else {
             crate::agent::agent_run_document(app.clone(), req, doc_dir.into(), history).await
         }
@@ -3765,7 +4018,9 @@ fn sanitize_notice_text(text: &str) -> String {
         }
         // 模型自发的落盘流水账与路径映射行，业务读者不需要。
         // 兜底（模型没按小节写时）：工作过程叙述、批次/落盘流水账、路径映射行。
-        let no_cjk = !trimmed.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+        let no_cjk = !trimmed
+            .chars()
+            .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
         let noise = (no_cjk && trimmed.chars().count() > 24)
             || trimmed.contains("已归类落盘")
             || trimmed.contains("产物全部在")
@@ -3845,10 +4100,7 @@ fn summarize_quality(quality: &str) -> String {
     if q.is_empty() {
         return String::new();
     }
-    let blocking = q
-        .lines()
-        .filter(|l| l.contains("[阻断]"))
-        .count();
+    let blocking = q.lines().filter(|l| l.contains("[阻断]")).count();
     if blocking > 0 {
         format!("有 {blocking} 条阻断")
     } else {
@@ -3991,7 +4243,11 @@ fn clamp_markdown(kind: WebhookKind, markdown: &str) -> String {
     format!("{}{}", &markdown[..end], NOTE)
 }
 
-pub(crate) async fn send_webhook_kind(kind: WebhookKind, url: &str, markdown: &str) -> Result<(), String> {
+pub(crate) async fn send_webhook_kind(
+    kind: WebhookKind,
+    url: &str,
+    markdown: &str,
+) -> Result<(), String> {
     let markdown = clamp_markdown(kind, markdown);
     let url = match kind {
         WebhookKind::Wecom => normalize_webhook_url(url)?,
@@ -4046,7 +4302,10 @@ pub(crate) async fn send_webhook_kind(kind: WebhookKind, url: &str, markdown: &s
             }
         })?;
     if !resp.status().is_success() {
-        return Err(format!("{label} Webhook 返回 HTTP {}", resp.status().as_u16()));
+        return Err(format!(
+            "{label} Webhook 返回 HTTP {}",
+            resp.status().as_u16()
+        ));
     }
     let v: serde_json::Value = resp
         .json()
@@ -4061,10 +4320,11 @@ pub(crate) async fn send_webhook_kind(kind: WebhookKind, url: &str, markdown: &s
             )),
             None => Err("企微 Webhook 响应缺少有效的 errcode".into()),
         },
-        WebhookKind::Feishu => match v.get("code").and_then(|c| c.as_i64()).or_else(|| {
-            v.get("StatusCode")
-                .and_then(|c| c.as_i64())
-        }) {
+        WebhookKind::Feishu => match v
+            .get("code")
+            .and_then(|c| c.as_i64())
+            .or_else(|| v.get("StatusCode").and_then(|c| c.as_i64()))
+        {
             Some(0) => Ok(()),
             Some(code) => Err(format!(
                 "飞书 webhook code={code} msg={}",
@@ -4211,7 +4471,10 @@ mod tests {
         assert!(stat.contains("src/b.rs  +0 -0"), "{stat}");
         assert_eq!(format_numstat("", 10), "");
         // 行数上限：超出的不进来。
-        let many = (0..5).map(|i| format!("1\t1\tf{i}.rs")).collect::<Vec<_>>().join("\n");
+        let many = (0..5)
+            .map(|i| format!("1\t1\tf{i}.rs"))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert_eq!(format_numstat(&many, 2).lines().count(), 2);
     }
 
@@ -4313,8 +4576,16 @@ mod tests {
 
     #[test]
     fn missed_cron_minute_is_retried_within_the_hour() {
-        let cfg = DocgenConfig { cron: "*/15 * * * *".into(), enabled: true, workspace: "D:/repo".into(), ..Default::default() };
-        let now = chrono::Local.with_ymd_and_hms(2026, 11, 7, 10, 22, 0).single().unwrap();
+        let cfg = DocgenConfig {
+            cron: "*/15 * * * *".into(),
+            enabled: true,
+            workspace: "D:/repo".into(),
+            ..Default::default()
+        };
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 11, 7, 10, 22, 0)
+            .single()
+            .unwrap();
         let last = "2026-11-07 10:00";
         let missed = missed_cron_minute(&cfg, Some(last), now).unwrap();
         assert_eq!(missed.as_deref(), Some("2026-11-07 10:15"));
@@ -4324,14 +4595,30 @@ mod tests {
 
     #[test]
     fn next_run_uses_real_daily_slot_after_the_time_passes() {
-        let cfg = DocgenConfig { time: "09:30".into(), enabled: true, workspace: "D:/repo".into(), ..Default::default() };
-        let now = chrono::Local.with_ymd_and_hms(2026, 11, 7, 10, 0, 0).single().unwrap();
-        assert_eq!(next_run_at(&cfg, now).unwrap().as_deref(), Some("2026-11-08 09:30"));
+        let cfg = DocgenConfig {
+            time: "09:30".into(),
+            enabled: true,
+            workspace: "D:/repo".into(),
+            ..Default::default()
+        };
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 11, 7, 10, 0, 0)
+            .single()
+            .unwrap();
+        assert_eq!(
+            next_run_at(&cfg, now).unwrap().as_deref(),
+            Some("2026-11-08 09:30")
+        );
     }
 
     #[test]
     fn summary_references_only_accept_explicit_source_lines() {
-        let refs = extract_summary_references("- `src/a.rs:LoginService` → `doc/login.md`\n- 自由文本不算引用\n- `docs/a.md:概述`", "D:/repo", "abcdef1234", "doc");
+        let refs = extract_summary_references(
+            "- `src/a.rs:LoginService` → `doc/login.md`\n- 自由文本不算引用\n- `docs/a.md:概述`",
+            "D:/repo",
+            "abcdef1234",
+            "doc",
+        );
         assert_eq!(refs.len(), 2);
         assert_eq!(refs[0].source_path, "src/a.rs");
         assert_eq!(refs[0].symbol, "LoginService");
@@ -4374,7 +4661,9 @@ mod tests {
 
     #[test]
     fn format_quality_gate_error_trims_long_lists() {
-        let many: Vec<String> = (0..8).map(|i| format!("[阻断] 问题{i} {}", "x".repeat(200))).collect();
+        let many: Vec<String> = (0..8)
+            .map(|i| format!("[阻断] 问题{i} {}", "x".repeat(200)))
+            .collect();
         let err = format_quality_gate_error("整轮质检", &many);
         assert!(err.contains("整轮质检"));
         assert!(err.contains("另有 3 条"));
@@ -4432,7 +4721,9 @@ mod tests {
             stat: String::new(),
         };
         assert!(split_delta_half(&small).is_none());
-        assert!(is_turn_timeout_error("DSH 文档任务超过整轮 60 分钟期限，未确认完成"));
+        assert!(is_turn_timeout_error(
+            "DSH 文档任务超过整轮 60 分钟期限，未确认完成"
+        ));
         assert!(is_turn_timeout_error("天玑文档回合超过整轮 60 分钟超时"));
         assert!(!is_turn_timeout_error("权限被拒绝"));
     }
@@ -4464,7 +4755,12 @@ mod tests {
             (WebhookKind::DingTalk, 200, r#"{"errcode":"0"}"#, false),
             (WebhookKind::Wecom, 401, r#"{"errcode":0}"#, false),
             (WebhookKind::DingTalk, 500, r#"{"errcode":0}"#, false),
-            (WebhookKind::Feishu, 200, r#"{"code":19024,"msg":"签名校验失败"}"#, false),
+            (
+                WebhookKind::Feishu,
+                200,
+                r#"{"code":19024,"msg":"签名校验失败"}"#,
+                false,
+            ),
             (WebhookKind::Wecom, 200, "not json", false),
         ];
         for (kind, status, body, succeeds) in cases {
@@ -4478,14 +4774,23 @@ mod tests {
                     let count = socket.read(&mut buffer).await.unwrap();
                     assert!(count > 0);
                     request.extend_from_slice(&buffer[..count]);
-                    if let Some(header_end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
+                    if let Some(header_end) =
+                        request.windows(4).position(|part| part == b"\r\n\r\n")
+                    {
                         let headers = String::from_utf8_lossy(&request[..header_end]);
-                        let length: usize = headers.lines().find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().unwrap())
-                        }).unwrap();
+                        let length: usize = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse().unwrap())
+                            })
+                            .unwrap();
                         if request.len() >= header_end + 4 + length {
-                            break serde_json::from_slice::<serde_json::Value>(&request[header_end + 4..header_end + 4 + length]).unwrap();
+                            break serde_json::from_slice::<serde_json::Value>(
+                                &request[header_end + 4..header_end + 4 + length],
+                            )
+                            .unwrap();
                         }
                     }
                 };
@@ -4496,11 +4801,21 @@ mod tests {
             let result = send_webhook_kind(kind, &url, "AI Workbench Webhook 检测").await;
             let payload = server.await.unwrap();
             match kind {
-                WebhookKind::Wecom => assert_eq!(payload["markdown"]["content"], "AI Workbench Webhook 检测"),
-                WebhookKind::Feishu => assert_eq!(payload["content"]["text"], "AI Workbench Webhook 检测"),
-                WebhookKind::DingTalk => assert_eq!(payload["markdown"]["text"], "AI Workbench Webhook 检测"),
+                WebhookKind::Wecom => {
+                    assert_eq!(payload["markdown"]["content"], "AI Workbench Webhook 检测")
+                }
+                WebhookKind::Feishu => {
+                    assert_eq!(payload["content"]["text"], "AI Workbench Webhook 检测")
+                }
+                WebhookKind::DingTalk => {
+                    assert_eq!(payload["markdown"]["text"], "AI Workbench Webhook 检测")
+                }
             }
-            assert_eq!(result.is_ok(), succeeds, "{kind:?} HTTP {status}: {body}, {result:?}");
+            assert_eq!(
+                result.is_ok(),
+                succeeds,
+                "{kind:?} HTTP {status}: {body}, {result:?}"
+            );
         }
     }
 
@@ -4692,8 +5007,7 @@ mod tests {
         assert!(batches.len() >= 2, "got {} batches", batches.len());
         for b in &batches {
             assert!(
-                format_file_list(&b.files).chars().count() <= 400
-                    || b.files.len() == 1,
+                format_file_list(&b.files).chars().count() <= 400 || b.files.len() == 1,
                 "batch list too long: {} chars / {} files",
                 format_file_list(&b.files).chars().count(),
                 b.files.len()
@@ -4705,7 +5019,9 @@ mod tests {
 
     #[test]
     fn split_deltas_chunks_single_repo_oversized_list() {
-        let files: Vec<String> = (0..80).map(|i| format!("path/to/quite/long/file_name_{i}.rs")).collect();
+        let files: Vec<String> = (0..80)
+            .map(|i| format!("path/to/quite/long/file_name_{i}.rs"))
+            .collect();
         let d = ChangeDelta {
             head: "h".into(),
             files,
@@ -4716,14 +5032,22 @@ mod tests {
             stat: String::new(),
         };
         let batches = split_deltas_for_budget(&[(r"D:\x\big".into(), d)], 500, 24_000);
-        assert!(batches.len() > 1, "expected file chunks, got {}", batches.len());
+        assert!(
+            batches.len() > 1,
+            "expected file chunks, got {}",
+            batches.len()
+        );
         assert!(batches[0].commits.iter().any(|c| c.contains("only once")));
         for b in batches.iter().skip(1) {
             assert!(b.commits.is_empty());
         }
         for b in &batches {
             let n = format_file_list(&b.files).chars().count();
-            assert!(n <= 500 || b.files.len() == 1, "chars={n} files={}", b.files.len());
+            assert!(
+                n <= 500 || b.files.len() == 1,
+                "chars={n} files={}",
+                b.files.len()
+            );
             assert!(
                 b.files.len() <= MAX_FILES_PER_BATCH,
                 "files={} > {}",
@@ -4748,7 +5072,10 @@ mod tests {
             stat: String::new(),
         };
         let list_chars = format_file_list(&d.files).chars().count();
-        assert!(list_chars < 24_000, "precondition: under char budget ({list_chars})");
+        assert!(
+            list_chars < 24_000,
+            "precondition: under char budget ({list_chars})"
+        );
         let batches = split_deltas_for_budget(&[(r"D:\x\many".into(), d)], 24_000, 24_000);
         assert!(batches.len() >= 3, "got {} batches", batches.len());
         let total: usize = batches.iter().map(|b| b.files.len()).sum();
@@ -5064,7 +5391,9 @@ fatal: Not possible to fast-forward, aborting.";
     #[test]
     fn humanize_docgen_git_error_network_and_auth() {
         assert!(humanize_docgen_git_error("fatal: unable to access 'https://x/'").contains("网络"));
-        assert!(humanize_docgen_git_error("Authentication failed for 'https://x/'").contains("认证"));
+        assert!(
+            humanize_docgen_git_error("Authentication failed for 'https://x/'").contains("认证")
+        );
         assert!(
             humanize_docgen_git_error("error: Your local changes to the following files would be overwritten by merge:\n  a.md")
                 .contains("未提交")
@@ -5107,7 +5436,10 @@ fatal: Not possible to fast-forward, aborting.";
         assert!(n.contains("第二批业务要点"));
         // 群通知面向业务：批次标题属于内部流水账，清洗后不再出现。
         assert!(!n.contains("第 2/2 批"), "{n}");
-        assert_eq!(extract_summary_references(full, "demo", "abc", "doc").len(), 2);
+        assert_eq!(
+            extract_summary_references(full, "demo", "abc", "doc").len(),
+            2
+        );
     }
 
     #[test]
@@ -5149,7 +5481,11 @@ fatal: Not possible to fast-forward, aborting.";
         // 绝对路径 + 反斜杠：剥掉 workspace 前缀、统一正斜杠
         assert_eq!(normalize_doc_dir(ws, r"D:\repo\doc").unwrap(), "doc");
         assert_eq!(
-            normalize_doc_dir(r"D:\d_project\tc\prod", r"D:\d_project\tc\prod\pmys.saas.parent.pom\doc").unwrap(),
+            normalize_doc_dir(
+                r"D:\d_project\tc\prod",
+                r"D:\d_project\tc\prod\pmys.saas.parent.pom\doc"
+            )
+            .unwrap(),
             "pmys.saas.parent.pom/doc"
         );
         assert_eq!(normalize_doc_dir(ws, "D:/repo/doc/sub").unwrap(), "doc/sub");
@@ -5166,7 +5502,11 @@ fatal: Not possible to fast-forward, aborting.";
             "doc"
         );
         assert_eq!(
-            normalize_doc_dir(r"\\?\D:\d_project\tc\prod\pmys.saas.parent.pom", r"D:/d_project/tc/prod/pmys.saas.parent.pom/doc").unwrap(),
+            normalize_doc_dir(
+                r"\\?\D:\d_project\tc\prod\pmys.saas.parent.pom",
+                r"D:/d_project/tc/prod/pmys.saas.parent.pom/doc"
+            )
+            .unwrap(),
             "doc"
         );
         // 工作区之外的绝对路径直接报错
@@ -5188,7 +5528,10 @@ fatal: Not possible to fast-forward, aborting.";
                 ("updates_dir", "doc/updates"),
             ],
         );
-        assert_eq!(out, "dir=doc br=release x=- a.rs d=2026-11-08 u=doc/updates");
+        assert_eq!(
+            out,
+            "dir=doc br=release x=- a.rs d=2026-11-08 u=doc/updates"
+        );
     }
 
     #[test]
@@ -5293,14 +5636,23 @@ fatal: Not possible to fast-forward, aborting.";
             .collect();
         assert_eq!(order.len(), 5, "{text}");
         assert!(
-            order.iter().any(|line| line.contains("repo-2") || line.contains("r2.md")),
+            order
+                .iter()
+                .any(|line| line.contains("repo-2") || line.contains("r2.md")),
             "later repos must appear before a single-repo prefix fills the cap: {text}"
         );
     }
 
     #[test]
     fn build_quality_prompt_injects_summary() {
-        let p = build_quality_prompt("", "doc", "release", &["a.rs".into()], "已更新 a", "src/a.rs → doc/a.md");
+        let p = build_quality_prompt(
+            "",
+            "doc",
+            "release",
+            &["a.rs".into()],
+            "已更新 a",
+            "src/a.rs → doc/a.md",
+        );
         assert!(p.contains("已更新 a"));
         assert!(p.contains("- a.rs"));
         assert!(p.contains("doc/updates"));
@@ -5312,7 +5664,10 @@ fatal: Not possible to fast-forward, aborting.";
     #[test]
     fn default_update_prompt_pins_reference_arrow_contract() {
         let p = default_docgen_system_prompt();
-        assert!(p.contains("→"), "code refs must use arrow for extract_summary_references");
+        assert!(
+            p.contains("→"),
+            "code refs must use arrow for extract_summary_references"
+        );
         assert!(p.contains("`源码路径:符号` → `文档相对路径`") || p.contains("源码路径:符号"));
         assert!(p.contains("## 功能点"));
         assert!(p.contains("3–8 条"));
@@ -5348,23 +5703,17 @@ fatal: Not possible to fast-forward, aborting.";
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let ws = root.to_string_lossy().to_string();
-        let summary = "更新了登录模块文档，对应本次鉴权改动。\n## 代码引用\n`auth/login.rs:LoginService`";
-        let path = ensure_daily_update(
-            &ws,
-            "doc",
-            "2026-11-08",
-            "12:00 · release",
-            summary,
-        )
-        .expect("create daily");
+        let summary =
+            "更新了登录模块文档，对应本次鉴权改动。\n## 代码引用\n`auth/login.rs:LoginService`";
+        let path = ensure_daily_update(&ws, "doc", "2026-11-08", "12:00 · release", summary)
+            .expect("create daily");
         assert!(path.exists());
         let first = std::fs::read_to_string(&path).unwrap();
         assert!(first.contains("# 2026-11-08 功能更新"));
         assert!(first.contains("系统补记"));
         assert!(first.contains("登录模块"));
 
-        ensure_daily_update(&ws, "doc", "2026-11-08", "12:01 · release", summary)
-            .expect("dedup");
+        ensure_daily_update(&ws, "doc", "2026-11-08", "12:01 · release", summary).expect("dedup");
         let second = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             second.matches("系统补记").count(),
@@ -5381,8 +5730,12 @@ fatal: Not possible to fast-forward, aborting.";
 
         // 代理已写入实质内容时，不再系统补记
         let agent_line = "功能点：新增发票导出；涉及模块文档：`doc/invoice.md`";
-        let mut agent_file = format!("# 2026-11-09 功能更新\n\n## 09:00 · release\n\n- {agent_line}\n");
-        let agent_path = Path::new(&ws).join("doc").join("updates").join("2026-11-09.md");
+        let mut agent_file =
+            format!("# 2026-11-09 功能更新\n\n## 09:00 · release\n\n- {agent_line}\n");
+        let agent_path = Path::new(&ws)
+            .join("doc")
+            .join("updates")
+            .join("2026-11-09.md");
         std::fs::write(&agent_path, &agent_file).unwrap();
         ensure_daily_update(&ws, "doc", "2026-11-09", "09:05 · release", &agent_line)
             .expect("agent covered");

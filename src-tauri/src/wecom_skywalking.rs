@@ -144,7 +144,12 @@ pub async fn run(addr: &str, header: &str, args: &Value) -> Result<String, Strin
 }
 
 /// Native tools and DSH MCP use this exact router and the caller's turn budget.
-pub async fn run_with_budget(addr: &str, header: &str, args: &Value, budget: &QueryBudget) -> Result<String, String> {
+pub async fn run_with_budget(
+    addr: &str,
+    header: &str,
+    args: &Value,
+    budget: &QueryBudget,
+) -> Result<String, String> {
     let addr = addr.trim();
     if addr.is_empty() {
         return Err("transport_error: 未配置 SkyWalking 地址：请在「设置 → IM机器人 → 企业微信」填写 OAP 地址后再排查线上问题。".into());
@@ -1153,7 +1158,12 @@ fn format_logs(rows: &[LogRow], minutes: i64, page: i64, args: &Value) -> String
     out
 }
 
-async fn query_logs(addr: &str, header: &str, args: &Value, budget: &QueryBudget) -> Result<String, String> {
+async fn query_logs(
+    addr: &str,
+    header: &str,
+    args: &Value,
+    budget: &QueryBudget,
+) -> Result<String, String> {
     let minutes = args
         .get("minutes")
         .and_then(|v| v.as_i64())
@@ -1255,7 +1265,12 @@ fn parse_trace_spans(body: &Value) -> Result<Vec<Value>, String> {
     Ok(spans.clone())
 }
 
-async fn query_trace(addr: &str, header: &str, trace_id: &str, budget: &QueryBudget) -> Result<String, String> {
+async fn query_trace(
+    addr: &str,
+    header: &str,
+    trace_id: &str,
+    budget: &QueryBudget,
+) -> Result<String, String> {
     let spans = fetch_trace_spans_budgeted(addr, header, trace_id, budget).await?;
     if spans.is_empty() {
         return Ok(format!(

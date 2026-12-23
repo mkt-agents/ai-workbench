@@ -23,6 +23,18 @@ pub enum ApprovalKind {
     },
     /// DSH：只留一句摘要，真正的回执由等待方（握有 ACP 请求 id）完成。
     Dsh { summary: String },
+    /// Codex CLI：原生审批或宿主动态工具等待聊天中的审批码。
+    Codex {
+        summary: String,
+        interaction: CodexInteraction,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum CodexInteraction {
+    Approval { allow_session: bool },
+    UserInput { questions: Vec<crate::im_codex::NativeQuestion> },
+    McpElicitation { mode: String, requested_schema: Option<serde_json::Value> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +67,8 @@ pub struct PendingApproval {
     pub created: Instant,
     /// DSH 档的等待端：用户作答后从这里回传 allow/deny。
     pub reply: Option<oneshot::Sender<bool>>,
+    /// Codex CLI 审批的协议决定。
+    pub codex_reply: Option<oneshot::Sender<crate::im_codex::native::NativeInteraction>>,
 }
 
 /// 当前回合的企微出站目标（用于把媒体发回同一条对话流）。
@@ -80,7 +94,7 @@ pub struct BotRuntime {
 
 /// bot id → 运行时（仅 enabled 且 apply 成功的实例）。
 pub struct WecomState {
-  pub bots: Mutex<HashMap<String, Arc<BotRuntime>>>,
+    pub bots: Mutex<HashMap<String, Arc<BotRuntime>>>,
     /// Serializes validation + commit of channel configuration.
     pub apply_lock: Mutex<()>,
     /// 企微内审批：审批码 -> 待决项
@@ -125,10 +139,7 @@ pub fn sanitize_bot_tag(bot_id: &str) -> String {
 
 fn dsh_tags(bot_id: &str) -> (String, String) {
     let slug = sanitize_bot_tag(bot_id);
-    (
-        format!("bot-{slug}"),
-        format!("docgen-{slug}"),
-    )
+    (format!("bot-{slug}"), format!("docgen-{slug}"))
 }
 
 impl BotRuntime {
@@ -187,7 +198,7 @@ impl WecomState {
         ids.sort();
         for id in ids {
             if let Some(b) = self.bot(&id).await {
-                if b.sock.supports_media() && b.applied.lock().await.is_some() {
+                if !b.sock.is_virtual() && b.applied.lock().await.is_some() {
                     return Some(b);
                 }
             }
@@ -263,7 +274,7 @@ pub struct WecomApplyRequest {
     pub mcp: Option<Vec<crate::mcp::McpServerSpec>>,
     #[serde(default)]
     pub mcp_enabled: Option<bool>,
-    /// 回话引擎：`tianji`（默认）| `dsh`
+    /// 回话引擎：tianji（默认）| dsh | codex
     #[serde(default)]
     pub engine: String,
     /// 渠道权限档位（read/workspace/review/full）；天玑档仍以 agent.permission 为准，
@@ -279,6 +290,30 @@ pub struct WecomApplyRequest {
     /// DSH 引擎的思考强度（空 = provider 默认）
     #[serde(default)]
     pub dsh_effort: String,
+    #[serde(default)]
+    pub codex_model: String,
+    #[serde(default)]
+    pub codex_effort: String,
+    #[serde(default)]
+    pub codex_profile_id: String,
+    #[serde(default)]
+    pub codex_profile_revision: u64,
+    #[serde(default)]
+    pub codex_binding_revision: u64,
+    #[serde(default)]
+    pub codex_plan_first: bool,
+    #[serde(default)]
+    pub codex_subagents: bool,
+    #[serde(default)]
+    pub codex_resource_warnings: Vec<String>,
+    #[serde(default)]
+    pub web_allow: Vec<String>,
+    #[serde(default)]
+    pub web_tier: String,
+    #[serde(default)]
+    pub web_search_provider: String,
+    #[serde(default)]
+    pub web_search_key: String,
     /// 问答模式：`doc`（文档优先）| `doc_code`（文档+代码回退）| `code`（仅代码）。空 = doc_code。
     #[serde(default)]
     pub answer_mode: String,
@@ -446,19 +481,19 @@ fn normalize_repo_allowlist(list: &[String], workspace: &str) -> Vec<String> {
     out
 }
 
-/// 引擎名归一化：只认 `dsh`，其余一律天玑（旧配置缺省不会漂移）。
+/// 识别 DSH 与 Codex，旧配置缺省时沿用天玑。
 pub fn normalize_engine(raw: &str) -> String {
-    if raw.trim().eq_ignore_ascii_case("dsh") {
-        "dsh".into()
-    } else {
-        "tianji".into()
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "dsh" => "dsh".into(),
+        "codex" => "codex".into(),
+        _ => "tianji".into(),
     }
 }
 
 /// 文档更新引擎归一化：`inherit`（或空）= 跟随通道引擎；其余只认 `dsh`，其它一律天玑。
 pub fn normalize_docgen_engine(raw: &str, channel_engine: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "inherit" | "" => normalize_engine(channel_engine),
+        "inherit" | "" if normalize_engine(channel_engine) == "dsh" => "dsh".into(),
         "dsh" => "dsh".into(),
         _ => "tianji".into(),
     }
@@ -600,10 +635,18 @@ pub async fn wecom_dsh_sync(
 ) -> Result<crate::wecom_dsh_profile::MirrorReport, String> {
     let _apply = state.apply_lock.lock().await;
     let runtime = match bot_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(id) => state.bot(id).await.ok_or_else(|| format!("机器人 {id} 未配置"))?,
+        Some(id) => state
+            .bot(id)
+            .await
+            .ok_or_else(|| format!("机器人 {id} 未配置"))?,
         None => state.first_bot().await.ok_or("请先启用 DSH 企微通道")?,
     };
-    let creds = runtime.applied.lock().await.clone().ok_or("请先启用 DSH 企微通道")?;
+    let creds = runtime
+        .applied
+        .lock()
+        .await
+        .clone()
+        .ok_or("请先启用 DSH 企微通道")?;
     if *runtime.orch.engine.lock().await != "dsh" {
         return Err("请先切换到 DSH 引擎".into());
     }
@@ -626,7 +669,10 @@ pub async fn wecom_docgen_test(
     bot_id: Option<String>,
 ) -> Result<String, String> {
     let runtime = match bot_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(id) => state.bot(id).await.ok_or_else(|| format!("机器人 {id} 未配置"))?,
+        Some(id) => state
+            .bot(id)
+            .await
+            .ok_or_else(|| format!("机器人 {id} 未配置"))?,
         None => state.first_bot().await.ok_or("请先配置企微通道")?,
     };
     let (cfg, sky) = {
@@ -636,7 +682,10 @@ pub async fn wecom_docgen_test(
     };
     let mut lines: Vec<String> = Vec::new();
     let started = std::time::Instant::now();
-    crate::wecom_log::write("docgen", "test 开始：连通自检（工作区 / webhook / SkyWalking / 引擎）");
+    crate::wecom_log::write(
+        "docgen",
+        "test 开始：连通自检（工作区 / webhook / SkyWalking / 引擎）",
+    );
 
     // 1) 工作区 + release 分支（父目录可解析到含文档的子仓）
     let workspace_cfg = cfg.workspace.trim().to_string();
@@ -663,10 +712,7 @@ pub async fn wecom_docgen_test(
                 lines.push(format!("❌ 自检线程异常：{e}"));
             }
             Ok(Ok(Err(e))) => {
-                lines.push(format!(
-                    "❌ {}",
-                    crate::git_commands::path_for_markdown(&e)
-                ));
+                lines.push(format!("❌ {}", crate::git_commands::path_for_markdown(&e)));
             }
             Ok(Ok(Ok(workspace))) => {
                 let shown = crate::git_commands::path_for_markdown(&workspace);
@@ -703,17 +749,16 @@ pub async fn wecom_docgen_test(
                     }
                 }
                 if let Err(e) = crate::git_commands::ensure_git_repo(&workspace) {
-                    lines.push(format!(
-                        "❌ {}",
-                        crate::git_commands::path_for_markdown(&e)
-                    ));
+                    lines.push(format!("❌ {}", crate::git_commands::path_for_markdown(&e)));
                 } else {
                     let branch = cfg.branch_or_default();
                     let ws = workspace.clone();
                     let br = branch.clone();
                     let exists = tokio::task::spawn_blocking(move || {
-                        let local =
-                            crate::git_commands::git_output(&ws, &["rev-parse", "--verify", "-q", &br]);
+                        let local = crate::git_commands::git_output(
+                            &ws,
+                            &["rev-parse", "--verify", "-q", &br],
+                        );
                         let remote = crate::git_commands::git_output(
                             &ws,
                             &["rev-parse", "--verify", "-q", &format!("origin/{br}")],
@@ -737,7 +782,10 @@ pub async fn wecom_docgen_test(
 
     crate::wecom_log::write(
         "docgen",
-        &format!("test 工作区检查完成（{} ms）", started.elapsed().as_millis()),
+        &format!(
+            "test 工作区检查完成（{} ms）",
+            started.elapsed().as_millis()
+        ),
     );
 
     // 2) webhooks（企微 / 飞书 / 钉钉）；每个请求自带 15s 超时，这里再兜一层总超时。
@@ -750,7 +798,10 @@ pub async fn wecom_docgen_test(
         Ok(pair) => pair,
         Err(_) => {
             crate::wecom_log::write("docgen", "test webhook 超时（20s）");
-            (false, vec!["webhook 超时（20s）：检查网络或密钥".to_string()])
+            (
+                false,
+                vec!["webhook 超时（20s）：检查网络或密钥".to_string()],
+            )
         }
     };
     crate::wecom_log::write(
@@ -840,7 +891,10 @@ pub async fn wecom_docgen_run_now(
     bot_id: Option<String>,
 ) -> Result<String, String> {
     let runtime = match bot_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(id) => state.bot(id).await.ok_or_else(|| format!("机器人 {id} 未配置"))?,
+        Some(id) => state
+            .bot(id)
+            .await
+            .ok_or_else(|| format!("机器人 {id} 未配置"))?,
         None => state.first_bot().await.ok_or("请先配置企微通道")?,
     };
     let cfg = runtime.docgen.lock().await.clone();
@@ -855,9 +909,16 @@ pub async fn wecom_docgen_run_now(
     }
     if report.failed() {
         // 采集点没推进：同一批变更下一轮还会重跑
-        return Err(format!("{}（采集点未推进，下次仍会重跑这批变更）", report.error));
+        return Err(format!(
+            "{}（采集点未推进，下次仍会重跑这批变更）",
+            report.error
+        ));
     }
-    let preview_tag = if report.preview { "（隔离预览，原工作区不变）" } else { "" };
+    let preview_tag = if report.preview {
+        "（隔离预览，原工作区不变）"
+    } else {
+        ""
+    };
     let mut body = format!(
         "已更新{preview_tag}：分支 {}，{} 个变更文件，群通知{}。\n{}",
         report.branch,
@@ -975,7 +1036,10 @@ pub async fn wecom_docgen_apply(
         crate::secret_protect::unprotect_secret(t).map_err(|_| format!("{label}解密失败"))
     };
     let runtime = match bot_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(id) => state.bot(id).await.ok_or_else(|| format!("机器人 {id} 未配置"))?,
+        Some(id) => state
+            .bot(id)
+            .await
+            .ok_or_else(|| format!("机器人 {id} 未配置"))?,
         None => state.first_bot().await.ok_or("请先配置企微通道")?,
     };
     let channel_engine = runtime.orch.engine.lock().await.clone();
@@ -1040,8 +1104,18 @@ pub async fn wecom_docgen_apply(
             .await;
         // MCP 默认关；开启时只下发用户勾选的服务（服务级白名单，fail-closed）。
         // 只读 git 是内置能力（受 git_tools 控制），不占用户白名单。
-        runtime.docgen_dsh.set_docgen_mcp(&docgen.workspace, docgen.git_tools,
-            if docgen.mcp_enabled { docgen.mcp_specs.clone() } else { Vec::new() }).await?;
+        runtime
+            .docgen_dsh
+            .set_docgen_mcp(
+                &docgen.workspace,
+                docgen.git_tools,
+                if docgen.mcp_enabled {
+                    docgen.mcp_specs.clone()
+                } else {
+                    Vec::new()
+                },
+            )
+            .await?;
     }
     *runtime.docgen.lock().await = docgen;
     crate::wecom_log::write("docgen", "config applied from reverse-doc page");
@@ -1076,9 +1150,7 @@ pub async fn wecom_docgen_progress(
 /// 重置采集点：`repos` 为空 = 全部仓；否则只清这几个（按规范化路径匹配）。
 /// 清完顺带清轮询去重，下次运行 / 下一次 tick 会从回溯窗口重新采集。
 #[tauri::command]
-pub async fn wecom_docgen_reset_cursor(
-    repos: Option<Vec<String>>,
-) -> Result<String, String> {
+pub async fn wecom_docgen_reset_cursor(repos: Option<Vec<String>>) -> Result<String, String> {
     if crate::wecom_docgen::is_running() {
         return Err("文档任务运行中，不能重置采集点".into());
     }
@@ -1301,7 +1373,11 @@ pub async fn wecom_channel_apply(
         .lock()
         .await
         .keys()
-        .filter(|id| !enabled_ids.contains(*id) && !id.starts_with("im-weixin-") && !id.starts_with("im-task-"))
+        .filter(|id| {
+            !enabled_ids.contains(*id)
+                && !id.starts_with("im-weixin-")
+                && !id.starts_with("im-task-")
+        })
         .cloned()
         .collect();
     for id in to_stop {
@@ -1326,7 +1402,9 @@ async fn apply_one_bot(
     state: &WecomState,
     raw_req: WecomApplyRequest,
 ) -> Result<(), String> {
-    apply_bot_runtime(app, state, raw_req, None).await.map(|_| ())
+    apply_bot_runtime(app, state, raw_req, None)
+        .await
+        .map(|_| ())
 }
 
 /// Shared configuration path. Virtual transports use a namespaced bot identity
@@ -1337,8 +1415,19 @@ pub(crate) async fn apply_bot_runtime(
     raw_req: WecomApplyRequest,
     virtual_sender: Option<crate::wecom_ws::VirtualSender>,
 ) -> Result<Arc<BotRuntime>, String> {
+    apply_bot_runtime_with_capabilities(app, state, raw_req, virtual_sender, false).await
+}
+
+pub(crate) async fn apply_bot_runtime_with_capabilities(
+    app: &AppHandle,
+    state: &WecomState,
+    raw_req: WecomApplyRequest,
+    virtual_sender: Option<crate::wecom_ws::VirtualSender>,
+    virtual_media: bool,
+) -> Result<Arc<BotRuntime>, String> {
     let req = crate::wecom_channel_config::normalize_request(
-        raw_req, crate::secret_protect::unprotect_secret,
+        raw_req,
+        crate::secret_protect::unprotect_secret,
     )?;
     let bot_id = req.bot_id.trim().to_string();
     let runtime = {
@@ -1381,7 +1470,9 @@ pub(crate) async fn apply_bot_runtime(
             return Err("请填写 Bot ID 与 Secret".into());
         }
         if requested_engine == "dsh" {
-            if requested_workspace.is_empty() || !std::path::Path::new(requested_workspace).is_absolute() {
+            if requested_workspace.is_empty()
+                || !std::path::Path::new(requested_workspace).is_absolute()
+            {
                 return Err("DSH 工作区必须是非空绝对路径".into());
             }
             if !std::path::Path::new(requested_workspace).is_dir() {
@@ -1390,6 +1481,9 @@ pub(crate) async fn apply_bot_runtime(
             if crate::dsh_commands::dsh_installed_version().is_none() {
                 return Err("未检测到 DeepSeek Harness：请先安装后启用 DSH 引擎".into());
             }
+        } else if requested_engine == "codex" {
+            crate::im_codex::check_installation()?;
+            crate::im_codex_files::ReadTools::new(requested_workspace, &req.doc_dir)?;
         } else if req.agent.is_none() {
             return Err("请先配置天玑模型，再启用企微通道".into());
         }
@@ -1468,13 +1562,38 @@ pub(crate) async fn apply_bot_runtime(
     // DSH 档随会话下发的 MCP 服务：从 agent 配置里取（总开关关掉则不带）。
     let dsh_mcp = effective_mcp(req.mcp, req.mcp_enabled, req.agent.as_ref());
     *runtime.orch.agent.lock().await = req.agent;
+    *runtime.orch.codex.lock().await = crate::wecom_orchestrator::CodexConfig {
+        workspace: workspace.clone(),
+        doc_dir: req.doc_dir.clone(),
+        model: req.codex_model.clone(),
+        effort: req.codex_effort.clone(),
+        profile_id: req.codex_profile_id.clone(),
+        profile_revision: req.codex_profile_revision,
+        binding_revision: req.codex_binding_revision,
+        plan_first: req.codex_plan_first,
+        subagents: req.codex_subagents,
+        resource_warnings: req.codex_resource_warnings.clone(),
+        permission: req.permission.clone(),
+        skill_block: req.skill_block.clone(),
+        mcp: dsh_mcp.clone(),
+        web_allow: req.web_allow.clone(),
+        web_tier: req.web_tier.clone(),
+        web_search_provider: req.web_search_provider.clone(),
+        web_search_key: req.web_search_key.clone(),
+        skywalking_bound: !req.skywalking_addr.trim().is_empty(),
+        business_bound: !req.corp_id.trim().is_empty() && !req.corp_secret.trim().is_empty(),
+    };
     *runtime.orch.engine.lock().await = engine.clone();
     // 全局并发上限（0/越界在 set_max_jobs 内回落默认）。
     runtime.orch.set_max_jobs(req.max_jobs);
 
     // Changing query namespace invalidates short-lived investigation cursors,
     // including switching back. Tianji must not compare its path to stale DSH state.
-    if delta.changed.iter().any(|field| matches!(*field, "skywalking" | "botId" | "workspace")) {
+    if delta
+        .changed
+        .iter()
+        .any(|field| matches!(*field, "skywalking" | "botId" | "workspace"))
+    {
         crate::wecom_investigation::clear_contexts();
     }
     // SkyWalking 排障地址（空 = 问答时不下发 skywalking 工具）。
@@ -1499,9 +1618,8 @@ pub(crate) async fn apply_bot_runtime(
         };
     }
     {
-        let clip = |s: &str| -> String {
-            s.chars().take(2000).collect::<String>().trim().to_string()
-        };
+        let clip =
+            |s: &str| -> String { s.chars().take(2000).collect::<String>().trim().to_string() };
         let dm_text = clip(&req.enhance_dm);
         let group_text = clip(&req.enhance_group);
         *runtime.orch.enhance_dm_enabled.lock().await = req.enhance_dm_enabled;
@@ -1525,7 +1643,7 @@ pub(crate) async fn apply_bot_runtime(
     // 避免从 IM 页点保存把逆向工程的技能/MCP 白名单悄悄清空。
     let prev_docgen = runtime.docgen.lock().await.clone();
     *runtime.docgen.lock().await = crate::wecom_docgen::DocgenConfig {
-        enabled: req.auto_update_enabled,
+        enabled: req.auto_update_enabled && engine != "codex",
         time: req.auto_update_time.trim().to_string(),
         cron: req.docgen_cron.trim().to_string(),
         release_branch: req.release_branch.trim().to_string(),
@@ -1547,7 +1665,7 @@ pub(crate) async fn apply_bot_runtime(
         preview_mode: req.docgen_preview,
         full_init: req.docgen_full_init,
         quality_check: req.docgen_quality_check,
-        poll_release: req.docgen_poll_release,
+        poll_release: req.docgen_poll_release && engine != "codex",
         sync_sources: req.docgen_sync_sources,
         lookback_days: normalize_lookback_days(req.docgen_lookback_days),
         repo_allowlist: normalize_repo_allowlist(&req.docgen_repo_allowlist, &docgen_workspace),
@@ -1590,8 +1708,18 @@ pub(crate) async fn apply_bot_runtime(
         )
         .await;
     // MCP 沿用「逆向工程」页配置的白名单（默认关 = 空）+ 内置只读 git。
-    runtime.docgen_dsh.set_docgen_mcp(&docgen_workspace, prev_docgen.git_tools,
-        if prev_docgen.mcp_enabled { prev_docgen.mcp_specs.clone() } else { Vec::new() }).await?;
+    runtime
+        .docgen_dsh
+        .set_docgen_mcp(
+            &docgen_workspace,
+            prev_docgen.git_tools,
+            if prev_docgen.mcp_enabled {
+                prev_docgen.mcp_specs.clone()
+            } else {
+                Vec::new()
+            },
+        )
+        .await?;
 
     if !req.enabled {
         if delta.retire {
@@ -1626,11 +1754,16 @@ pub(crate) async fn apply_bot_runtime(
         ) {
             Ok(Some(spec)) => specs.push(spec),
             Ok(None) => {}
-            Err(e) => crate::wecom_log::write("dsh", &format!("msgid=apply skywalking mcp 未下发：{e}")),
+            Err(e) => {
+                crate::wecom_log::write("dsh", &format!("msgid=apply skywalking mcp 未下发：{e}"))
+            }
         }
-        match crate::wecom_dsh::ensure_business_mcp_spec(&req.corp_id,&req.corp_secret,&tier){
-            Ok(Some(spec))=>specs.push(spec),Ok(None)=>{},
-            Err(error)=>crate::wecom_log::write("dsh",&format!("msgid=apply 企微业务 MCP 未下发：{error}")),
+        match crate::wecom_dsh::ensure_business_mcp_spec(&req.corp_id, &req.corp_secret, &tier) {
+            Ok(Some(spec)) => specs.push(spec),
+            Ok(None) => {}
+            Err(error) => {
+                crate::wecom_log::write("dsh", &format!("msgid=apply 企微业务 MCP 未下发：{error}"))
+            }
         }
         runtime.dsh.set_mcp(specs).await;
         // configure/set_mcp retire only tier/workspace/MCP changes; model/effort
@@ -1655,7 +1788,11 @@ pub(crate) async fn apply_bot_runtime(
             Some(corp_secret)
         },
     };
-    let corp_changed = runtime.applied.lock().await.as_ref()
+    let corp_changed = runtime
+        .applied
+        .lock()
+        .await
+        .as_ref()
         .map(|old| (&old.corp_id, &old.corp_secret) != (&creds.corp_id, &creds.corp_secret))
         .unwrap_or(true);
     if corp_changed {
@@ -1664,7 +1801,7 @@ pub(crate) async fn apply_bot_runtime(
     // Hot updates preserve the socket, active turns, approvals and generation.
     if delta.retire {
         if let Some(sender) = virtual_sender {
-            runtime.sock.start_virtual(sender).await;
+            runtime.sock.start_virtual_with_media(sender, virtual_media).await;
             runtime.orch.resume_ingress();
         } else {
             start_channel(app, &runtime, &creds).await?;
@@ -1681,7 +1818,11 @@ pub(crate) async fn apply_bot_runtime(
 
 fn record_transition(runtime: &BotRuntime, source: &str, status: &str, changed: &[&str]) {
     crate::wecom_diagnostics::record(
-        "wecom-channel", "channel_transition", status, None, None,
+        "wecom-channel",
+        "channel_transition",
+        status,
+        None,
+        None,
         serde_json::json!({"source": source,
             "channelGeneration": runtime.orch.current_generation(),
             "changedFields": changed, "changedCount": changed.len()}),
@@ -1722,9 +1863,9 @@ pub(crate) async fn start_channel(
     let app_msg = app.clone();
     let scoped_bot = creds.bot_id.clone();
     let on_msg = Arc::new(move |mut msg: crate::wecom_proto::MsgCallback| {
-        use sha2::{Digest,Sha256};
-        let tuple=serde_json::to_vec(&(&scoped_bot,&msg.msgid)).expect("message identity");
-        msg.msgid=format!("wecom-msg-{:x}",Sha256::digest(tuple));
+        use sha2::{Digest, Sha256};
+        let tuple = serde_json::to_vec(&(&scoped_bot, &msg.msgid)).expect("message identity");
+        msg.msgid = format!("wecom-msg-{:x}", Sha256::digest(tuple));
         orch.handle_msg(app_msg.clone(), msg)
     });
     let orch = Arc::clone(&runtime.orch);
@@ -1733,9 +1874,17 @@ pub(crate) async fn start_channel(
     // Publish credentials before callbacks can consume business API credentials.
     *runtime.applied.lock().await = Some(creds.clone());
     runtime.orch.resume_ingress();
-    if let Err(error) = runtime.sock.start(
-        app.clone(), creds.bot_id.clone(), creds.secret.clone(), on_msg, on_event,
-    ).await {
+    if let Err(error) = runtime
+        .sock
+        .start(
+            app.clone(),
+            creds.bot_id.clone(),
+            creds.secret.clone(),
+            on_msg,
+            on_event,
+        )
+        .await
+    {
         *runtime.applied.lock().await = None;
         *runtime.effective_config.lock().await = None; // retry must not become a no-op
         *runtime.api_token.lock().await = None;
@@ -1752,7 +1901,9 @@ pub(crate) fn kick_dsh(app: &AppHandle, runtime: &Arc<BotRuntime>) {
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let _lifecycle = orch.dsh_lifecycle.lock().await;
-        if orch.current_generation() != generation { return; }
+        if orch.current_generation() != generation {
+            return;
+        }
         let result = dsh.ensure_ready().await;
         if let Err(e) = result {
             eprintln!("[wecom] DSH 引擎启动失败：{e}");
@@ -1773,7 +1924,9 @@ pub async fn wecom_channel_restart(
     let bots = state.bots_snapshot().await;
     let mut any = false;
     for runtime in bots {
-        if !runtime.sock.supports_media() { continue; }
+        if runtime.sock.is_virtual() {
+            continue;
+        }
         let creds = match runtime.applied.lock().await.clone() {
             Some(c) => c,
             None => continue,
@@ -1910,20 +2063,40 @@ mod tests {
 
     fn server(name: &str) -> crate::mcp::McpServerSpec {
         crate::mcp::McpServerSpec {
-            name: name.into(), command: "fixture-command".into(), args: "--fixture".into(),
+            name: name.into(),
+            command: "fixture-command".into(),
+            args: "--fixture".into(),
         }
     }
 
     #[tokio::test]
     async fn request_resources_never_fall_back_to_unrelated_bot() {
-        let state=WecomState::new();
-        let a=Arc::new(BotRuntime::new("a"));let b=Arc::new(BotRuntime::new("b"));
-        *a.applied.lock().await=Some(AppliedCreds{bot_id:"a".into(),secret:"fixture".into(),corp_id:None,corp_secret:None});
-        state.bots.lock().await.insert("a".into(),a.clone());state.bots.lock().await.insert("b".into(),b.clone());
+        let state = WecomState::new();
+        let a = Arc::new(BotRuntime::new("a"));
+        let b = Arc::new(BotRuntime::new("b"));
+        *a.applied.lock().await = Some(AppliedCreds {
+            bot_id: "a".into(),
+            secret: "fixture".into(),
+            corp_id: None,
+            corp_secret: None,
+        });
+        state.bots.lock().await.insert("a".into(), a.clone());
+        state.bots.lock().await.insert("b".into(), b.clone());
         assert!(state.first_bot().await.is_some());
         assert!(state.resolve_bot_for_request("unbound").await.is_none());
-        state.approval_owners.lock().await.insert("request-b".into(),ApprovalOwner{bot:"b".into(),chat:"dm".into(),user:"u".into(),session:"s".into()});
-        assert!(Arc::ptr_eq(&state.resolve_bot_for_request("request-b").await.unwrap(),&b));
+        state.approval_owners.lock().await.insert(
+            "request-b".into(),
+            ApprovalOwner {
+                bot: "b".into(),
+                chat: "dm".into(),
+                user: "u".into(),
+                session: "s".into(),
+            },
+        );
+        assert!(Arc::ptr_eq(
+            &state.resolve_bot_for_request("request-b").await.unwrap(),
+            &b
+        ));
         state.bots.lock().await.remove("b");
         assert!(state.resolve_bot_for_request("request-b").await.is_none());
     }
@@ -1937,7 +2110,8 @@ mod tests {
             },
             "mcpEnabled": enabled,
             "mcp": [{"name": "legacy", "command": "fixture-command", "args": "--fixture"}]
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -1947,7 +2121,10 @@ mod tests {
         assert_eq!(active[0].name, "independent");
         assert_eq!(active[0].args, "--fixture");
         assert!(effective_mcp(Some(vec![server("independent")]), Some(false), None).is_empty());
-        assert_eq!(effective_mcp(Some(vec![server("independent")]), None, None).len(), 1);
+        assert_eq!(
+            effective_mcp(Some(vec![server("independent")]), None, None).len(),
+            1
+        );
     }
 
     #[test]
@@ -1958,8 +2135,14 @@ mod tests {
         assert!(effective_mcp(None, Some(false), Some(&old)).is_empty());
         let old_disabled = legacy(false);
         assert!(effective_mcp(None, None, Some(&old_disabled)).is_empty());
-        assert_eq!(effective_mcp(None, Some(true), Some(&old_disabled))[0].name, "legacy");
-        assert_eq!(effective_mcp(Some(vec![server("new")]), Some(true), Some(&old))[0].name, "new");
+        assert_eq!(
+            effective_mcp(None, Some(true), Some(&old_disabled))[0].name,
+            "legacy"
+        );
+        assert_eq!(
+            effective_mcp(Some(vec![server("new")]), Some(true), Some(&old))[0].name,
+            "new"
+        );
         assert!(effective_mcp(None, None, None).is_empty());
     }
 

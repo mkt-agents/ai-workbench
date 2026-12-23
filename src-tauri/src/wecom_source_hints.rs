@@ -16,7 +16,7 @@ type Lines = Arc<Vec<String>>;
 type Cache = VecDeque<(PathBuf, PathBuf, String, Lines)>;
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 
-fn linked(meta: &Metadata) -> bool {
+pub(crate) fn linked(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -37,7 +37,7 @@ fn plain(path: &Path) -> bool {
                 .unwrap_or(false)
         })
 }
-fn checked(root: &Path, path: &Path) -> Option<PathBuf> {
+pub(crate) fn checked(root: &Path, path: &Path) -> Option<PathBuf> {
     if !plain(path) {
         return None;
     }
@@ -119,7 +119,7 @@ fn walk(root: &Path) -> (BTreeMap<String, Vec<PathBuf>>, bool) {
 
 // Bind the Windows read handle itself to the canonical workspace, including
 // parent-junction swaps between the path check and CreateFile.
-fn handle_inside(file: &fs::File, root: &Path, path: &Path) -> bool {
+pub(crate) fn handle_inside(file: &fs::File, root: &Path, path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};

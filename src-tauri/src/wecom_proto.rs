@@ -28,6 +28,9 @@ pub struct InboundFrame {
 #[derive(Debug, Clone)]
 pub struct MediaRef {
     pub kind: String, // "image" | "file"
+    /// Media transport. Empty means the WeCom long-connection format.
+    /// `weixin_ilink` uses the personal Weixin CDN and AES-128-ECB.
+    pub protocol: String,
     /// 平台直接给出的可下载 URL（优先）。
     pub url: String,
     /// 临时素材 id；无 url 时由宿主经业务 API / media/get 拉取。
@@ -52,6 +55,8 @@ pub struct MsgCallback {
     pub quote_text: Option<String>,
     /// 图片 / 文件附件（智能机器人回调里直接带可下载 url）
     pub media: Vec<MediaRef>,
+    /// A platform message that was received but cannot enter the selected engine.
+    pub media_error: Option<String>,
     /// 语音消息但企微未回传转写文本（否则会静默丢消息）
     pub voice_empty: bool,
     /// 平台回调里显式的 @ 标志（`mentioned` / `is_mentioned` 字段）；无该字段为 None。
@@ -247,6 +252,7 @@ pub fn parse_msg_callback(frame: &InboundFrame) -> Option<MsgCallback> {
         quote_text,
         media,
         voice_empty,
+        media_error: None,
         body_mentioned,
     })
 }
@@ -410,6 +416,7 @@ fn media_from(v: &Value, kind: &str) -> Option<MediaRef> {
         .filter(|s| !s.is_empty());
     Some(MediaRef {
         kind: kind.to_string(),
+        protocol: String::new(),
         url,
         media_id,
         filename,
@@ -514,10 +521,13 @@ mod tests {
     #[test]
     fn markdown_reply_boundary_preserves_content_without_touching_protocol_ids() {
         let content = "## 结果\n**未自动报价**\n- 项目 `fixture.parent.pom\\doc/`\n- matchId=1454805448406827008\n> WARN count=0 [L1]\nAuthorization: Bearer fixture-secret";
-        let wire: Value = serde_json::from_str(&respond_stream("transport-id", "stream-id", content, true)).unwrap();
+        let wire: Value =
+            serde_json::from_str(&respond_stream("transport-id", "stream-id", content, true))
+                .unwrap();
         let shown = wire["body"]["stream"]["content"].as_str().unwrap();
         assert_eq!(shown, content);
-        let welcome: Value = serde_json::from_str(&respond_welcome_text("welcome-id", content)).unwrap();
+        let welcome: Value =
+            serde_json::from_str(&respond_welcome_text("welcome-id", content)).unwrap();
         assert_eq!(welcome["body"]["text"]["content"], content);
         assert!(shown.starts_with("## 结果\n**未自动报价**"));
         assert!(shown.contains("> WARN count=0 [L1]"));

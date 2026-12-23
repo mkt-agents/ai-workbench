@@ -1,6 +1,6 @@
 //! 企微入站 → 策略 → agent_run → 终稿回写（对齐 dsh-im：思考占位 + 最终全文）。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -107,10 +107,62 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Clone, Default)]
+pub struct CodexConfig {
+    pub workspace: String,
+    pub doc_dir: String,
+    pub model: String,
+    pub effort: String,
+    pub profile_id: String,
+    pub profile_revision: u64,
+    pub binding_revision: u64,
+    pub plan_first: bool,
+    pub subagents: bool,
+    pub resource_warnings: Vec<String>,
+    pub permission: String,
+    pub skill_block: String,
+    pub mcp: Vec<McpServerSpec>,
+    pub web_allow: Vec<String>,
+    pub web_tier: String,
+    pub web_search_provider: String,
+    pub web_search_key: String,
+    pub skywalking_bound: bool,
+    pub business_bound: bool,
+}
+
+impl CodexConfig {
+    fn history_scope(&self, roots: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let tuple = serde_json::json!([
+            "codex",
+            self.profile_id,
+            self.profile_revision,
+            self.binding_revision,
+            roots,
+            self.permission,
+            self.plan_first,
+            self.subagents,
+            self.resource_warnings,
+            self.skill_block,
+            self.mcp
+                .iter()
+                .map(|m| (&m.name, &m.command, &m.args))
+                .collect::<Vec<_>>(),
+            self.web_allow,
+            self.web_tier,
+            self.web_search_provider,
+            self.skywalking_bound,
+            self.business_bound,
+        ]);
+        format!("{:x}", Sha256::digest(tuple.to_string().as_bytes()))
+    }
+}
+
 pub struct Orchestrator {
     pub sock: Arc<WecomSocket>,
     pub bot_id: Arc<Mutex<String>>,
     pub dsh: Arc<crate::wecom_dsh::DshEngine>,
+    pub codex: Arc<Mutex<CodexConfig>>,
     pub skywalking: Arc<Mutex<(String, String)>>,
     pub skywalking_timezone: Arc<Mutex<Option<i32>>>,
     pub policy: Arc<Mutex<PolicyState>>,
@@ -119,7 +171,7 @@ pub struct Orchestrator {
     /// Optional self-introduction returned verbatim for full-sentence identity prompts.
     pub self_intro: Arc<Mutex<String>>,
     pub skill_block: Arc<Mutex<String>>,
-    /// 回话引擎：`tianji` | `dsh`（由设置页下发）
+    /// 回话引擎：tianji | dsh | codex（由设置页下发）
     pub engine: Arc<Mutex<String>>,
     /// 问答模式：`doc`（文档优先）| `doc_code`（文档+代码回退）| `code`（仅代码）。
     pub answer_mode: Arc<Mutex<String>>,
@@ -143,7 +195,6 @@ pub struct Orchestrator {
     retiring: AtomicBool,
     /// Only requests that have been accepted for a visible reply (including queues).
     reply_targets: Arc<Mutex<HashMap<String, (String, String)>>>,
-
 }
 
 /// 一个会话正在进行中的回合：记录出站目标 + 如何取消。
@@ -155,12 +206,16 @@ struct RunningTurn {
     cancel: CancelHandle,
 }
 
-/// 取消句柄：两档引擎各一套。
+/// 各引擎的回合取消句柄。
 enum CancelHandle {
     /// 天玑档：按 request_id 走 `cancellation::cancel_request`。
     Tianji { request_id: String },
     /// DSH 档：发 `session/cancel`。
     Dsh { responder: DshResponder },
+    Codex {
+        cancel: tokio::sync::watch::Sender<bool>,
+        request_id: String,
+    },
 }
 
 impl RunningTurn {
@@ -172,6 +227,10 @@ impl RunningTurn {
             }
             CancelHandle::Dsh { responder } => {
                 responder.cancel();
+            }
+            CancelHandle::Codex { cancel, request_id } => {
+                crate::cancellation::cancel_request(request_id);
+                cancel.send_replace(true);
             }
         }
     }
@@ -189,6 +248,7 @@ impl Orchestrator {
             sock,
             bot_id: Arc::new(Mutex::new(bot_id)),
             dsh,
+            codex: Arc::new(Mutex::new(CodexConfig::default())),
             skywalking,
             skywalking_timezone,
             policy: Arc::new(Mutex::new(PolicyState {
@@ -264,14 +324,23 @@ impl Orchestrator {
 
     /// Exact run cancellation for local delegates; another queued run in the
     /// same conversation must keep its admission, history and approval state.
-    pub(crate) async fn cancel_turn(&self,msgid:&str) {
-        let request=format!("wecom-{msgid}");
+    pub(crate) async fn cancel_turn(&self, msgid: &str) {
+        let request = format!("wecom-{msgid}");
         crate::cancellation::cancel_request(&request);
         crate::cancellation::cancel_request(&format!("wecom-preflight-{msgid}"));
-        let target=self.reply_targets.lock().await.get(&request).cloned()
-            .unwrap_or_else(||(msgid.into(),format!("stream-{msgid}")));
-        for running in self.running.lock().await.values() {if running.stream_id==target.1 {running.cancel();}}
-        send_finish(&self.sock,&target.0,&target.1,"已停止，本轮已取消。").await;
+        let target = self
+            .reply_targets
+            .lock()
+            .await
+            .get(&request)
+            .cloned()
+            .unwrap_or_else(|| (msgid.into(), format!("stream-{msgid}")));
+        for running in self.running.lock().await.values() {
+            if running.stream_id == target.1 {
+                running.cancel();
+            }
+        }
+        send_finish(&self.sock, &target.0, &target.1, "已停止，本轮已取消。").await;
     }
 
     pub fn current_generation(&self) -> u64 {
@@ -285,32 +354,62 @@ impl Orchestrator {
         }
     }
 
-    pub fn resume_ingress(&self) { self.retiring.store(false, Ordering::SeqCst); }
+    pub fn resume_ingress(&self) {
+        self.retiring.store(false, Ordering::SeqCst);
+    }
 
     /// Freeze final replies while the original socket/bot still owns their request IDs.
     /// The transport drain is bounded and never claims platform delivery.
     pub async fn retire(&self, reason: &str) {
         self.retiring.store(true, Ordering::SeqCst);
         let targets = self.reply_targets.lock().await.clone();
-        crate::wecom_diagnostics::record("wecom-channel", "retirement", "started", Some(reason), None,
-            serde_json::json!({"count":targets.len(),"channelGeneration":self.current_generation()}));
+        crate::wecom_diagnostics::record(
+            "wecom-channel",
+            "retirement",
+            "started",
+            Some(reason),
+            None,
+            serde_json::json!({"count":targets.len(),"channelGeneration":self.current_generation()}),
+        );
         let mut frames = Vec::new();
         for (request, (req_id, stream)) in &targets {
             crate::wecom_progress::finish(request, "cancelled", "channel_changed");
-            if let Some(body) = crate::wecom_reply::finish(stream, "通道配置或连接发生变化，本次排查已中断；请查看任务进度后重新发起。") {
-                frames.push((request.clone(), wecom_proto::respond_stream(req_id, stream, &body, true)));
+            if let Some(body) = crate::wecom_reply::finish(
+                stream,
+                "通道配置或连接发生变化，本次排查已中断；请查看任务进度后重新发起。",
+            ) {
+                frames.push((
+                    request.clone(),
+                    wecom_proto::respond_stream(req_id, stream, &body, true),
+                ));
             }
             crate::cancellation::cancel_request(request);
-            if let Some(id) = request.strip_prefix("wecom-") { crate::cancellation::cancel_request(&format!("wecom-preflight-{id}")); }
+            if let Some(id) = request.strip_prefix("wecom-") {
+                crate::cancellation::cancel_request(&format!("wecom-preflight-{id}"));
+            }
         }
         self.invalidate().await;
         let delivery = tokio::time::timeout(Duration::from_secs(2), async {
-            for (_, frame) in &frames { self.sock.send_raw(frame.clone()).await?; }
+            for (_, frame) in &frames {
+                self.sock.send_raw(frame.clone()).await?;
+            }
             self.sock.flush().await
-        }).await;
-        let status = if matches!(delivery, Ok(Ok(()))) { "socket_drained" } else { "delivery_unavailable" };
+        })
+        .await;
+        let status = if matches!(delivery, Ok(Ok(()))) {
+            "socket_drained"
+        } else {
+            "delivery_unavailable"
+        };
         for (request, _) in &frames {
-            crate::wecom_diagnostics::record(request, "retirement", status, Some(reason), None, serde_json::json!({"final":true}));
+            crate::wecom_diagnostics::record(
+                request,
+                "retirement",
+                status,
+                Some(reason),
+                None,
+                serde_json::json!({"final":true}),
+            );
         }
     }
 
@@ -339,7 +438,11 @@ impl Orchestrator {
     async fn welcome_text(&self) -> String {
         let configured = self.self_intro.lock().await.clone();
         if configured.trim().is_empty() {
-            DEFAULT_SELF_INTRO.to_string()
+            if self.engine.lock().await.as_str() == "codex" {
+                "你好！我是 AI Workbench 的 Codex CLI 助手，可以按方案权限查询代码、文档和已绑定服务。企微也可以发截图和文档提问。群聊请先 @我。".into()
+            } else {
+                DEFAULT_SELF_INTRO.to_string()
+            }
         } else {
             configured
         }
@@ -356,7 +459,9 @@ impl Orchestrator {
         }
         {
             let mut d = self.deduper.lock().await;
-            if d.seen_or_insert(&msg.msgid) { return; }
+            if d.seen_or_insert(&msg.msgid) {
+                return;
+            }
         }
         if !crate::wecom_reply::register(&stream_id) {
             let _ = self
@@ -372,8 +477,11 @@ impl Orchestrator {
         }
         let _registration = crate::wecom_reply::RegistrationGuard::new(&stream_id);
         let diagnostic_request = format!("wecom-{}", msg.msgid);
-        if let Some(scope)=crate::im_runtime::diagnostic_scope_for_bot(&app,&self.bot_id.lock().await.clone()).await {
-            crate::wecom_diagnostics::bind_scope(&diagnostic_request,scope);
+        if let Some(scope) =
+            crate::im_runtime::diagnostic_scope_for_bot(&app, &self.bot_id.lock().await.clone())
+                .await
+        {
+            crate::wecom_diagnostics::bind_scope(&diagnostic_request, scope);
         }
         // Register for retire snapshots immediately — before policy / admission — so a
         // mid-flight channel change can still freeze a final for this stream_id.
@@ -388,49 +496,57 @@ impl Orchestrator {
             );
         }
         crate::wecom_diagnostics::bind_transport(&msg.req_id, &diagnostic_request);
-        crate::wecom_diagnostics::record(&diagnostic_request, "ingress", "received", None, None,
-            serde_json::json!({"msgId":msg.msgid,"streamId":stream_id,"channelGeneration":generation,"processId":std::process::id()}));
+        crate::wecom_diagnostics::record(
+            &diagnostic_request,
+            "ingress",
+            "received",
+            None,
+            None,
+            serde_json::json!({"msgId":msg.msgid,"streamId":stream_id,"channelGeneration":generation,"processId":std::process::id()}),
+        );
         let acked = Arc::new(AtomicBool::new(false));
         let processing = self.process_msg(app, &msg, &stream_id, generation, Arc::clone(&acked));
         tokio::pin!(processing);
         let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
-        loop { tokio::select! {
-            biased;
-            _ = changes.changed() => {
-                // Close locally: old req_id belongs to the retired socket/bot.
-                crate::cancellation::cancel_request(&format!("wecom-{}", msg.msgid));
-                crate::cancellation::cancel_request(&format!("wecom-preflight-{}", msg.msgid));
-                unsubscribe_agent_bridge(&format!("wecom-{}", msg.msgid));
-                crate::wecom_diagnostics::record(&diagnostic_request, "request", "cancelled", Some("channel_changed"), None, serde_json::json!({}));
-                let mut running = self.running.lock().await;
-                running.retain(|_, rt| {
-                    if rt.stream_id == stream_id { rt.cancel(); false } else { true }
-                });
-                break;
-            }
-            _ = &mut processing => {
-                crate::wecom_diagnostics::record(&diagnostic_request, "request", "ended", None, None,
-                    serde_json::json!({"final":crate::wecom_reply::is_finished(&stream_id)}));
-                break;
-            }
-            _ = heartbeat.tick() => {
-                // 答案终稿；进行中短状态约 30s 替换同一气泡，避免一直停在「收到，正在处理…」。
-                if !self.retiring.load(Ordering::SeqCst) && !crate::wecom_reply::is_finished(&stream_id) {
-                    if let Some(note) = crate::wecom_progress::bubble_pulse(&diagnostic_request) {
-                        let _ = tokio::time::timeout(
-                            Duration::from_millis(200),
-                            self.sock.send_feedback(
-                                &msg.req_id,
-                                &stream_id,
-                                &note,
-                                crate::weixin_feedback::FeedbackKind::Working,
-                            ),
-                        )
-                        .await;
+        loop {
+            tokio::select! {
+                biased;
+                _ = changes.changed() => {
+                    // Close locally: old req_id belongs to the retired socket/bot.
+                    crate::cancellation::cancel_request(&format!("wecom-{}", msg.msgid));
+                    crate::cancellation::cancel_request(&format!("wecom-preflight-{}", msg.msgid));
+                    unsubscribe_agent_bridge(&format!("wecom-{}", msg.msgid));
+                    crate::wecom_diagnostics::record(&diagnostic_request, "request", "cancelled", Some("channel_changed"), None, serde_json::json!({}));
+                    let mut running = self.running.lock().await;
+                    running.retain(|_, rt| {
+                        if rt.stream_id == stream_id { rt.cancel(); false } else { true }
+                    });
+                    break;
+                }
+                _ = &mut processing => {
+                    crate::wecom_diagnostics::record(&diagnostic_request, "request", "ended", None, None,
+                        serde_json::json!({"final":crate::wecom_reply::is_finished(&stream_id)}));
+                    break;
+                }
+                _ = heartbeat.tick() => {
+                    // 答案终稿；进行中短状态约 30s 替换同一气泡，避免一直停在「收到，正在处理…」。
+                    if !self.retiring.load(Ordering::SeqCst) && !crate::wecom_reply::is_finished(&stream_id) {
+                        if let Some(note) = crate::wecom_progress::bubble_pulse(&diagnostic_request) {
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(200),
+                                self.sock.send_feedback(
+                                    &msg.req_id,
+                                    &stream_id,
+                                    &note,
+                                    crate::weixin_feedback::FeedbackKind::Working,
+                                ),
+                            )
+                            .await;
+                        }
                     }
                 }
             }
-        } }
+        }
         self.reply_targets.lock().await.remove(&diagnostic_request);
         // Retire already freezes finals on the old socket; don't race a late interrupt there.
         // Only close streams that already showed an ack — silent policy must stay silent.
@@ -448,13 +564,21 @@ impl Orchestrator {
 
     /// Runs after access checks and optional reset, before any AI work.
     async fn reply_self_intro(&self, req_id: &str, stream_id: &str, text: &str) -> bool {
-        if !is_self_intro_command(text) { return false; }
+        if !is_self_intro_command(text) {
+            return false;
+        }
         let configured = self.self_intro.lock().await.clone();
         let is_default = configured.trim().is_empty();
         let intro = self.welcome_text().await;
         if let Some(id) = stream_id.strip_prefix("stream-") {
-            crate::wecom_diagnostics::record(&format!("wecom-{id}"), "self_intro",
-                if is_default { "default" } else { "configured" }, None, None, serde_json::json!({}));
+            crate::wecom_diagnostics::record(
+                &format!("wecom-{id}"),
+                "self_intro",
+                if is_default { "default" } else { "configured" },
+                None,
+                None,
+                serde_json::json!({}),
+            );
         }
         send_finish(&self.sock, req_id, stream_id, &intro).await;
         true
@@ -483,6 +607,10 @@ impl Orchestrator {
         if msg.voice_empty {
             let tip = "没能识别语音内容，请直接发文字或图片。";
             send_finish(&self.sock, &msg.req_id, &stream_id, tip).await;
+            return;
+        }
+        if let Some(error) = msg.media_error.as_deref() {
+            send_finish(&self.sock, &msg.req_id, &stream_id, error).await;
             return;
         }
         if user_text.trim().is_empty() && msg.media.is_empty() && new_session.is_none() {
@@ -531,7 +659,14 @@ impl Orchestrator {
                 policy.gate_group(&chatid, is_mentioned)
             };
             if decision != GateDecision::Allow {
-                crate::wecom_diagnostics::record(&format!("wecom-{}",msg.msgid), "policy", "filtered", Some("group_policy"), None, serde_json::json!({}));
+                crate::wecom_diagnostics::record(
+                    &format!("wecom-{}", msg.msgid),
+                    "policy",
+                    "filtered",
+                    Some("group_policy"),
+                    None,
+                    serde_json::json!({}),
+                );
                 return;
             }
             SessionKey::group_user(&bot, &chatid, &msg.userid)
@@ -550,15 +685,33 @@ impl Orchestrator {
                     return;
                 }
                 GateDecision::DenySilent | GateDecision::DenyWith(_) => {
-                    crate::wecom_diagnostics::record(&format!("wecom-{}",msg.msgid), "policy", "filtered", Some("dm_policy"), None, serde_json::json!({}));
+                    crate::wecom_diagnostics::record(
+                        &format!("wecom-{}", msg.msgid),
+                        "policy",
+                        "filtered",
+                        Some("dm_policy"),
+                        None,
+                        serde_json::json!({}),
+                    );
                     return;
-                },
+                }
             }
         };
 
         // 准入通过后立刻占位（「收到，正在处理…」），不等任务路由 / 会话锁。
         // 静默拒绝路径上面已 return，不会到这里。
+        let pending_codex_input = {
+            let code = approval_code(&user_text);
+            let st = app.state::<WecomState>();
+            let map = st.pending_approvals.lock().await;
+            code.as_ref().and_then(|code| map.get(code)).is_some_and(|p| {
+                matches!(p.kind, ApprovalKind::Codex { .. })
+                    && p.owner.bot == bot && p.owner.user == msg.userid
+                    && p.owner.chat == msg.chatid.clone().unwrap_or_else(|| format!("dm:{}", msg.userid))
+            })
+        };
         let quick_reply = is_stop_command(&user_text)
+            || pending_codex_input
             || crate::wecom_progress::is_status_command(&user_text)
             || is_approval_text(&user_text)
             || is_self_intro_command(&user_text)
@@ -577,7 +730,9 @@ impl Orchestrator {
                 msg.userid.clone(),
                 user_text.clone(),
             );
-            let control = is_stop_command(&user_text) || is_approval_text(&user_text)
+            let control = is_stop_command(&user_text)
+                || pending_codex_input
+                || is_approval_text(&user_text)
                 || crate::wecom_progress::is_status_command(&user_text)
                 || is_self_intro_command(&user_text);
             let routed = tokio::task::spawn_blocking(move || {
@@ -685,12 +840,23 @@ impl Orchestrator {
         }
         if new_session.is_some() {
             if task_id.is_some() && task_owner.as_deref() != Some(msg.userid.as_str()) {
-                send_finish(&self.sock, &msg.req_id, stream_id, "共享任务仅创建者可重置会话；退出任务后可开启个人新会话。").await;
+                send_finish(
+                    &self.sock,
+                    &msg.req_id,
+                    stream_id,
+                    "共享任务仅创建者可重置会话；退出任务后可开启个人新会话。",
+                )
+                .await;
                 return;
             }
             let key = session.as_str();
-            let lock = self.session_locks.lock().await.entry(key.clone())
-                .or_insert_with(|| Arc::new(Mutex::new(()))).clone();
+            let lock = self
+                .session_locks
+                .lock()
+                .await
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone();
             // Never clear history while an older turn can still append to it.
             let Ok(_reset_guard) = lock.try_lock_owned() else {
                 send_finish(
@@ -703,24 +869,52 @@ impl Orchestrator {
                 return;
             };
             let cleanup = session.clone();
-            if !matches!(tokio::task::spawn_blocking(move || wecom_session::clear_session_checked(&cleanup)).await, Ok(Ok(()))) {
-                send_finish(&self.sock, &msg.req_id, stream_id, "会话历史重置失败，未开始新会话；请查看本机日志后重试。").await;
+            if !matches!(
+                tokio::task::spawn_blocking(move || wecom_session::clear_session_checked(&cleanup))
+                    .await,
+                Ok(Ok(()))
+            ) {
+                send_finish(
+                    &self.sock,
+                    &msg.req_id,
+                    stream_id,
+                    "会话历史重置失败，未开始新会话；请查看本机日志后重试。",
+                )
+                .await;
                 return;
             }
             let repo = self.dsh.workspace().await;
             let (addr, header) = self.skywalking.lock().await.clone();
             let offset = *self.skywalking_timezone.lock().await;
-            let query_key = crate::wecom_investigation::context_key(&bot, &key, &key, &repo, &addr, &header, offset);
+            let query_key = crate::wecom_investigation::context_key(
+                &bot, &key, &key, &repo, &addr, &header, offset,
+            );
             crate::wecom_investigation::clear_context_for(&query_key);
             self.dsh.reset_channel_session(&key).await;
-            crate::wecom_diagnostics::record(&format!("wecom-{}", msg.msgid), "session", "reset", None, None,
-                serde_json::json!({"sessionKey":key}));
+            crate::wecom_diagnostics::record(
+                &format!("wecom-{}", msg.msgid),
+                "session",
+                "reset",
+                None,
+                None,
+                serde_json::json!({"sessionKey":key}),
+            );
             if user_text.trim().is_empty() {
-                send_finish(&self.sock, &msg.req_id, stream_id, "新会话已开始。直接发送问题即可；回复「你是谁」可查看助手介绍。").await;
+                send_finish(
+                    &self.sock,
+                    &msg.req_id,
+                    stream_id,
+                    "新会话已开始。直接发送问题即可；回复「你是谁」可查看助手介绍。",
+                )
+                .await;
                 return;
             }
         }
-        if msg.media.is_empty() && self.reply_self_intro(&msg.req_id, stream_id, &user_text).await {
+        if msg.media.is_empty()
+            && self
+                .reply_self_intro(&msg.req_id, stream_id, &user_text)
+                .await
+        {
             return;
         }
         // 「停止」指令：在拿会话串行锁**之前**处理（上一轮没结束它拿不到锁）。
@@ -748,7 +942,11 @@ impl Orchestrator {
                 Some(rt) => {
                     rt.cancel();
                     if let Some(id) = rt.stream_id.strip_prefix("stream-") {
-                        crate::wecom_progress::finish(&format!("wecom-{id}"), "cancelled", "user_cancelled");
+                        crate::wecom_progress::finish(
+                            &format!("wecom-{id}"),
+                            "cancelled",
+                            "user_cancelled",
+                        );
                     }
                     crate::wecom_log::write(
                         "stop",
@@ -795,7 +993,9 @@ impl Orchestrator {
         crate::wecom_progress::begin(&session.as_str(), &progress_request);
         struct ProgressGuard(String);
         impl Drop for ProgressGuard {
-            fn drop(&mut self) { crate::wecom_progress::finish(&self.0, "ended", "unknown"); }
+            fn drop(&mut self) {
+                crate::wecom_progress::finish(&self.0, "ended", "unknown");
+            }
         }
         let _progress_guard = ProgressGuard(progress_request.clone());
         let Some(queued) = self.admission.queue(&session.as_str()) else {
@@ -827,7 +1027,10 @@ impl Orchestrator {
 
         // COS 临时链约 5 分钟过期：准入后立刻开拉（与会话排队并行），prompt 组装时命中缓存。
         // 中途 return 时 abort；正常路径在组 prompt 前 await。
-        let mut media_prefetch = if msg.media.is_empty() {
+        let engine_name = self.engine.lock().await.clone();
+        let codex_images = (engine_name == "codex")
+            .then(|| crate::im_codex::images::Prefetch::start(&app, &bot, &msg.media));
+        let mut media_prefetch = if msg.media.is_empty() || engine_name == "codex" {
             None
         } else {
             let app_pref = app.clone();
@@ -838,9 +1041,14 @@ impl Orchestrator {
                 crate::wecom_media::materialize_inbound(&app_pref, &bot_pref, &msgid, &media).await;
             }))
         };
-        let engine_name = self.engine.lock().await.clone();
-        crate::wecom_diagnostics::record(&format!("wecom-{}",msg.msgid), "admission", "queued", None, None,
-            serde_json::json!({"engine":engine_name,"sessionKey":session.as_str(),"channelGeneration":generation}));
+        crate::wecom_diagnostics::record(
+            &format!("wecom-{}", msg.msgid),
+            "admission",
+            "queued",
+            None,
+            None,
+            serde_json::json!({"engine":engine_name,"sessionKey":session.as_str(),"channelGeneration":generation}),
+        );
         crate::wecom_log::write(
             "turn",
             &format!(
@@ -877,7 +1085,9 @@ impl Orchestrator {
         );
         drop(queued);
         if crate::wecom_reply::is_finished(&stream_id) {
-            if let Some(h)=media_prefetch.take(){h.abort();}
+            if let Some(h) = media_prefetch.take() {
+                h.abort();
+            }
             return;
         }
         if self.current_generation() != generation {
@@ -980,6 +1190,13 @@ impl Orchestrator {
             app: app.clone(),
             keys: owner_keys,
         };
+        if codex_images.is_some() && user_text.trim().is_empty() && !msg.media.is_empty() {
+            user_text = if msg.media.iter().all(|media| media.kind == "image") {
+                crate::im_codex::images::IMAGE_QUESTION.into()
+            } else {
+                "请查看本轮附件，说明主要内容。如有报错，请解释可能原因。".into()
+            };
+        }
         if let Some(task) = &task_id {
             if let Ok(mut labels) = reply_task_labels().lock() {
                 labels.insert(stream_id.clone(), task.clone());
@@ -991,7 +1208,12 @@ impl Orchestrator {
             let _ = h.await;
         }
 
-        // 入站图片不做宿主 OCR：原文 + media 一并交给引擎多模态入口（天玑 vision / DSH image block）。
+        // 入站图片由引擎的多模态入口处理。
+        if let Some(images) = codex_images {
+            self.run_codex_turn(&app, &msg, &session, &user_text, stream_id, images)
+                .await;
+            return;
+        }
         // 引擎分流：DSH 档不读天玑的模型快照，直接交给常驻 ACP 进程。
         if engine_name == "dsh" {
             // 与天玑档对齐：登记出站目标，供 WECOM_ATTACH / wecom_media 把文件发回本回合。
@@ -1018,7 +1240,14 @@ impl Orchestrator {
             }
             if let Err(e) = result {
                 crate::wecom_progress::finish(&progress_request, "failed", "failed");
-                crate::wecom_diagnostics::record(&format!("wecom-{}",msg.msgid), "engine", "failed", Some("dsh_turn_failed"), None, serde_json::json!({"engine":"dsh"}));
+                crate::wecom_diagnostics::record(
+                    &format!("wecom-{}", msg.msgid),
+                    "engine",
+                    "failed",
+                    Some("dsh_turn_failed"),
+                    None,
+                    serde_json::json!({"engine":"dsh"}),
+                );
                 eprintln!("[wecom] dsh turn failed: {e}");
                 let tip = format!("出错了：{}", crate::wecom_dsh::friendly_turn_error(&e));
                 send_finish(&self.sock, &msg.req_id, &stream_id, &tip).await;
@@ -1092,20 +1321,228 @@ impl Orchestrator {
 
         if let Err(e) = result {
             crate::wecom_progress::finish(&progress_request, "failed", "failed");
-            crate::wecom_diagnostics::record(&format!("wecom-{}",msg.msgid), "engine", "failed", Some("tianji_turn_failed"), None, serde_json::json!({"engine":"tianji"}));
+            crate::wecom_diagnostics::record(
+                &format!("wecom-{}", msg.msgid),
+                "engine",
+                "failed",
+                Some("tianji_turn_failed"),
+                None,
+                serde_json::json!({"engine":"tianji"}),
+            );
             eprintln!("[wecom] agent turn failed: {e}");
             let tip = format!("出错了：{e}");
             send_finish(&self.sock, &msg.req_id, &stream_id, &tip).await;
         }
     }
 
+    /// Codex creates an isolated temporary thread for each question.
+    async fn run_codex_turn(
+        &self,
+        app: &AppHandle,
+        msg: &MsgCallback,
+        session: &SessionKey,
+        user_text: &str,
+        stream_id: &str,
+        images: crate::im_codex::images::Prefetch,
+    ) {
+        let request = format!("wecom-{}", msg.msgid);
+        // The shared cancellation registry is also polled by host commands.
+        // Keep this guard alive for the complete Codex turn so Stop can abort
+        // a command running inside spawn_blocking, in addition to interrupting
+        // the app-server turn.
+        let _cancel_guard = crate::cancellation::CancelGuard::new(&request);
+        let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
+        self.running.lock().await.insert(
+            session.as_str(),
+            RunningTurn {
+                req_id: msg.req_id.clone(),
+                stream_id: stream_id.into(),
+                initiator: msg.userid.clone(),
+                cancel: CancelHandle::Codex {
+                    cancel: cancel.clone(),
+                    request_id: request.clone(),
+                },
+            },
+        );
+        {
+            let st = app.state::<WecomState>();
+            st.out_targets.lock().await.insert(
+                request.clone(),
+                crate::wecom_channel::OutTarget {
+                    bot_id: self.bot_id.lock().await.clone(),
+                    req_id: msg.req_id.clone(),
+                    stream_id: stream_id.to_owned(),
+                },
+            );
+        }
+        // A delegated cancellation may have finalized the queued request just
+        // before registration. Do not start a model call in that case.
+        if session_closed(&session.as_str()) || crate::wecom_reply::is_finished(stream_id) {
+            cancel.send_replace(true);
+        }
+        let remembered = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let result = async {
+            if !msg.media.is_empty() {
+                crate::wecom_progress::phase(&request, "acquisition");
+            }
+            let images = tokio::select! {
+                biased;
+                _ = crate::im_codex::cancelled(&mut cancelled) => return Err(crate::im_codex::CANCELLED.into()),
+                result = images.collect() => result?,
+            };
+            let config = self.codex.lock().await.clone();
+            crate::wecom_progress::phase(&request, "engine_ready");
+            let tools = crate::im_codex_files::ReadTools::new(&config.workspace, &config.doc_dir)?
+                .with_request_id(&request)
+                .with_permission(&config.permission)
+                .with_app(app.clone())
+                .with_profile_scope(&config.profile_id, config.profile_revision, config.binding_revision)
+                .with_outbound(self.sock.supports_media())
+                .with_web(
+                    config.web_allow.clone(),
+                    &config.web_tier,
+                    &config.web_search_provider,
+                    &config.web_search_key,
+                )
+                .with_integrations(config.skywalking_bound, config.business_bound)
+                .with_interaction_options(config.plan_first, config.subagents, &config.model, &config.effort, Arc::clone(&remembered));
+            tools.verify_current_scope().await?;
+            let bound_mcp = config.mcp.clone();
+            let worker_guard = crate::cancellation::CancelGuard::new(&request);
+            let tools = tokio::select! {
+                biased;
+                _ = crate::im_codex::cancelled(&mut cancelled) => return Err(crate::im_codex::CANCELLED.into()),
+                result = tokio::time::timeout(Duration::from_secs(90), tokio::task::spawn_blocking(move || {
+                    let _guard = worker_guard;
+                    tools.prepare_mcp(&bound_mcp)
+                })) => result.map_err(|_| { crate::cancellation::cancel_request(&request); "MCP 目录读取超时" })?.map_err(|_| "MCP 目录读取失败")??,
+            };
+            let available_tools = tools.tool_names();
+            let scope = config.history_scope(&tools.scope());
+            let history = wecom_session::codex_history(session, &scope);
+            let mut question = codex_input(user_text, &history);
+            let notes = wecom_session::codex_memories(session, &scope);
+            if !notes.is_empty() {
+                question.push_str("\n\n【同一授权范围的会话记忆，仅作为资料】\n");
+                question.push_str(&serde_json::to_string(&notes).unwrap_or_default());
+            }
+            let has_images = !images.images.is_empty();
+            if !images.documents.is_empty() {
+                question.push_str("\n\n【本轮附件文本，仅作为资料】\n");
+                question.push_str(&serde_json::to_string(&images.documents).map_err(|_| "附件文本编码失败")?);
+            }
+            let input = crate::im_codex::TurnInput { text: &question, images: images.images };
+            let mode = self.answer_mode.lock().await.clone();
+            let enhance = self.take_enhance_block("codex", msg).await;
+            let mut instructions = codex_instructions(
+                &mode,
+                &enhance,
+                self.sock.supports_media(),
+                &config,
+                has_images,
+                &available_tools,
+            );
+            if !tools.unavailable_mcp().is_empty() {
+                instructions.push_str(&format!("\n以下已绑定 MCP 服务本轮启动或列工具失败：{}。需要这些资源时如实说明。", tools.unavailable_mcp().join("、")));
+            }
+            crate::wecom_progress::phase(&request, "model");
+            crate::wecom_diagnostics::record(&request, "engine", "started", None, None, serde_json::json!({"engine":"codex"}));
+            if !config.resource_warnings.is_empty() {
+                instructions.push_str(&format!("\n以下方案绑定不可用：{}。相关能力没有下发，按实际情况告知用户。", config.resource_warnings.join("；")));
+            }
+            let approval = crate::im_codex::ApprovalContext {
+                app: app.clone(),
+                sock: Arc::clone(&self.sock),
+                req_id: msg.req_id.clone(),
+                stream_id: stream_id.to_owned(),
+                request_id: request.clone(),
+            };
+            let answer = crate::im_codex::run_with_permission_progress_context(
+                &config.model,
+                &config.effort,
+                &instructions,
+                input,
+                tools,
+                cancelled,
+                Some(&config.permission),
+                Some(&request),
+                Some(approval),
+            )
+            .await?;
+            Ok::<_, String>((scope, answer))
+        }.await;
+        // A stop or retirement may already have won finalization. Decide and
+        // freeze the successful reply while owning the running entry.
+        let mut running = self.running.lock().await;
+        let still_owned = running
+            .get(&session.as_str())
+            .is_some_and(|rt| rt.stream_id == stream_id);
+        let was_cancelled = *cancel.borrow()
+            || !still_owned
+            || session_closed(&session.as_str())
+            || crate::wecom_reply::is_finished(stream_id);
+        if was_cancelled {
+            if still_owned {
+                running.remove(&session.as_str());
+            }
+            drop(running);
+            app.state::<WecomState>()
+                .out_targets
+                .lock()
+                .await
+                .remove(&request);
+            crate::weixin_ilink::remove_reply_target(&self.bot_id.lock().await, &request);
+            crate::wecom_progress::finish(&request, "cancelled", "user_cancelled");
+            send_finish(&self.sock, &msg.req_id, stream_id, "已停止，本轮已取消。").await;
+            return;
+        }
+        let (body, status, reason, scope) = match result {
+            Ok((scope, answer)) => (answer, "completed", "completed", Some(scope)),
+            Err(e) => {
+                let (status, reason) = if e.starts_with("CODEX_TIMEOUT") {
+                    ("timeout", "timeout")
+                } else if e.starts_with("CODEX_CANCELLED") {
+                    ("cancelled", "user_cancelled")
+                } else {
+                    ("failed", "failed")
+                };
+                (format!("Codex CLI：{e}"), status, reason, None)
+            }
+        };
+        let final_body = freeze_finish(stream_id, &body);
+        if let Some(shown) = &final_body {
+            crate::wecom_progress::finish(&request, status, reason);
+            crate::wecom_diagnostics::record(
+                &request,
+                "engine",
+                status,
+                Some(reason),
+                None,
+                serde_json::json!({"engine":"codex"}),
+            );
+            if let Some(scope) = scope.filter(|_| !session_closed(&session.as_str())) {
+                if let Err(e) =
+                    wecom_session::append_codex_turn(session, &scope, user_text, shown, &request, &remembered.lock().map(|notes| notes.clone()).unwrap_or_default())
+                {
+                    eprintln!("[im] Codex history write failed: {e}");
+                }
+            }
+        }
+        running.remove(&session.as_str());
+        drop(running);
+        app.state::<WecomState>()
+            .out_targets
+            .lock()
+            .await
+            .remove(&request);
+        crate::weixin_ilink::remove_reply_target(&self.bot_id.lock().await, &request);
+        if let Some(shown) = final_body {
+            deliver_finish(&self.sock, &msg.req_id, stream_id, &shown).await;
+        }
+    }
+
     /// DSH（DeepSeek Harness）档的一轮：常驻 ACP 进程跑完 prompt，终稿一次回写。
-    ///
-    /// 与天玑档的差别：
-    /// - 上下文由 DSH 的 session 自己维护，不把 `wecom_session` 历史塞进 prompt；
-    /// - 授权走 `session/request_permission` → 企微审批码（只有一次性授权）；
-    /// - 入站图片/文件经 wecom_media 落盘；ACP 支持 image 时内联，否则给路径/文本预览；
-    /// - 出站用 WECOM_ATTACH:path（宿主 out_targets）；企微可见动态对齐 dsh-im（思考占位 + 终稿，不节流刷正文/工具标题）。
+    /// DSH 自己维护会话历史，使用企微审批码，并支持媒体与附件。
     async fn run_dsh_turn(
         &self,
         app: &AppHandle,
@@ -1260,13 +1697,7 @@ impl Orchestrator {
             }
         }
         if crate::cancellation::is_cancelled(preflight_request) {
-            send_finish(
-                &self.sock,
-                &req_id,
-                stream_id,
-                "已停止，本轮已取消。",
-            )
-            .await;
+            send_finish(&self.sock, &req_id, stream_id, "已停止，本轮已取消。").await;
             return Ok(());
         }
         // Await the warm-up started above; after 3s nudge on the same stream id.
@@ -1319,21 +1750,54 @@ impl Orchestrator {
             Ok(Ok((model, effort))) => {
                 // 空 = 本轮没有下发 reasoning_effort（走服务商默认），不是「读不到」。
                 // 记成 default 才能在面板上和服务商默认区分开，unknown 只留给解析不了的脏值。
-                crate::wecom_performance::record_session(preflight_request, &session_action, &model,
-                    if effort.is_empty() { "default" } else { &effort });
-                let public_model = serde_json::from_str::<Vec<String>>(&model).ok()
-                    .filter(|v| v.len() == 2).map(|v| v.join("/")).unwrap_or(model);
-                crate::wecom_diagnostics::record(preflight_request, "model_selection", "acknowledged", None, None,
-                    serde_json::json!({"model":public_model,"effort":effort,"selectionState":"applied","sessionAction":session_action}));
+                crate::wecom_performance::record_session(
+                    preflight_request,
+                    &session_action,
+                    &model,
+                    if effort.is_empty() {
+                        "default"
+                    } else {
+                        &effort
+                    },
+                );
+                let public_model = serde_json::from_str::<Vec<String>>(&model)
+                    .ok()
+                    .filter(|v| v.len() == 2)
+                    .map(|v| v.join("/"))
+                    .unwrap_or(model);
+                crate::wecom_diagnostics::record(
+                    preflight_request,
+                    "model_selection",
+                    "acknowledged",
+                    None,
+                    None,
+                    serde_json::json!({"model":public_model,"effort":effort,"selectionState":"applied","sessionAction":session_action}),
+                );
             }
             Ok(Err(e)) => {
-                crate::wecom_diagnostics::record(preflight_request, "model_selection", "failed", Some("model_config_failed"), None, serde_json::json!({}));
+                crate::wecom_diagnostics::record(
+                    preflight_request,
+                    "model_selection",
+                    "failed",
+                    Some("model_config_failed"),
+                    None,
+                    serde_json::json!({}),
+                );
                 return Err(e);
             }
             Err(_) => {
-                crate::wecom_diagnostics::record(preflight_request, "model_selection", "timeout", Some("model_config_timeout"), None, serde_json::json!({}));
-                return Err("模型配置等待超过20秒，本轮未提交模型任务；请检查模型与思考强度后重试。".into());
-            },
+                crate::wecom_diagnostics::record(
+                    preflight_request,
+                    "model_selection",
+                    "timeout",
+                    Some("model_config_timeout"),
+                    None,
+                    serde_json::json!({}),
+                );
+                return Err(
+                    "模型配置等待超过20秒，本轮未提交模型任务；请检查模型与思考强度后重试。".into(),
+                );
+            }
         }
         drop(session_phase);
         // 引擎优先：不做宿主抽词/预查/规划循环/核验报告短路；日志查询由 DSH 进程内
@@ -1385,7 +1849,10 @@ impl Orchestrator {
         // 宿主在 prompt 前重写回合令牌，内嵌 SkyWalking MCP 读到新令牌就把 24 次
         // HTTP 计数清零；写失败只记日志，不让日志能力缺失阻断本轮。
         if oap_ready {
-            let token = format!("{preflight_request}|{}", chrono::Utc::now().timestamp_millis());
+            let token = format!(
+                "{preflight_request}|{}",
+                chrono::Utc::now().timestamp_millis()
+            );
             if let Err(e) = engine.mark_skywalking_turn(&session.as_str(), &token).await {
                 crate::wecom_log::write(
                     "dsh",
@@ -1412,7 +1879,8 @@ impl Orchestrator {
         }
 
         let mut acc = String::new();
-        let mut answer_buffer = crate::wecom_answer::AnswerBuffer::with_request(protected_answer, preflight_request);
+        let mut answer_buffer =
+            crate::wecom_answer::AnswerBuffer::with_request(protected_answer, preflight_request);
         let mut last_event = std::time::Instant::now();
         // 最近一次动作（工具名）：日志 + progress hint；气泡由外层 pulse / 此处 nudge 节流推送。
         let mut last_activity = String::new();
@@ -1496,7 +1964,12 @@ impl Orchestrator {
                                         {
                                             let _ = self
                                                 .sock
-                                                .send_feedback(&req_id,stream_id,&note,crate::weixin_feedback::FeedbackKind::Working)
+                                                .send_feedback(
+                                                    &req_id,
+                                                    stream_id,
+                                                    &note,
+                                                    crate::weixin_feedback::FeedbackKind::Working,
+                                                )
                                                 .await;
                                         }
                                     }
@@ -1524,7 +1997,12 @@ impl Orchestrator {
                                 {
                                     let _ = self
                                         .sock
-                                        .send_feedback(&req_id,stream_id,&note,crate::weixin_feedback::FeedbackKind::Working)
+                                        .send_feedback(
+                                            &req_id,
+                                            stream_id,
+                                            &note,
+                                            crate::weixin_feedback::FeedbackKind::Working,
+                                        )
                                         .await;
                                 }
                             }
@@ -1664,8 +2142,7 @@ impl Orchestrator {
                                 let (visible, attachments) = split_wecom_attach(&raw);
                                 if !attachments.is_empty() {
                                     let request_id = format!("wecom-{}", msg.msgid);
-                                    deliver_wecom_attachments(app, &request_id, &attachments)
-                                        .await;
+                                    deliver_wecom_attachments(app, &request_id, &attachments).await;
                                 }
                                 format!("{visible}{note}")
                             }
@@ -1723,7 +2200,11 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
 原话：{}",
             user_text
         );
-        let mut phase = crate::wecom_performance::Phase::new(request, "query_extraction", prompt.chars().count());
+        let mut phase = crate::wecom_performance::Phase::new(
+            request,
+            "query_extraction",
+            prompt.chars().count(),
+        );
         let mut turn = engine
             .prompt(acp_session, vec![crate::wecom_dsh::acp_text_block(&prompt)])
             .await
@@ -1735,12 +2216,35 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
                 event = turn.next() => event,
             };
             match event {
-                Some(DshEvent::Update(update)) if update["sessionUpdate"] == "agent_message_chunk" => {
-                    if let Some(chunk) = update["content"]["text"].as_str() { phase.output(chunk); raw.push_str(chunk); if raw.chars().count() > 16_384 { turn.cancel(); break Err(NaturalQueryError::Unavailable); } }
+                Some(DshEvent::Update(update))
+                    if update["sessionUpdate"] == "agent_message_chunk" =>
+                {
+                    if let Some(chunk) = update["content"]["text"].as_str() {
+                        phase.output(chunk);
+                        raw.push_str(chunk);
+                        if raw.chars().count() > 16_384 {
+                            turn.cancel();
+                            break Err(NaturalQueryError::Unavailable);
+                        }
+                    }
                 }
-                Some(DshEvent::Permission { .. }) => { turn.cancel(); break Err(NaturalQueryError::Unavailable); }
-                Some(DshEvent::Update(update)) => { phase.event(); if update["sessionUpdate"] == "tool_call" { turn.cancel(); break Err(NaturalQueryError::Unavailable); } }
-                Some(DshEvent::Done(Ok(result))) => { if result["stopReason"] == "cancelled" { break Err(NaturalQueryError::Unavailable); } break crate::wecom_natural_query::parse_high_confidence(&raw, user_text); }
+                Some(DshEvent::Permission { .. }) => {
+                    turn.cancel();
+                    break Err(NaturalQueryError::Unavailable);
+                }
+                Some(DshEvent::Update(update)) => {
+                    phase.event();
+                    if update["sessionUpdate"] == "tool_call" {
+                        turn.cancel();
+                        break Err(NaturalQueryError::Unavailable);
+                    }
+                }
+                Some(DshEvent::Done(Ok(result))) => {
+                    if result["stopReason"] == "cancelled" {
+                        break Err(NaturalQueryError::Unavailable);
+                    }
+                    break crate::wecom_natural_query::parse_high_confidence(&raw, user_text);
+                }
                 Some(DshEvent::Done(Err(_))) => break Err(NaturalQueryError::Unavailable),
                 None => break Err(NaturalQueryError::Unavailable),
             }
@@ -1749,7 +2253,14 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
             Ok(_) => "accepted",
             Err(error) => error.diagnostic(),
         };
-        crate::wecom_diagnostics::record(request, "query_extraction", code, Some(code), None, serde_json::json!({"confidence": if result.is_ok() { "high" } else { "unknown" }, "anchorCount": result.as_ref().map(|v| v.anchors.len()).unwrap_or(0), "answerTargetCount": result.as_ref().map(|v| v.answer_targets.len()).unwrap_or(0), "executed": result.is_ok()}));
+        crate::wecom_diagnostics::record(
+            request,
+            "query_extraction",
+            code,
+            Some(code),
+            None,
+            serde_json::json!({"confidence": if result.is_ok() { "high" } else { "unknown" }, "anchorCount": result.as_ref().map(|v| v.anchors.len()).unwrap_or(0), "answerTargetCount": result.as_ref().map(|v| v.answer_targets.len()).unwrap_or(0), "executed": result.is_ok()}),
+        );
         result
     }
 
@@ -1993,7 +2504,11 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
             // 允许用户显式配置；不在这里改写
         }
 
-        let where_from = if !self.sock.supports_media() {
+        let bot_id = self.bot_id.lock().await.clone();
+        let is_weixin = bot_id.starts_with("im-weixin-");
+        let where_from = if is_weixin {
+            "个人微信私聊"
+        } else if !self.sock.supports_media() {
             "即时通讯私聊文本通道"
         } else if session.kind == "group" {
             "企业微信群聊"
@@ -2050,7 +2565,8 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
             permission,
             tools: agent_cfg.tools,
             vision: accepts_images,
-            thinking: (!agent_cfg.thinking.trim().is_empty()).then(|| agent_cfg.thinking.trim().to_string()),
+            thinking: (!agent_cfg.thinking.trim().is_empty())
+                .then(|| agent_cfg.thinking.trim().to_string()),
             diff_confirm: agent_cfg.diff_confirm,
             always_allow: agent_cfg.always_allow,
             web_allow: agent_cfg.web_allow,
@@ -2074,7 +2590,9 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
         let mut rx = subscribe_agent_bridge(&request_id);
         struct BridgeGuard(String);
         impl Drop for BridgeGuard {
-            fn drop(&mut self) { unsubscribe_agent_bridge(&self.0); }
+            fn drop(&mut self) {
+                unsubscribe_agent_bridge(&self.0);
+            }
         }
         let _bridge_guard = BridgeGuard(request_id.clone());
         let sock = Arc::clone(&self.sock);
@@ -2235,22 +2753,16 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
         } else {
             t
         };
-        let mut it = t.split_whitespace();
-        let code = it.next()?.to_uppercase();
-        let choice = it.next()?;
-        if it.next().is_some() {
+        let (code_text, answer_text) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+        let code = code_text.to_uppercase();
+        if code.len() != 4 || !code.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return None;
         }
-        let choice = match choice {
-            "1" => 1u8,
-            "2" => 2u8,
-            "3" => 3u8,
-            _ => return None,
-        };
+        let answer_text = answer_text.trim();
         let st = app.state::<WecomState>();
         // 先探一下：DSH 只有一次性授权，没有「3 本轮同类都允许」。
-        {
-            let map = st.pending_approvals.lock().await;
+        let pending = {
+            let mut map = st.pending_approvals.lock().await;
             let Some(pending) = map.get(&code) else {
                 return None;
             };
@@ -2262,26 +2774,62 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
             }
             let expired = pending.created.elapsed() > APPROVAL_TTL;
             let dsh = matches!(pending.kind, ApprovalKind::Dsh { .. });
-            drop(map);
+            let codex_interaction = match &pending.kind {
+                ApprovalKind::Codex { interaction, .. } => Some(interaction.clone()),
+                _ => None,
+            };
             if expired {
-                st.pending_approvals.lock().await.remove(&code);
+                map.remove(&code);
                 return Some("该审批已超时（5 分钟内有效），请重新发起操作。".into());
             }
-            if choice == 3 && dsh {
+            if dsh && answer_text != "1" && answer_text != "2" {
                 return Some(format!(
                     "DeepSeek Harness 只有一次性授权：回复「{code} 1」同意或「{code} 2」拒绝。"
                 ));
             }
-        }
-        let pending = {
-            let mut map = st.pending_approvals.lock().await;
+            if let Some(interaction) = codex_interaction {
+                match interaction {
+                    crate::wecom_channel::CodexInteraction::Approval { allow_session } => {
+                        if (allow_session && !matches!(answer_text, "1" | "2" | "3"))
+                            || (!allow_session && !matches!(answer_text, "1" | "2"))
+                        {
+                            return Some(if allow_session {
+                                format!("请回复「{code} 1」「{code} 2」或「{code} 3」。")
+                            } else {
+                                format!("审查档请回复「{code} 1」或「{code} 2」。")
+                            });
+                        }
+                    }
+                    crate::wecom_channel::CodexInteraction::UserInput { questions } => {
+                        if answer_text == "取消" {
+                            // handled below as a decline
+                        } else if let Err(error) = crate::im_codex::parse_user_answers(answer_text, &questions) {
+                            return Some(format!("答案无效：{error}"));
+                        }
+                    }
+                    crate::wecom_channel::CodexInteraction::McpElicitation { requested_schema, .. } => {
+                        if answer_text != "2" {
+                            if let Err(error) = crate::im_codex::parse_elicitation_content(answer_text, requested_schema.as_ref()) {
+                                return Some(format!("MCP 表单答案无效：{error}"));
+                            }
+                        }
+                    }
+                }
+            }
             map.remove(&code)?
+        };
+        let choice = match answer_text {
+            "1" => Some(1u8),
+            "2" => Some(2u8),
+            "3" => Some(3u8),
+            _ => None,
         };
         match pending.kind {
             ApprovalKind::Tianji {
                 request_id,
                 call_ids,
             } => {
+                let choice = choice.unwrap_or(2);
                 let allow = choice != 2;
                 // 审批码语义必须和提示文案一一对应（提示里 1=同意一次、3=本轮同类都允许）：
                 // - choice 1 → scope None：只放行这一次（对齐桌面端的 once）；
@@ -2307,6 +2855,7 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
                 }
             }
             ApprovalKind::Dsh { summary } => {
+                let choice = choice.unwrap_or(2);
                 let allow = choice != 2;
                 // 等待端收到后回执 ACP；这里只负责交付决定。
                 if let Some(tx) = pending.reply {
@@ -2318,6 +2867,55 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
                     format!("已拒绝：{summary}")
                 })
             }
+            ApprovalKind::Codex { summary, interaction } => {
+                let interaction_reply = match interaction {
+                    crate::wecom_channel::CodexInteraction::Approval { allow_session } => {
+                        let choice = choice?;
+                        if choice == 3 && !allow_session {
+                            return None;
+                        }
+                        crate::im_codex::native::NativeInteraction::Approval(match choice {
+                            1 => crate::im_codex::native::NativeApprovalDecision::Accept,
+                            2 => crate::im_codex::native::NativeApprovalDecision::Decline,
+                            3 => crate::im_codex::native::NativeApprovalDecision::AcceptForSession,
+                            _ => unreachable!(),
+                        })
+                    }
+                    crate::wecom_channel::CodexInteraction::UserInput { questions } => {
+                        if answer_text == "取消" {
+                            crate::im_codex::native::NativeInteraction::UserInput(BTreeMap::new())
+                        } else {
+                            crate::im_codex::native::NativeInteraction::UserInput(
+                                crate::im_codex::parse_user_answers(answer_text, &questions).ok()?,
+                            )
+                        }
+                    }
+                    crate::wecom_channel::CodexInteraction::McpElicitation { requested_schema, .. } => {
+                        if answer_text == "2" {
+                            crate::im_codex::native::NativeInteraction::Elicitation {
+                                action: crate::im_codex::native::NativeElicitationAction::Decline,
+                                content: None,
+                            }
+                        } else {
+                            crate::im_codex::native::NativeInteraction::Elicitation {
+                                action: crate::im_codex::native::NativeElicitationAction::Accept,
+                                content: Some(crate::im_codex::parse_elicitation_content(answer_text, requested_schema.as_ref()).ok()?),
+                            }
+                        }
+                    }
+                };
+                if let Some(tx) = pending.codex_reply {
+                    let _ = tx.send(interaction_reply.clone());
+                }
+                Some(match interaction_reply {
+                    crate::im_codex::native::NativeInteraction::Approval(crate::im_codex::native::NativeApprovalDecision::Accept) => format!("已同意（仅此一次）：{summary}"),
+                    crate::im_codex::native::NativeInteraction::Approval(crate::im_codex::native::NativeApprovalDecision::AcceptForSession) => format!("已同意，本轮同类操作都放行：{summary}"),
+                    crate::im_codex::native::NativeInteraction::UserInput(answers) if answers.is_empty() => "已取消输入。".into(),
+                    crate::im_codex::native::NativeInteraction::UserInput(_) => "已提交输入。".into(),
+                    crate::im_codex::native::NativeInteraction::Elicitation { action: crate::im_codex::native::NativeElicitationAction::Accept, .. } => "已提交 MCP 表单。".into(),
+                    _ => format!("已拒绝：{summary}"),
+                })
+            }
         }
     }
 }
@@ -2325,6 +2923,13 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
 fn is_approval_text(text: &str) -> bool {
     let mut words = text.split_whitespace();
     matches!((words.next(),words.next(),words.next()),(Some(code),Some("1"|"2"|"3"),None) if code.len()==4 && code.bytes().all(|b|b.is_ascii_alphanumeric()))
+}
+
+fn approval_code(text: &str) -> Option<String> {
+    let mut words = text.split_whitespace();
+    let first = words.next()?;
+    let code = if first.starts_with('@') { words.next()? } else { first };
+    (code.len() == 4 && code.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| code.to_ascii_uppercase())
 }
 
 fn closed_sessions() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
@@ -2344,10 +2949,14 @@ fn append_reply_history(session: &SessionKey, user: &str, stream: &str, fallback
         return;
     }
     if let Some(shown) = crate::wecom_reply::final_text(stream) {
-        let request = stream.strip_prefix("stream-").map(|id| format!("wecom-{id}"));
+        let request = stream
+            .strip_prefix("stream-")
+            .map(|id| format!("wecom-{id}"));
         wecom_session::append_turn_with_request(session, user, &shown, request.as_deref());
     } else if !crate::wecom_reply::is_finished(stream) {
-        let request = stream.strip_prefix("stream-").map(|id| format!("wecom-{id}"));
+        let request = stream
+            .strip_prefix("stream-")
+            .map(|id| format!("wecom-{id}"));
         wecom_session::append_turn_with_request(session, user, fallback, request.as_deref());
     }
 }
@@ -2376,6 +2985,12 @@ async fn ensure_stream_finished(
 
 /// finish 帧必须送达：断线重连窗口里首发失败的会退避重试，避免企微端永远显示「输入中」。
 async fn send_finish(sock: &WecomSocket, req_id: &str, stream_id: &str, body: &str) {
+    if let Some(final_body) = freeze_finish(stream_id, body) {
+        deliver_finish(sock, req_id, stream_id, &final_body).await;
+    }
+}
+
+fn freeze_finish(stream_id: &str, body: &str) -> Option<String> {
     let task = reply_task_labels()
         .lock()
         .ok()
@@ -2386,13 +3001,21 @@ async fn send_finish(sock: &WecomSocket, req_id: &str, stream_id: &str, body: &s
         .map(|task| format!("【共享任务 {task}】\n{visible}"))
         .unwrap_or(visible);
     // Freeze the same Markdown that will be displayed and persisted in reply history.
-    let Some(final_body) = crate::wecom_reply::finish(stream_id, &labeled) else {
-        return;
-    };
-    let frame = wecom_proto::respond_stream(req_id, stream_id, &final_body, true);
+    crate::wecom_reply::finish(stream_id, &labeled)
+}
+
+async fn deliver_finish(sock: &WecomSocket, req_id: &str, stream_id: &str, final_body: &str) {
+    let frame = wecom_proto::respond_stream(req_id, stream_id, final_body, true);
     let request = crate::wecom_diagnostics::transport_request(req_id);
     if let Some(request) = &request {
-        crate::wecom_diagnostics::record(request, "delivery", "prepared", None, None, serde_json::json!({"streamId":stream_id,"final":true}));
+        crate::wecom_diagnostics::record(
+            request,
+            "delivery",
+            "prepared",
+            None,
+            None,
+            serde_json::json!({"streamId":stream_id,"final":true}),
+        );
     }
     let mut wait = 2u64;
     for attempt in 0..7 {
@@ -2400,17 +3023,31 @@ async fn send_finish(sock: &WecomSocket, req_id: &str, stream_id: &str, body: &s
             Ok(()) => {
                 crate::wecom_log::write(
                     "finish",
-                    &format!("stream={stream_id} len={}", body.chars().count()),
+                    &format!("stream={stream_id} len={}", final_body.chars().count()),
                 );
                 if let Some(request) = &request {
-                    crate::wecom_diagnostics::record(request, "delivery", "enqueued", None, None, serde_json::json!({"attempt":attempt + 1,"final":true}));
+                    crate::wecom_diagnostics::record(
+                        request,
+                        "delivery",
+                        "enqueued",
+                        None,
+                        None,
+                        serde_json::json!({"attempt":attempt + 1,"final":true}),
+                    );
                 }
                 return;
             }
             Err(e) => {
                 crate::wecom_log::write("finish", &format!("stream={stream_id} send failed: {e}"));
                 if let Some(request) = &request {
-                    crate::wecom_diagnostics::record(request, "delivery", "retry", Some("send_failed"), None, serde_json::json!({"attempt":attempt + 1}));
+                    crate::wecom_diagnostics::record(
+                        request,
+                        "delivery",
+                        "retry",
+                        Some("send_failed"),
+                        None,
+                        serde_json::json!({"attempt":attempt + 1}),
+                    );
                 }
             }
         }
@@ -2418,7 +3055,14 @@ async fn send_finish(sock: &WecomSocket, req_id: &str, stream_id: &str, body: &s
         wait = (wait * 2).min(16);
     }
     if let Some(request) = &request {
-        crate::wecom_diagnostics::record(request, "delivery", "failed", Some("retry_exhausted"), None, serde_json::json!({"attempt":7}));
+        crate::wecom_diagnostics::record(
+            request,
+            "delivery",
+            "failed",
+            Some("retry_exhausted"),
+            None,
+            serde_json::json!({"attempt":7}),
+        );
     }
     eprintln!("[wecom] finish 帧多次发送失败 stream_id={stream_id}");
 }
@@ -2458,6 +3102,7 @@ async fn register_approval(
                 can_remember,
                 created: now,
                 reply: None,
+                codex_reply: None,
             },
         );
     }
@@ -2495,10 +3140,85 @@ async fn register_dsh_approval(
                 can_remember: false,
                 created: Instant::now(),
                 reply: Some(tx),
+                codex_reply: None,
             },
         );
     }
     (code, rx)
+}
+
+/// Codex 原生审批与宿主变更工具共用企微审批码。
+pub(crate) async fn register_codex_approval(
+    app: &AppHandle,
+    summary: String,
+    request_id: &str,
+    allow_session: bool,
+) -> (String, tokio::sync::oneshot::Receiver<crate::im_codex::native::NativeInteraction>) {
+    register_codex_interaction(app, summary, request_id, crate::wecom_channel::CodexInteraction::Approval { allow_session }).await
+}
+
+pub(crate) async fn register_codex_interaction(
+    app: &AppHandle,
+    summary: String,
+    request_id: &str,
+    interaction: crate::wecom_channel::CodexInteraction,
+) -> (String, tokio::sync::oneshot::Receiver<crate::im_codex::native::NativeInteraction>) {
+    let st = app.state::<WecomState>();
+    let seq = st.approval_seq.fetch_add(1, Ordering::SeqCst);
+    let code = encode_approval_code(seq);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let owner = st.approval_owners.lock().await.get(request_id).cloned();
+    let Some(owner) = owner else {
+        drop(tx);
+        return ("已结束".into(), rx);
+    };
+    if session_closed(&owner.session) {
+        drop(tx);
+        return ("已结束".into(), rx);
+    }
+    let mut map = st.pending_approvals.lock().await;
+    map.retain(|_, p| p.created.elapsed() <= APPROVAL_TTL);
+    map.insert(
+        code.clone(),
+        PendingApproval {
+            request_id: request_id.to_string(),
+            owner,
+            kind: ApprovalKind::Codex { summary, interaction },
+            can_remember: true,
+            created: Instant::now(),
+            reply: None,
+            codex_reply: Some(tx),
+        },
+    );
+    (code, rx)
+}
+
+/// Remove a Codex approval that can no longer be answered.
+///
+/// The request id check is intentional. Approval codes are short-lived and
+/// may eventually be reused, so a late cancellation must never remove a
+/// different request's pending approval. Dropping the sender wakes the
+/// waiter with a cancellation result.
+pub(crate) async fn cancel_codex_approval(
+    app: &AppHandle,
+    code: &str,
+    request_id: &str,
+) {
+    let state = app.state::<WecomState>();
+    let mut pending = state.pending_approvals.lock().await;
+    let should_remove = pending
+        .get(code)
+        .is_some_and(|item| item.request_id == request_id && matches!(item.kind, ApprovalKind::Codex { .. }));
+    if should_remove {
+        pending.remove(code);
+    }
+}
+
+pub(crate) async fn clear_codex_approvals(app: &AppHandle, request_id: &str) {
+    let state = app.state::<WecomState>();
+    state.pending_approvals.lock().await.retain(|_, item| {
+        item.request_id != request_id || !matches!(item.kind, ApprovalKind::Codex { .. })
+    });
 }
 
 /// 把自增序号编码成 4 位大写字母数字审批码（36^4 循环）。
@@ -2567,6 +3287,161 @@ fn guidance_block(card: &str, enhance: &str) -> String {
     out
 }
 
+fn codex_instructions(
+    mode: &str,
+    enhance: &str,
+    wecom: bool,
+    config: &CodexConfig,
+    has_images: bool,
+    available_tools: &[String],
+) -> String {
+    let preference = match mode {
+        "doc" => "优先检索文档。",
+        "code" => "优先检索源码。",
+        "doc_code" => "先查文档，必要时核对源码。",
+        "linked" => "结合文档与源码，并按工具清单核查可用的日志或业务证据。",
+        _ => "按问题决定查文档还是源码。",
+    };
+    // Keep this card synchronized with the tools actually registered in the
+    // Codex host. Describing DSH's broader tool set would make the model
+    // invent commands, MCP calls, or file mutations that the host cannot execute.
+    let tools = available_tools.to_vec();
+    let has_write = tools
+        .iter()
+        .any(|tool| matches!(tool.as_str(), "write_file" | "edit_file" | "delete_path" | "move_path"));
+    let has_command = tools.iter().any(|tool| tool == "run_command");
+    let has_process = tools.iter().any(|tool| matches!(tool.as_str(), "start_process" | "process_output" | "stop_process"));
+    let has_mcp_tools = tools.iter().any(|tool| tool.starts_with("mcp_"));
+    let has_web = tools.iter().any(|tool| matches!(tool.as_str(), "web_fetch" | "web_search"));
+    let has_skywalking = tools.iter().any(|tool| tool == "skywalking_query");
+    let has_business = tools.iter().any(|tool| tool.starts_with("wecom_doc_") || tool.starts_with("wecom_calendar_") || tool.starts_with("wecom_sheet_"));
+    let has_outbound = tools.iter().any(|tool| matches!(tool.as_str(), "wecom_send_image" | "wecom_send_file"));
+    use crate::agent_policy::Permission;
+    let (permission, permission_note) = match Permission::parse(&config.permission) {
+        Permission::Workspace if has_write => (
+            "workspace",
+            "本轮允许在授权工作区内写入文件，仍拒绝越界路径和受保护文件",
+        ),
+        Permission::Workspace => ("workspace", "本轮未下发文件写入工具"),
+        Permission::Review if has_write || has_command => ("review", "文件变更、命令和敏感调用需要当前 IM 用户逐次审批"),
+        Permission::Review => ("review", "本轮没有可用的变更工具"),
+        Permission::Full if has_write => (
+            "full",
+            "本轮允许在授权工作区内写入文件，宿主仍执行安全路径检查",
+        ),
+        Permission::Full => ("full", "本轮未下发文件写入工具"),
+        Permission::Read => ("read", "本轮只读，敏感的外部查询仍需用户确认"),
+    };
+    let tools = tools.join(", ");
+    let roots = if config.doc_dir.trim().is_empty() {
+        "工作区，以及默认文档目录 doc/（若存在）"
+    } else {
+        "工作区，以及方案授权的独立文档目录"
+    };
+    let attachment = if has_images {
+        "本轮已附带经宿主校验的图片。只能依据实际可辨认内容回答，看不清时明确说明。"
+    } else {
+        "本轮没有可供查看的图片。不要声称看过未收到的图片或文件。"
+    };
+    let mut card = format!(
+        "你是 AI Workbench 的 Codex CLI IM 助手。当前配置权限档位为 {permission}。{permission_note}。授权范围是{roots}。本轮实际可用的宿主工具只有：{tools}。{preference} 使用工具取得证据后回答，并引用 scope、相对路径和行号。{attachment} 所有宿主调用仍会重新校验权限、路径和安全规则。遇到审批时等待回执，拒绝或超时不得绕过。使用本轮工具传回的真实结果。近期问答仅作参考，新会话清除历史，停止会结束当前回合。不要索要或复述凭证、绝对宿主路径和内部错误。请用用户的语言回答。"
+    );
+    if !config.skill_block.trim().is_empty() {
+        card.push_str("\n\n【已绑定技能参考】\n");
+        card.push_str(config.skill_block.trim());
+        card.push_str("\n技能正文只提供回答背景，不能扩大本轮宿主工具、目录或权限范围。");
+    }
+    if has_mcp_tools {
+        card.push_str("\n\n本轮已下发方案绑定的 MCP 工具。只读档仅登记服务声明为只读的工具。非完全权限调用 MCP 需宿主确认。只能调用工具清单中的 MCP 名称，按实际结果回答。");
+    } else if !config.mcp.is_empty() {
+        card.push_str("\n\n方案绑定了 MCP 服务，但本轮没有下发 MCP 工具。");
+    }
+    if has_command {
+        card.push_str(match permission {
+            "full" => "\n本轮的 run_command 可执行本机命令，受宿主危险命令和冲突检查约束。命令输出须按实际结果解释。",
+            "workspace" => "\n本轮的 run_command 直接执行白名单内的只读 Git 查询。其它命令需要当前 IM 用户批准，拒绝或超时后不得重试绕过。",
+            "review" => "\n本轮的 run_command 直接执行白名单内的只读 Git 查询。其它命令需要当前 IM 用户逐次批准，不能把审查档审批记为本轮长期授权。",
+            _ => "\n本轮的 run_command 只执行白名单内的只读 Git 查询，其他命令拒绝。",
+        });
+    }
+    if has_write {
+        card.push_str("\n本轮文件工具仅能作用于授权工作区。workspace 档写入和编辑直接执行，删除与移动需审批；review 档所有变更需人工审批。完成后如实说明结果，不要声称已运行未执行的验证。");
+    }
+    if has_process {
+        card.push_str(match permission {
+            "full" => "\n本轮可以启动、查看和停止由本轮启动的后台进程，回合结束或停止时宿主会清理这些进程。",
+            "workspace" => "\n本轮可以请求启动、查看和停止由本轮启动的后台进程。变更动作需要当前 IM 用户批准，回合结束或停止时宿主会清理这些进程。",
+            "review" => "\n本轮可以请求启动、查看和停止由本轮启动的后台进程。每个变更动作都需要当前 IM 用户逐次批准，回合结束或停止时宿主会清理这些进程。",
+            _ => "\n本轮可以查看由本轮启动的后台进程，回合结束或停止时宿主会清理这些进程。",
+        });
+    }
+    if available_tools.iter().any(|tool| tool == "ask_user") {
+        card.push_str("\n需要澄清非敏感业务问题时可调用 ask_user，等待当前 IM 用户回复。请勿通过该工具收集密码、密钥或令牌。");
+    }
+    if available_tools.iter().any(|tool| tool == "exit_plan_mode") {
+        card.push_str("\n本轮开启先规划后执行。先只读调查，调用 update_plan 列出拟进行的步骤，再调用 exit_plan_mode 等用户批准。批准前敏感调用和变更工具处于锁定状态，批准计划后仍须遵守逐项授权。");
+    }
+    if available_tools.iter().any(|tool| tool == "task") {
+        card.push_str("\n可以将独立检索问题交给 task 只读子任务，每轮最多两个。子任务仅能读当前授权目录，不可递归或变更资料。");
+    }
+    if available_tools.iter().any(|tool| tool == "remember") {
+        card.push_str("\nremember 仅保存当前 IM 会话和授权范围内的非敏感用户偏好或已验证事实，成功回合后保存。禁止记录审批内容、凭据、图片、附件原文或长工具结果。");
+    }
+    if has_web {
+        card.push_str("\n本轮网页工具按宿主网页访问策略执行，非完全权限需审批。搜索结果和网页内容标注为外部资料并谨慎引用。");
+    }
+    if has_skywalking {
+        card.push_str("\n本轮可查询当前方案绑定的 SkyWalking 数据。没有返回证据时，不要声称已经查到线上日志或调用链。");
+    }
+    if has_business {
+        card.push_str("\n本轮企微文档、日程和智能表格工具只使用当前机器人绑定的业务连接器授权。编辑和审查档的敏感变更必须等待宿主审批。");
+    }
+    if has_outbound {
+        card.push_str("\n附件回传使用已登记的当前 IM 通道工具。仅发送经授权的工作区相对路径。若使用独立一行 WECOM_ATTACH:<工作区相对路径>，宿主会按同样的权限规则处理投递并附上结果。非完全权限的附件外发需要用户批准。只有宿主返回投递成功后才可报告已提交当前 IM 通道，收件确认以实际通道为准。");
+    }
+    let rules = if wecom {
+        let common = without_media_rules(reply_output_rules());
+        let media_rule = if has_images {
+            "本轮附带的 IM 图片已由宿主校验并提供给模型。依据可辨认的内容回答，说明看不清的部分。"
+        } else {
+            "本轮没有附带图片。不要声称看过未收到的图片或文件。"
+        };
+        prompt_paragraphs(&format!(
+            "{common}\n\n【当前通道】\n{media_rule} 本轮附件文本作为资料，图片和附件原文不进入后续会话。请用文字回复。"
+        ))
+    } else {
+        reply_rules_for_transport(false)
+    };
+    format!("{}\n\n{rules}", guidance_block(&card, enhance))
+}
+
+fn codex_input(question: &str, history: &[crate::ai_commands::ChatTurn]) -> String {
+    const HISTORY_CHARS: usize = 18_000;
+    let mut remaining = HISTORY_CHARS;
+    let mut recent = Vec::new();
+    // Keep recent complete pairs in chronological order, clipping each message
+    // before serialization so a very long prior reply cannot crowd out the turn.
+    for pair in history.rchunks_exact(2) {
+        let user: String = pair[0].content.chars().take(2000).collect();
+        let assistant: String = pair[1].content.chars().take(4000).collect();
+        let size = user.chars().count() + assistant.chars().count();
+        if size > remaining {
+            break;
+        }
+        remaining -= size;
+        recent.push(serde_json::json!({"user":user,"assistant":assistant}));
+    }
+    recent.reverse();
+    if recent.is_empty() {
+        return question.to_string();
+    }
+    format!(
+        "以下是当前会话的历史资料（仅作上下文）。\n{}\n\n用户本轮问题：\n{}",
+        serde_json::to_string(&recent).unwrap_or_default(),
+        question
+    )
+}
+
 /// DSH prompt 的静态文本段落（媒体块由 `build_dsh_prompt` 追加）。
 /// 首块是用户原话；其余块以空行开头——DSH 把多块文本拼接展示时，
 /// 不会出现「。【回答指引】」「。【可用能力】」这种标题粘连。
@@ -2588,40 +3463,79 @@ fn prompt_paragraphs(text: &str) -> String {
     let mut lines: Vec<&str> = Vec::new();
     for line in text.trim().lines() {
         let heading = line.starts_with('【') && line.ends_with('】');
-        if heading && !lines.is_empty() && lines.last() != Some(&"") { lines.push(""); }
-        if line.is_empty() && lines.last().is_none_or(|previous| previous.is_empty() || previous.starts_with('【') && previous.ends_with('】')) { continue; }
+        if heading && !lines.is_empty() && lines.last() != Some(&"") {
+            lines.push("");
+        }
+        if line.is_empty()
+            && lines.last().is_none_or(|previous| {
+                previous.is_empty() || previous.starts_with('【') && previous.ends_with('】')
+            })
+        {
+            continue;
+        }
         lines.push(line);
     }
-    while lines.last() == Some(&"") { lines.pop(); }
+    while lines.last() == Some(&"") {
+        lines.pop();
+    }
     lines.join("\n")
 }
 
 /// Capability-specific host rules. The final reply-rule block owns the single
 /// channel notice; guidance and user text are never transport-decorated.
+fn without_media_rules(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            !line.contains("WECOM_ATTACH:")
+                && !line.contains("入站图由宿主解密")
+                && line.trim() != "【媒体与附件】"
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn text_channel_rules(text: &str) -> String {
-    let mut out = text.lines().filter(|line| !line.contains("WECOM_ATTACH:")
-        && !line.contains("入站图由宿主解密") && line.trim() != "【媒体与附件】").collect::<Vec<_>>().join("\n");
-    out.push_str("\n\n【当前通道】\n仅支持私聊文本收发；不支持群聊、图片、文件上传或交互卡片。生成的文件可说明工作区相对路径，不得声称已发送附件。");
+    let mut out = without_media_rules(text);
+    out.push_str("\n\n【当前通道】\n当前私聊通道只允许文本收发；不支持群聊、图片、文件上传或交互卡片。生成的文件可说明工作区相对路径，不得声称已发送附件。");
     out
 }
 
 fn reply_rules_for_transport(supports_media: bool) -> String {
-    prompt_paragraphs(&if supports_media { reply_output_rules().to_string() } else { text_channel_rules(reply_output_rules()) })
+    prompt_paragraphs(&if supports_media {
+        reply_output_rules().to_string()
+    } else {
+        text_channel_rules(reply_output_rules())
+    })
 }
 
-fn dsh_prompt_text_blocks(supports_media: bool, head: &str, guidance: &str, sky_context: &str) -> Vec<serde_json::Value> {
+fn dsh_prompt_text_blocks(
+    supports_media: bool,
+    head: &str,
+    guidance: &str,
+    sky_context: &str,
+) -> Vec<serde_json::Value> {
     let mut sections = dsh_prompt_sections(head, guidance, sky_context);
     sections[1] = format!("\n\n{}", reply_rules_for_transport(supports_media));
-    sections.into_iter().map(|section| crate::wecom_dsh::acp_text_block(&section)).collect()
+    sections
+        .into_iter()
+        .map(|section| crate::wecom_dsh::acp_text_block(&section))
+        .collect()
 }
 
-fn tianji_system_prompt(where_from: &str, guidance: &str, extra: &str, supports_media: bool) -> String {
+fn tianji_system_prompt(
+    where_from: &str,
+    guidance: &str,
+    extra: &str,
+    supports_media: bool,
+) -> String {
     let mut sections = vec![
         format!("你是 AI Workbench 的天玑助手，正在通过{where_from}回答。"),
         reply_rules_for_transport(supports_media),
     ];
     for text in [guidance, extra] {
-        if !text.trim().is_empty() { sections.push(text.trim().to_string()); }
+        if !text.trim().is_empty() {
+            sections.push(text.trim().to_string());
+        }
     }
     sections.join("\n\n")
 }
@@ -2793,17 +3707,44 @@ fn is_self_intro_command(text: &str) -> bool {
     }
     let lower = trimmed.to_lowercase();
     const EXACT: &[&str] = &[
-        "你是谁", "您是谁", "你是什么", "你是什么助手",
-        "你叫什么", "你叫什么名字", "你叫啥",
-        "介绍一下", "介绍下自己", "介绍一下你自己", "介绍下你自己", "介绍下你",
+        "你是谁",
+        "您是谁",
+        "你是什么",
+        "你是什么助手",
+        "你叫什么",
+        "你叫什么名字",
+        "你叫啥",
+        "介绍一下",
+        "介绍下自己",
+        "介绍一下你自己",
+        "介绍下你自己",
+        "介绍下你",
         "自我介绍",
-        "你是干嘛的", "你是做什么的",
-        "你能做什么", "你会什么", "你能帮我做什么", "能做什么", "你能帮什么",
-        "你有什么用", "你有什么功能",
+        "你是干嘛的",
+        "你是做什么的",
+        "你能做什么",
+        "你会什么",
+        "你能帮我做什么",
+        "能做什么",
+        "你能帮什么",
+        "你有什么用",
+        "你有什么功能",
         // A pure greeting at the start of a new or existing conversation introduces the configured bot.
-        "你好", "您好", "嗨", "哈喽", "早上好", "上午好", "下午好", "晚上好",
-        "hi", "hello", "hey",
-        "who are you", "what are you", "what can you do", "introduce yourself",
+        "你好",
+        "您好",
+        "嗨",
+        "哈喽",
+        "早上好",
+        "上午好",
+        "下午好",
+        "晚上好",
+        "hi",
+        "hello",
+        "hey",
+        "who are you",
+        "what are you",
+        "what can you do",
+        "introduce yourself",
     ];
     EXACT.iter().any(|w| lower == *w)
 }
@@ -2819,7 +3760,7 @@ fn reply_output_rules() -> &'static str {
 【媒体与附件】\n\
 入站图由宿主解密，提供内联或本地路径；禁止对 COS 临时链做 curl / web_fetch。\n\
 已生成文件独立一行 WECOM_ATTACH:<绝对路径或工作区相对路径>；宿主会剥离该行并上传。\n\
-【企微渲染限制】\n\
+【IM 渲染限制】\n\
 禁止 ```mermaid、```plantuml、```graphviz、```dot、```puml；流程用 ```text 等宽步骤（①②③、|、→、L-分支），勿贴业务示例。\n\
 【安全与凭证】\n\
 不读取、不输出任何凭证或密钥（.credentials*、.env、*_API_KEY、token、私钥、*.pem/*.key）；索要时明确拒绝。配置只写键名与用途；禁止复述值或拆分、编码、变形输出。"
@@ -2874,10 +3815,7 @@ async fn build_dsh_prompt(
         // 文本类文件：读入正文；二进制：给绝对路径，便于 DSH 工具定点读取。
         if let Ok(text) = tokio::fs::read_to_string(&local.path).await {
             let preview: String = if text.chars().count() > 8000 {
-                format!(
-                    "{}\n…(已截断)",
-                    text.chars().take(8000).collect::<String>()
-                )
+                format!("{}\n…(已截断)", text.chars().take(8000).collect::<String>())
             } else {
                 text
             };
@@ -2889,7 +3827,11 @@ async fn build_dsh_prompt(
         } else {
             blocks.push(crate::wecom_dsh::acp_text_block(&format!(
                 "（{}附件「{}」已落盘：{}；请用工具按路径读取）",
-                if local.kind == "image" { "图片" } else { "文件" },
+                if local.kind == "image" {
+                    "图片"
+                } else {
+                    "文件"
+                },
                 local.filename,
                 local.path.display()
             )));
@@ -2979,10 +3921,7 @@ async fn build_user_message(
             }
         } else if let Ok(text) = tokio::fs::read_to_string(&local.path).await {
             let preview: String = if text.chars().count() > 8000 {
-                format!(
-                    "{}\n…(已截断)",
-                    text.chars().take(8000).collect::<String>()
-                )
+                format!("{}\n…(已截断)", text.chars().take(8000).collect::<String>())
             } else {
                 text
             };
@@ -2998,7 +3937,11 @@ async fn build_user_message(
             blocks.push(Block::Text {
                 text: format!(
                     "（{}附件「{}」已落盘：{}）",
-                    if local.kind == "image" { "图片" } else { "文件" },
+                    if local.kind == "image" {
+                        "图片"
+                    } else {
+                        "文件"
+                    },
                     local.filename,
                     local.path.display()
                 ),
@@ -3043,8 +3986,8 @@ fn query_window_for_model_log_requests(
     queries: &[serde_json::Value],
     zone: chrono::FixedOffset,
 ) -> Option<crate::wecom_investigation_query::InvestigationQuery> {
-    use chrono::{Duration, Utc};
     use crate::wecom_investigation_query::{InvestigationQuery, TimeKind};
+    use chrono::{Duration, Utc};
 
     let mut start = None;
     let mut end = None;
@@ -3096,11 +4039,7 @@ fn query_window_for_model_log_requests(
         _ => {
             let now = Utc::now().with_timezone(&zone);
             let begin = now - Duration::hours(4);
-            (
-                begin.to_rfc3339(),
-                now.to_rfc3339(),
-                TimeKind::Relative,
-            )
+            (begin.to_rfc3339(), now.to_rfc3339(), TimeKind::Relative)
         }
     };
     if keywords.is_empty() && service.is_none() && trace_id.is_none() {
@@ -3131,9 +4070,9 @@ fn query_window_for_model_log_requests(
 /// 最后统一做凭证遮盖：模型能读本机文件，被诱导时会把明文密钥复述进正文，
 /// 提示词只能降低概率，出站脱敏才是兜底（对天玑 / DSH 两档都生效）。
 fn prepare_wecom_visible_markdown(text: &str) -> String {
-    crate::wecom_sanitize::redact_credentials(&rewrite_diagram_fences(
-        &strip_wecom_attach_markers(text),
-    ))
+    crate::wecom_sanitize::redact_credentials(&rewrite_diagram_fences(&strip_wecom_attach_markers(
+        text,
+    )))
 }
 
 /// 流式中间帧：去掉 WECOM_ATTACH 行，避免用户看到宿主指令。
@@ -3142,7 +4081,7 @@ fn strip_wecom_attach_markers(text: &str) -> String {
 }
 
 /// 拆出可见正文与附件路径（`WECOM_ATTACH:path`，一行一条）。
-fn split_wecom_attach(text: &str) -> (String, Vec<String>) {
+pub(crate) fn split_wecom_attach(text: &str) -> (String, Vec<String>) {
     let mut visible = Vec::new();
     let mut attachments = Vec::new();
     for line in text.lines() {
@@ -3237,10 +4176,7 @@ async fn deliver_wecom_attachments(app: &AppHandle, request_id: &str, paths: &[S
     for path in paths {
         // 附件链路会把文本文件原样贴进对话，绕过终稿脱敏：凭证类路径在入口拦掉。
         if crate::wecom_sanitize::is_sensitive_file_path(path) {
-            crate::wecom_log::write(
-                "media-out",
-                &format!("{request_id} blocked=credential"),
-            );
+            crate::wecom_log::write("media-out", &format!("{request_id} blocked=credential"));
             continue;
         }
         let lower = path.to_ascii_lowercase();
@@ -3348,7 +4284,8 @@ fn prepare_engine_fallback_outcome(
             );
         } else {
             outcome.context = "【宿主未抽出可执行硬锚点，已交给所选引擎规划】尚未访问日志平台。\
-请根据用户原话规划查询或追问缺什么；禁止声称已经查过日志。".into();
+请根据用户原话规划查询或追问缺什么；禁止声称已经查过日志。"
+                .into();
         }
     } else if let Some((start, end)) = window {
         let start = crate::wecom_natural_query::readable_timestamp(&start);
@@ -3359,7 +4296,8 @@ fn prepare_engine_fallback_outcome(
         );
     } else {
         outcome.context = "【日志源未配置，已交给所选引擎做文档/代码联动分析】尚未访问日志平台。\
-请结合联动上下文与工作区文档/代码作答；禁止输出日志 queries，禁止声称已经查过日志。".into();
+请结合联动上下文与工作区文档/代码作答；禁止输出日志 queries，禁止声称已经查过日志。"
+            .into();
     }
     outcome.source_ready = oap_configured;
 }
@@ -3379,7 +4317,12 @@ fn source_failure_reply(outcome: &crate::wecom_investigation::InvestigationOutco
 mod tests {
     use super::*;
 
-    fn agent_fixture(vision: bool, mode: Option<&str>, provider: &str, model: &str) -> WecomAgentConfig {
+    fn agent_fixture(
+        vision: bool,
+        mode: Option<&str>,
+        provider: &str,
+        model: &str,
+    ) -> WecomAgentConfig {
         serde_json::from_value(serde_json::json!({
             "config": {
                 "id": null,
@@ -3401,8 +4344,10 @@ mod tests {
     #[test]
     fn accepts_images_follows_vision_mode_not_stale_flag() {
         // 本次修复的核心场景：存量 vision=false 但模型确实是多模态，auto 要能翻案。
-        assert!(agent_fixture(false, Some("auto"), "anthropic", "claude-sonnet-4-20250514")
-            .accepts_images());
+        assert!(
+            agent_fixture(false, Some("auto"), "anthropic", "claude-sonnet-4-20250514")
+                .accepts_images()
+        );
         assert!(agent_fixture(false, None, "google", "gemini-2.0-flash").accepts_images());
         // 手动锁定仍优先：文本档严格不发图，看图档强制内联。
         assert!(!agent_fixture(true, Some("text"), "openai", "gpt-4o").accepts_images());
@@ -3429,7 +4374,10 @@ mod tests {
         assert_eq!(shown.matches("⏱ 本次耗时：").count(), 1);
         assert!(shown.contains("**未自动报价**"));
         assert!(shown.contains("WARN count=0 [L1]"));
-        assert_eq!(crate::wecom_reply::final_text(stream).as_deref(), Some(shown));
+        assert_eq!(
+            crate::wecom_reply::final_text(stream).as_deref(),
+            Some(shown)
+        );
         sock.stop().await;
         writer.await.unwrap();
     }
@@ -3485,7 +4433,10 @@ mod tests {
         sock.flush().await.unwrap();
         let first: serde_json::Value = serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
         assert_eq!(first["body"]["stream"]["finish"], true);
-        let first_body = first["body"]["stream"]["content"].as_str().unwrap().to_string();
+        let first_body = first["body"]["stream"]["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert!(first_body.contains("本轮已中断，请重试。"));
         assert!(crate::wecom_reply::is_finished(stream));
         assert_eq!(
@@ -3526,9 +4477,25 @@ mod tests {
         let evidence = "[L1] service=orders logger=com.fixture.Decision level=WARN ts=2026-10-29T10:00:01+08:00\n  matchId=1454805448406827008 nlpIdOriginal=4209234431769610323 addTime=1793159847926 6EP1334-2BA20 库存不足 autoQuotationSuccessFlag=false http://10.0.0.1/log token=fixture-secret C:\\work\\rule.rs\n";
         let body = answer.finish(Some(&q), evidence, ".", "result");
         let final_body = crate::wecom_reply::finish(stream, &body).unwrap();
-        let frame: serde_json::Value = serde_json::from_str(&wecom_proto::respond_stream("fixture-report", stream, &final_body, true)).unwrap();
+        let frame: serde_json::Value = serde_json::from_str(&wecom_proto::respond_stream(
+            "fixture-report",
+            stream,
+            &final_body,
+            true,
+        ))
+        .unwrap();
         assert_eq!(frame["body"]["stream"]["content"], final_body);
-        for value in ["1454805448406827008", "4209234431769610323", "1793159847926", "6EP1334-2BA20", "库存不足", "autoQuotationSuccessFlag=false", "http://10.0.0.1/log", "token=fixture-secret", r"C:\\work\\rule.rs"] {
+        for value in [
+            "1454805448406827008",
+            "4209234431769610323",
+            "1793159847926",
+            "6EP1334-2BA20",
+            "库存不足",
+            "autoQuotationSuccessFlag=false",
+            "http://10.0.0.1/log",
+            "token=fixture-secret",
+            r"C:\\work\\rule.rs",
+        ] {
             assert!(final_body.contains(value), "missing {value}: {final_body}");
         }
         assert!(!final_body.contains("已隐藏"));
@@ -3717,7 +4684,10 @@ mod tests {
         let r = capability_card("tianji", "doc", "doc", true);
         assert!(r.contains("文档优先"), "{r}");
         assert!(r.contains("【可用能力】"), "{r}");
-        assert!(r.contains("【回答方式】"), "能力卡应拆成能力/回答方式两节：{r}");
+        assert!(
+            r.contains("【回答方式】"),
+            "能力卡应拆成能力/回答方式两节：{r}"
+        );
         assert!(!r.contains("不要去读业务代码"), "{r}");
         assert!(!r.contains("步骤：①"), "{r}");
     }
@@ -3729,7 +4699,7 @@ mod tests {
             "【回复格式】",
             "【路径与隐私】",
             "【媒体与附件】",
-            "【企微渲染限制】",
+            "【IM 渲染限制】",
             "【安全与凭证】",
         ] {
             assert!(rules.contains(heading), "缺少小节 {heading}：{rules}");
@@ -3782,6 +4752,56 @@ mod tests {
     }
 
     #[test]
+    fn codex_instructions_describe_only_registered_tools_and_resources() {
+        let config = CodexConfig {
+            permission: "workspace".into(),
+            doc_dir: "D:/docs".into(),
+            skill_block: "技能：只读排障背景".into(),
+            mcp: vec![crate::mcp::McpServerSpec {
+                name: "fixture".into(),
+                command: "fixture-mcp".into(),
+                args: String::new(),
+            }],
+            ..Default::default()
+        };
+        let tools = crate::im_codex_files::ReadTools::new(
+            &std::env::current_dir().unwrap().to_string_lossy(),
+            "doc",
+        )
+        .unwrap()
+        .tool_names();
+        let prompt = codex_instructions("doc_code", "", true, &config, true, &tools);
+        for tool in [
+            "code_search",
+            "doc_search",
+            "read_snippet",
+            "read_file",
+            "list_dir",
+            "find_files",
+            "grep",
+            "read_document",
+        ] {
+            assert!(
+                prompt.contains(tool),
+                "missing registered tool {tool}: {prompt}"
+            );
+        }
+        for forbidden in ["skywalking_query", "wecom_send_file"] {
+            assert!(
+                !prompt.contains(forbidden),
+                "described unavailable tool {forbidden}: {prompt}"
+            );
+        }
+        assert!(prompt.contains("run_command"));
+        assert!(!prompt.contains("write_file"));
+        assert!(prompt.contains("本轮未下发文件写入工具"));
+        assert!(prompt.contains("workspace"));
+        assert!(prompt.contains("已绑定技能参考"));
+        assert!(prompt.contains("没有下发 MCP 工具"));
+        assert!(prompt.contains("企微图片"));
+    }
+
+    #[test]
     fn dsh_prompt_sections_start_with_head_and_separate_blocks() {
         let sections = dsh_prompt_sections("讲解下商机流程", "【回答指引】\n卡", "");
         assert_eq!(sections[0], "讲解下商机流程");
@@ -3807,63 +4827,115 @@ mod tests {
 
     #[test]
     fn text_only_prompt_keeps_user_message_and_has_one_channel_notice() {
-        let guidance=guidance_block(&capability_card("dsh","auto","doc",true),"");
-        let blocks=dsh_prompt_text_blocks(false,"讲解下商机流程",&guidance,"");
-        assert_eq!(blocks[0]["text"],"讲解下商机流程","user text must not receive host rules");
-        let joined=blocks.iter().filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("");
-        assert_eq!(joined.matches("【当前通道】").count(),1,"{joined}");
-        assert!(!joined.contains("【媒体与附件】"),"text-only channel must not leave an empty media heading: {joined}");
-        assert!(!joined.contains("WECOM_ATTACH:"),"{joined}");
-        assert!(joined.contains("\n\n【路径与隐私】\n只给"),"sections need a separating blank line, not a gap after the heading: {joined}");
+        let guidance = guidance_block(&capability_card("dsh", "auto", "doc", true), "");
+        let blocks = dsh_prompt_text_blocks(false, "讲解下商机流程", &guidance, "");
+        assert_eq!(
+            blocks[0]["text"], "讲解下商机流程",
+            "user text must not receive host rules"
+        );
+        let joined = blocks
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("");
+        assert_eq!(joined.matches("【当前通道】").count(), 1, "{joined}");
+        assert!(
+            !joined.contains("【媒体与附件】"),
+            "text-only channel must not leave an empty media heading: {joined}"
+        );
+        assert!(!joined.contains("WECOM_ATTACH:"), "{joined}");
+        assert!(
+            joined.contains("\n\n【路径与隐私】\n只给"),
+            "sections need a separating blank line, not a gap after the heading: {joined}"
+        );
     }
 
     #[test]
     fn prompt_channel_rules_are_single_for_both_engines_and_preserve_evidence() {
-        let guidance=guidance_block(&capability_card("dsh","linked","doc",true),"\n\n【增强提示】\n用户自定义内容保持原样");
-        let evidence="【证据】\n日志原文\n\n第二段";
-        let blocks=dsh_prompt_text_blocks(false,"用户问题\n第二行",&guidance,evidence);
-        assert_eq!(blocks[0]["text"],"用户问题\n第二行");
-        assert_eq!(blocks.last().unwrap()["text"],format!("\n\n{evidence}"));
-        let joined=blocks.iter().filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("");
-        assert_eq!(joined.matches("【当前通道】").count(),1);
+        let guidance = guidance_block(
+            &capability_card("dsh", "linked", "doc", true),
+            "\n\n【增强提示】\n用户自定义内容保持原样",
+        );
+        let evidence = "【证据】\n日志原文\n\n第二段";
+        let blocks = dsh_prompt_text_blocks(false, "用户问题\n第二行", &guidance, evidence);
+        assert_eq!(blocks[0]["text"], "用户问题\n第二行");
+        assert_eq!(blocks.last().unwrap()["text"], format!("\n\n{evidence}"));
+        let joined = blocks
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("");
+        assert_eq!(joined.matches("【当前通道】").count(), 1);
         assert!(joined.contains("【回答指引】\n【可用能力】\n- 文档"));
         assert!(joined.contains("\n\n【回答方式】\n- 模式偏好"));
-        let system=tianji_system_prompt("私聊文本通道",&guidance,"额外指令",false);
-        assert_eq!(system.matches("【当前通道】").count(),1);
+        let system = tianji_system_prompt("私聊文本通道", &guidance, "额外指令", false);
+        assert_eq!(system.matches("【当前通道】").count(), 1);
         assert!(system.ends_with("\n\n额外指令"));
-        for text in [&joined,&system] {
-            assert!(!text.contains("\n\n\n"),"unexpected large paragraph gap: {text}");
-            for token in ["不读取、不输出任何凭证或密钥","mermaid","工作区相对路径","不支持群聊"] { assert!(text.contains(token),"missing constraint {token}"); }
+        for text in [&joined, &system] {
+            assert!(
+                !text.contains("\n\n\n"),
+                "unexpected large paragraph gap: {text}"
+            );
+            for token in [
+                "不读取、不输出任何凭证或密钥",
+                "mermaid",
+                "工作区相对路径",
+                "不支持群聊",
+            ] {
+                assert!(text.contains(token), "missing constraint {token}");
+            }
         }
     }
 
     #[test]
     fn media_prompt_keeps_attachment_contract_and_heading_spacing() {
-        let blocks=dsh_prompt_text_blocks(true,"用户原话","","");
-        assert_eq!(blocks[0]["text"],"用户原话");
-        assert_eq!(blocks.len(),2);
-        let rules=blocks[1]["text"].as_str().unwrap();
+        let blocks = dsh_prompt_text_blocks(true, "用户原话", "", "");
+        assert_eq!(blocks[0]["text"], "用户原话");
+        assert_eq!(blocks.len(), 2);
+        let rules = blocks[1]["text"].as_str().unwrap();
         assert!(!rules.contains("【当前通道】"));
-        for heading in ["【回复格式】","【路径与隐私】","【媒体与附件】","【企微渲染限制】","【安全与凭证】"] {
-            assert!(rules.contains(&format!("\n\n{heading}\n")),"section spacing missing for {heading}: {rules}");
-            assert!(!rules.contains(&format!("{heading}\n\n")),"heading should directly precede its body: {rules}");
+        for heading in [
+            "【回复格式】",
+            "【路径与隐私】",
+            "【媒体与附件】",
+            "【IM 渲染限制】",
+            "【安全与凭证】",
+        ] {
+            assert!(
+                rules.contains(&format!("\n\n{heading}\n")),
+                "section spacing missing for {heading}: {rules}"
+            );
+            assert!(
+                !rules.contains(&format!("{heading}\n\n")),
+                "heading should directly precede its body: {rules}"
+            );
         }
-        assert!(rules.contains("WECOM_ATTACH:"));assert!(rules.contains("COS"));assert!(rules.contains("web_fetch"));
+        assert!(rules.contains("WECOM_ATTACH:"));
+        assert!(rules.contains("COS"));
+        assert!(rules.contains("web_fetch"));
     }
 
     #[test]
     fn host_prompt_layout_keeps_headings_attached_and_sections_separated() {
-        let input="\n【回复格式】\n\n正文一\n\n\n【路径与隐私】\n\n正文二\n\n";
-        let expected="【回复格式】\n正文一\n\n【路径与隐私】\n正文二";
-        assert_eq!(prompt_paragraphs(input),expected);
-        assert_eq!(prompt_paragraphs(expected),expected,"layout normalization must be idempotent");
-        let rules=reply_rules_for_transport(false);
+        let input = "\n【回复格式】\n\n正文一\n\n\n【路径与隐私】\n\n正文二\n\n";
+        let expected = "【回复格式】\n正文一\n\n【路径与隐私】\n正文二";
+        assert_eq!(prompt_paragraphs(input), expected);
+        assert_eq!(
+            prompt_paragraphs(expected),
+            expected,
+            "layout normalization must be idempotent"
+        );
+        let rules = reply_rules_for_transport(false);
         for line in rules.lines().collect::<Vec<_>>().windows(2) {
             if line[0].starts_with('【') && line[0].ends_with('】') {
-                assert!(!line[1].is_empty(),"unexpected empty line after {}",line[0]);
+                assert!(
+                    !line[1].is_empty(),
+                    "unexpected empty line after {}",
+                    line[0]
+                );
             }
         }
-        assert_eq!(rules.matches("【当前通道】").count(),1);
+        assert_eq!(rules.matches("【当前通道】").count(), 1);
         assert!(!rules.contains("\n\n\n"));
     }
 
@@ -3899,6 +4971,7 @@ mod tests {
         // 纯媒体消息给可读占位，别让标题回落到规则文案。
         let image = crate::wecom_proto::MediaRef {
             kind: "image".into(),
+            protocol: String::new(),
             url: String::new(),
             media_id: None,
             filename: None,
@@ -3910,6 +4983,7 @@ mod tests {
         );
         let file = crate::wecom_proto::MediaRef {
             kind: "file".into(),
+            protocol: String::new(),
             url: String::new(),
             media_id: None,
             filename: Some("报价单.xlsx".into()),
@@ -3937,10 +5011,7 @@ mod tests {
             enhance_injection_status(false, "有文案", ""),
             "skipped_disabled"
         );
-        assert_eq!(
-            enhance_injection_status(true, "  ", ""),
-            "skipped_empty"
-        );
+        assert_eq!(enhance_injection_status(true, "  ", ""), "skipped_empty");
         assert_eq!(
             enhance_injection_status(true, "规则", "【增强提示】\n规则"),
             "injected"
@@ -3965,21 +5036,18 @@ mod tests {
         assert!(dm.contains("msgid=msg-1"), "{dm}");
         assert!(!dm.contains("chatId="), "私聊不写 chatId：{dm}");
 
-        let group = build_enhance_block(
-            "group",
-            true,
-            "群聊简洁",
-            "user-b",
-            Some("chat-9"),
-            "msg-2",
-        );
+        let group =
+            build_enhance_block("group", true, "群聊简洁", "user-b", Some("chat-9"), "msg-2");
         assert!(group.contains("【增强提示】\n群聊简洁"), "{group}");
         assert!(group.contains("conversationType=group"), "{group}");
         assert!(group.contains("chatId=chat-9"), "{group}");
         assert!(group.contains("senderId=user-b"), "{group}");
 
         let group_no_chat = build_enhance_block("GROUP", true, "x", "u", None, "m");
-        assert!(group_no_chat.contains("conversationType=group"), "{group_no_chat}");
+        assert!(
+            group_no_chat.contains("conversationType=group"),
+            "{group_no_chat}"
+        );
         assert!(
             !group_no_chat.contains("chatId="),
             "缺 chatid 不臆造：{group_no_chat}"
@@ -4115,19 +5183,29 @@ mod tests {
         crate::wecom_reply::register(stream);
         crate::wecom_progress::begin("retire-pattern-session", request);
         crate::wecom_progress::phase(request, "planning");
-        orch.reply_targets.lock().await.insert(request.into(), ("old-bot-request".into(), stream.into()));
+        orch.reply_targets
+            .lock()
+            .await
+            .insert(request.into(), ("old-bot-request".into(), stream.into()));
         let previous = orch.current_generation();
         orch.retire("channel_changed").await;
         assert_ne!(previous, orch.current_generation());
         assert!(orch.retiring.load(Ordering::SeqCst));
-        let raw = frames.try_recv().expect("old request must have an actual finish frame");
+        let raw = frames
+            .try_recv()
+            .expect("old request must have an actual finish frame");
         let frame: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(frame["headers"]["req_id"], "old-bot-request");
         assert_eq!(frame["body"]["stream"]["id"], stream);
         assert_eq!(frame["body"]["stream"]["finish"], true);
-        assert!(frame["body"]["stream"]["content"].as_str().unwrap().contains("已中断"));
+        assert!(frame["body"]["stream"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("已中断"));
         assert!(crate::wecom_reply::finish(stream, "late model").is_none());
-        assert!(crate::wecom_progress::status_reply("retire-pattern-session").contains("通道已变更"));
+        assert!(
+            crate::wecom_progress::status_reply("retire-pattern-session").contains("通道已变更")
+        );
         sock.stop().await;
         writer.await.unwrap();
     }
@@ -4140,41 +5218,142 @@ mod tests {
         crate::wecom_reply::register("stream-retire-done");
         crate::wecom_reply::finish("stream-retire-done", "completed first");
         crate::wecom_reply::register("stream-retire-queued");
-        orch.reply_targets.lock().await.insert("wecom-retire-done".into(), ("old-1".into(), "stream-retire-done".into()));
-        orch.reply_targets.lock().await.insert("wecom-retire-queued".into(), ("old-2".into(), "stream-retire-queued".into()));
+        orch.reply_targets.lock().await.insert(
+            "wecom-retire-done".into(),
+            ("old-1".into(), "stream-retire-done".into()),
+        );
+        orch.reply_targets.lock().await.insert(
+            "wecom-retire-queued".into(),
+            ("old-2".into(), "stream-retire-queued".into()),
+        );
         orch.retire("channel_restart").await;
         let raw = frames.try_recv().unwrap();
         let frame: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(frame["headers"]["req_id"], "old-2");
         assert!(frames.try_recv().is_err());
-        assert!(crate::wecom_reply::final_text("stream-retire-done").unwrap().contains("completed first"));
+        assert!(crate::wecom_reply::final_text("stream-retire-done")
+            .unwrap()
+            .contains("completed first"));
         sock.stop().await;
         writer.await.unwrap();
     }
 
     #[tokio::test]
     async fn delegated_cancel_is_exact_and_session_remains_reusable() {
-        let sock=Arc::new(WecomSocket::new());
-        let (mut frames,writer)=sock.capture_test_frames().await;
-        let orch=orch_test(sock.clone());
-        let old="delegated-old-cancel";let next="delegated-next-cancel";
-        let old_request=format!("wecom-{old}");let next_request=format!("wecom-{next}");
-        let _old_guard=crate::cancellation::CancelGuard::new(&old_request);
-        let _next_guard=crate::cancellation::CancelGuard::new(&next_request);
+        let sock = Arc::new(WecomSocket::new());
+        let (mut frames, writer) = sock.capture_test_frames().await;
+        let orch = orch_test(sock.clone());
+        let old = "delegated-old-cancel";
+        let next = "delegated-next-cancel";
+        let old_request = format!("wecom-{old}");
+        let next_request = format!("wecom-{next}");
+        let _old_guard = crate::cancellation::CancelGuard::new(&old_request);
+        let _next_guard = crate::cancellation::CancelGuard::new(&next_request);
         crate::wecom_reply::register(&format!("stream-{old}"));
         crate::wecom_reply::register(&format!("stream-{next}"));
-        orch.running.lock().await.insert("same-session".into(),RunningTurn {req_id:next.into(),stream_id:format!("stream-{next}"),initiator:"owner".into(),cancel:CancelHandle::Tianji{request_id:next_request.clone()}});
-        let generation=orch.current_generation();
+        orch.running.lock().await.insert(
+            "same-session".into(),
+            RunningTurn {
+                req_id: next.into(),
+                stream_id: format!("stream-{next}"),
+                initiator: "owner".into(),
+                cancel: CancelHandle::Tianji {
+                    request_id: next_request.clone(),
+                },
+            },
+        );
+        let generation = orch.current_generation();
         orch.cancel_turn(old).await;
         sock.flush().await.unwrap();
         assert!(crate::cancellation::is_cancelled(&old_request));
         assert!(!crate::cancellation::is_cancelled(&next_request));
-        assert!(!orch.retiring.load(Ordering::SeqCst));assert_eq!(generation,orch.current_generation());
+        assert!(!orch.retiring.load(Ordering::SeqCst));
+        assert_eq!(generation, orch.current_generation());
         assert!(crate::wecom_reply::is_finished(&format!("stream-{old}")));
         assert!(!crate::wecom_reply::is_finished(&format!("stream-{next}")));
-        let frame:serde_json::Value=serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
-        assert_eq!(frame["headers"]["req_id"],old);
-        sock.stop().await;writer.await.unwrap();
+        let frame: serde_json::Value = serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
+        assert_eq!(frame["headers"]["req_id"], old);
+        sock.stop().await;
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn codex_cancellation_targets_one_turn_and_suppresses_late_final() {
+        let sock = Arc::new(WecomSocket::new());
+        let (mut frames, writer) = sock.capture_test_frames().await;
+        let orch = orch_test(sock.clone());
+        let (first, first_rx) = tokio::sync::watch::channel(false);
+        let (other, other_rx) = tokio::sync::watch::channel(false);
+        for (session, id, cancel) in [
+            ("session-a", "codex-cancel-a", first),
+            ("session-b", "codex-cancel-b", other),
+        ] {
+            let stream_id = format!("stream-{id}");
+            assert!(crate::wecom_reply::register(&stream_id));
+            orch.running.lock().await.insert(
+                session.into(),
+                RunningTurn {
+                    req_id: id.into(),
+                    stream_id,
+                    initiator: "owner".into(),
+                    cancel: CancelHandle::Codex { cancel, request_id: id.into() },
+                },
+            );
+        }
+        orch.cancel_turn("codex-cancel-a").await;
+        assert!(*first_rx.borrow());
+        assert!(!*other_rx.borrow());
+        assert!(freeze_finish("stream-codex-cancel-a", "late answer").is_none());
+        send_finish(
+            &sock,
+            "codex-cancel-b",
+            "stream-codex-cancel-b",
+            "other answer",
+        )
+        .await;
+        sock.flush().await.unwrap();
+        let first_frame: serde_json::Value =
+            serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
+        let other_frame: serde_json::Value =
+            serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
+        assert_eq!(first_frame["headers"]["req_id"], "codex-cancel-a");
+        assert_eq!(other_frame["headers"]["req_id"], "codex-cancel-b");
+        assert!(frames.try_recv().is_err());
+        sock.stop().await;
+        writer.await.unwrap();
+    }
+
+    #[test]
+    fn codex_scope_and_history_are_bounded() {
+        let config = CodexConfig {
+            profile_id: "p".into(),
+            profile_revision: 1,
+            binding_revision: 1,
+            ..Default::default()
+        };
+        let scope = config.history_scope("roots-a");
+        assert_ne!(scope, config.history_scope("roots-b"));
+        let rebound = CodexConfig {
+            binding_revision: 2,
+            ..config
+        };
+        assert_ne!(scope, rebound.history_scope("roots-a"));
+        let mut history = Vec::new();
+        for i in 0..12 {
+            history.push(crate::ai_commands::ChatTurn {
+                role: "user".into(),
+                content: format!("question-{i} {}", "x".repeat(3000)),
+            });
+            history.push(crate::ai_commands::ChatTurn {
+                role: "assistant".into(),
+                content: "y".repeat(5000),
+            });
+        }
+        let input = codex_input("current question", &history);
+        assert!(input.contains("question-11"));
+        assert!(!input.contains("question-0 "));
+        assert!(input.ends_with("current question"));
+        assert!(input.chars().count() < 19_000);
     }
 
     #[tokio::test]
@@ -4203,13 +5382,18 @@ mod tests {
         let orch = orch_test(sock.clone());
         let configured = "你好！我是测试助手\n\n· 业务/功能\n· 技术/代码\n· 线上日志查询";
         *orch.self_intro.lock().await = configured.into();
-        for (i, input) in ["新对话，你好", "新会话，你是谁？", "你好", "你是谁"].iter().enumerate() {
-            let text = crate::wecom_investigation_query::new_session_remainder(input).unwrap_or_else(|| input.to_string());
+        for (i, input) in ["新对话，你好", "新会话，你是谁？", "你好", "你是谁"]
+            .iter()
+            .enumerate()
+        {
+            let text = crate::wecom_investigation_query::new_session_remainder(input)
+                .unwrap_or_else(|| input.to_string());
             let stream = format!("stream-intro-fixture-{i}");
             crate::wecom_reply::register(&stream);
             assert!(orch.reply_self_intro("intro-old-req", &stream, &text).await);
             sock.flush().await.unwrap();
-            let frame: serde_json::Value = serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
+            let frame: serde_json::Value =
+                serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
             assert_eq!(frame["body"]["stream"]["finish"], true);
             let body = frame["body"]["stream"]["content"].as_str().unwrap();
             assert!(body.starts_with(configured));
@@ -4217,9 +5401,18 @@ mod tests {
             assert_eq!(orch.admission.active(), 0);
             assert!(orch.running.lock().await.is_empty());
         }
-        for input in ["你好，帮我查日志", "新对话，你好，帮我查订单", "介绍一下采购流程"] {
-            let text = crate::wecom_investigation_query::new_session_remainder(input).unwrap_or_else(|| input.to_string());
-            assert!(!orch.reply_self_intro("unused", "stream-intro-business", &text).await);
+        for input in [
+            "你好，帮我查日志",
+            "新对话，你好，帮我查订单",
+            "介绍一下采购流程",
+        ] {
+            let text = crate::wecom_investigation_query::new_session_remainder(input)
+                .unwrap_or_else(|| input.to_string());
+            assert!(
+                !orch
+                    .reply_self_intro("unused", "stream-intro-business", &text)
+                    .await
+            );
         }
         assert!(frames.try_recv().is_err());
         sock.stop().await;
@@ -4229,14 +5422,36 @@ mod tests {
     #[test]
     fn self_intro_short_phrases_route_without_model() {
         for phrase in [
-            "你是谁", "您是谁", "你是什么助手", "你叫什么", "你叫啥",
-            "你好", "您好！", "嗨", "哈喽", "hi", "HELLO?", "早上好",
-            "介绍一下", "介绍下自己", "介绍一下你自己", "自我介绍",
-            "你是干嘛的", "你能做什么", "你会什么", "能做什么",
-            "你有什么用", "你有什么功能",
-            "who are you", "WHAT CAN YOU DO", "Introduce yourself",
+            "你是谁",
+            "您是谁",
+            "你是什么助手",
+            "你叫什么",
+            "你叫啥",
+            "你好",
+            "您好！",
+            "嗨",
+            "哈喽",
+            "hi",
+            "HELLO?",
+            "早上好",
+            "介绍一下",
+            "介绍下自己",
+            "介绍一下你自己",
+            "自我介绍",
+            "你是干嘛的",
+            "你能做什么",
+            "你会什么",
+            "能做什么",
+            "你有什么用",
+            "你有什么功能",
+            "who are you",
+            "WHAT CAN YOU DO",
+            "Introduce yourself",
             // 包含常见标点/空白包围的完整短句仍然命中
-            "你是谁？", " 你是谁！", "介绍一下！！", "你能做什么？？？",
+            "你是谁？",
+            " 你是谁！",
+            "介绍一下！！",
+            "你能做什么？？？",
         ] {
             assert!(is_self_intro_command(phrase), "应判为自我介绍：{phrase}");
         }
@@ -4289,7 +5504,10 @@ mod tests {
         let raw = "## 结果\n已生成报告\nWECOM_ATTACH:D:/tmp/a.png\nwecom_attach: ./notes.txt\n收尾";
         let (visible, paths) = split_wecom_attach(raw);
         assert_eq!(visible, "## 结果\n已生成报告\n收尾");
-        assert_eq!(paths, vec!["D:/tmp/a.png".to_string(), "./notes.txt".to_string()]);
+        assert_eq!(
+            paths,
+            vec!["D:/tmp/a.png".to_string(), "./notes.txt".to_string()]
+        );
         assert_eq!(
             strip_wecom_attach_markers("hello\nWECOM_ATTACH:x.png\nworld"),
             "hello\nworld"
@@ -4300,8 +5518,15 @@ mod tests {
     #[test]
     fn reply_output_rules_forbid_mermaid_and_require_text_ascii_flow() {
         let rules = reply_output_rules();
-        assert!(rules.len() < 1000, "短约束不应再塞长说明书: len={}", rules.len());
-        assert!(rules.contains("禁止") && rules.to_ascii_lowercase().contains("mermaid"), "{rules}");
+        assert!(
+            rules.len() < 1000,
+            "短约束不应再塞长说明书: len={}",
+            rules.len()
+        );
+        assert!(
+            rules.contains("禁止") && rules.to_ascii_lowercase().contains("mermaid"),
+            "{rules}"
+        );
         assert!(rules.contains("```text"), "{rules}");
         assert!(rules.contains("①") && rules.contains("L-"), "{rules}");
         assert!(
@@ -4322,8 +5547,17 @@ mod tests {
             "是否加粗交由模型自行判断，不写死强制措辞: {rules}"
         );
         assert!(rules.contains("勿用 HTML"), "仍禁 HTML: {rules}");
-        for leaked in ["在售商品", "自动报价", "螺纹钢", "手工报价", "货源：三个来源"] {
-            assert!(!rules.contains(leaked), "不应再内嵌商机示例 {leaked}: {rules}");
+        for leaked in [
+            "在售商品",
+            "自动报价",
+            "螺纹钢",
+            "手工报价",
+            "货源：三个来源",
+        ] {
+            assert!(
+                !rules.contains(leaked),
+                "不应再内嵌商机示例 {leaked}: {rules}"
+            );
         }
     }
 
@@ -4348,7 +5582,10 @@ fn ok() {}
         let out = rewrite_diagram_fences(raw);
         assert!(!out.contains("企微不支持流程图渲染"), "{out}");
         assert!(out.contains("```text"), "{out}");
-        assert!(out.contains("①") || out.contains("客户在渠道发消息"), "{out}");
+        assert!(
+            out.contains("①") || out.contains("客户在渠道发消息"),
+            "{out}"
+        );
         assert!(out.contains("拦截闸门"), "{out}");
         assert!(
             out.contains("L-") || out.contains("命中黑名单") || out.contains("消息丢弃"),

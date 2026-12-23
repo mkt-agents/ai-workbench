@@ -28,6 +28,7 @@ const COLD_FIELDS: &[&str] = &[
     "engine",
     "permission",
     "workspace",
+    "codexScope",
     "mcp",
     "accessPolicy",
     "pairedUsers",
@@ -87,6 +88,20 @@ pub(crate) fn normalize_request(
     decrypt: impl Fn(&str) -> Result<String, String>,
 ) -> Result<WecomApplyRequest, String> {
     req.engine = normalize_engine(&req.engine);
+    if req.engine == "codex" {
+        // Codex has its own app-server model, but consumes the same profile-owned
+        // skills, MCP bindings and read-only business connectors as DSH. Keep
+        // document-generation fields disabled while preserving answer resources.
+        req.agent = None;
+        req.docgen_agent = None;
+        req.webhook_url.clear();
+        req.webhook_feishu.clear();
+        req.webhook_dingtalk.clear();
+        req.auto_update_enabled = false;
+        req.docgen_poll_release = false;
+        req.auto_commit = false;
+        req.auto_push = false;
+    }
     req.bot_id = req.bot_id.trim().into();
     req.bot_secret = if req.enabled {
         decrypt(req.bot_secret.trim()).map_err(|_| "Secret 解密失败".to_string())?
@@ -149,12 +164,15 @@ pub(crate) fn normalize_request(
     req.paired_users = normalized_set(&req.paired_users);
     req.dsh_model = req.dsh_model.trim().into();
     req.dsh_effort = req.dsh_effort.trim().into();
+    req.codex_model = req.codex_model.trim().into();
+    req.codex_effort = req.codex_effort.trim().into();
     req.answer_mode = normalize_answer_mode(&req.answer_mode);
     req.doc_dir = default_text(&req.doc_dir, "doc");
     req.auto_update_time = default_text(&req.auto_update_time, "23:00");
     req.release_branch = default_text(&req.release_branch, "release");
     req.skywalking_addr = req.skywalking_addr.trim().into();
-    req.skywalking_header = decrypt(req.skywalking_header.trim()).map_err(|_|"日志连接器凭据解密失败".to_string())?;
+    req.skywalking_header =
+        decrypt(req.skywalking_header.trim()).map_err(|_| "日志连接器凭据解密失败".to_string())?;
     req.max_jobs = if (1..=crate::wecom_admission::MAX_LIMIT).contains(&req.max_jobs) {
         req.max_jobs
     } else {
@@ -205,7 +223,7 @@ pub(crate) fn snapshot(req: &WecomApplyRequest) -> ConfigSnapshot {
     );
     out.put(
         "permission",
-        json!(if req.engine == "dsh" {
+        json!(if matches!(req.engine.as_str(), "dsh" | "codex") {
             req.permission.as_str()
         } else {
             match req
@@ -228,7 +246,7 @@ pub(crate) fn snapshot(req: &WecomApplyRequest) -> ConfigSnapshot {
         "users": req.allow_users, "groups": req.allow_groups}),
     );
     out.set_paired_users(&req.paired_users);
-    let mcp = if req.engine == "dsh" {
+    let mcp = if matches!(req.engine.as_str(), "dsh" | "codex") {
         req.mcp.as_deref().unwrap_or_default()
     } else {
         req.agent
@@ -285,6 +303,25 @@ pub(crate) fn snapshot(req: &WecomApplyRequest) -> ConfigSnapshot {
     if req.engine == "dsh" {
         out.put("model", json!(req.dsh_model));
         out.put("effort", json!(req.dsh_effort));
+    } else if req.engine == "codex" {
+        out.put("model", json!(req.codex_model));
+        out.put("effort", json!(req.codex_effort));
+        out.put(
+            "codexScope",
+            json!([
+                req.codex_profile_id,
+                req.codex_profile_revision,
+                req.codex_binding_revision,
+                req.codex_plan_first,
+                req.codex_subagents,
+                req.codex_resource_warnings,
+                req.doc_dir,
+                req.web_allow,
+                req.web_tier,
+                req.web_search_provider,
+                req.web_search_key
+            ]),
+        );
     } else if let Some(a) = &req.agent {
         out.put(
             "model",
@@ -326,6 +363,25 @@ mod tests {
 
     fn plain(req: WecomApplyRequest) -> ConfigSnapshot {
         snapshot(&normalize_request(req, |s| Ok(s.into())).unwrap())
+    }
+    #[test]
+    fn codex_preserves_authority_and_scope_changes_retire_channel() {
+        let mut req = request();
+        req.engine = "codex".into();
+        req.workspace = "D:/fixture".into();
+        req.permission = "full".into();
+        req.auto_update_enabled = true;
+        req.skill_block = "unused skill".into();
+        req.codex_profile_id = "p".into();
+        let normalized = normalize_request(req.clone(), |s| Ok(s.into())).unwrap();
+        assert_eq!(normalized.permission, "full");
+        assert!(normalized.agent.is_none());
+        assert!(!normalized.auto_update_enabled);
+        let old = snapshot(&normalized);
+        req.codex_binding_revision += 1;
+        let delta = plain(req).delta(Some(&old));
+        assert!(delta.retire);
+        assert!(delta.changed.contains(&"codexScope"));
     }
 
     #[test]

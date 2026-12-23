@@ -80,7 +80,6 @@ fn client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))
 }
 
-
 /// Encode `content` as a self-contained SVG QR (opaque white bg for scan contrast).
 pub fn render_qr_svg(content: &str) -> Result<String, String> {
     use qrcode::render::svg;
@@ -98,10 +97,7 @@ pub fn render_qr_svg(content: &str) -> Result<String, String> {
 #[tauri::command]
 pub async fn wecom_qr_start() -> Result<WecomQrStart, String> {
     let client = client()?;
-    let url = format!(
-        "{QR_GENERATE_URL}?source={SOURCE}&plat={}",
-        plat_code()
-    );
+    let url = format!("{QR_GENERATE_URL}?source={SOURCE}&plat={}", plat_code());
     let resp: GenerateResponse = client
         .get(&url)
         .send()
@@ -121,7 +117,10 @@ pub async fn wecom_qr_start() -> Result<WecomQrStart, String> {
         .ok_or_else(|| "扫码响应缺少 auth_url".to_string())?;
     let qr_page_url = format!("{QR_CODE_PAGE}?source={SOURCE}&scode={scode}");
     let qr_svg = render_qr_svg(&auth_url)?;
-    crate::wecom_log::write("qr", &format!("start scode={}…", &scode[..scode.len().min(8)]));
+    crate::wecom_log::write(
+        "qr",
+        &format!("start scode={}…", &scode[..scode.len().min(8)]),
+    );
     Ok(WecomQrStart {
         scode,
         auth_url,
@@ -158,7 +157,9 @@ pub async fn wecom_qr_poll(scode: String) -> Result<WecomQrPoll, String> {
     let status = data.status.unwrap_or_default().to_ascii_lowercase();
     match status.as_str() {
         "success" => {
-            let info = data.bot_info.ok_or_else(|| "扫码成功但缺少 bot_info".to_string())?;
+            let info = data
+                .bot_info
+                .ok_or_else(|| "扫码成功但缺少 bot_info".to_string())?;
             let bot_id = info
                 .botid
                 .filter(|s| !s.trim().is_empty())

@@ -138,18 +138,26 @@ pub struct DshModelGroup {
 /// particular a legitimate single character such as 路 must not become ·.
 fn repair_catalog_label(label: &str) -> String {
     let (bytes, _, encode_errors) = encoding_rs::GBK.encode(label);
-    if encode_errors { return label.to_string(); }
-    let Ok(repaired) = std::str::from_utf8(&bytes) else { return label.to_string(); };
+    if encode_errors {
+        return label.to_string();
+    }
+    let Ok(repaired) = std::str::from_utf8(&bytes) else {
+        return label.to_string();
+    };
     let chinese = |c: char| ('\u{3400}'..='\u{9fff}').contains(&c);
     if repaired.chars().count() >= label.chars().count() || !repaired.chars().any(chinese) {
         return label.to_string();
     }
     let (roundtrip, _, decode_errors) = encoding_rs::GBK.decode(repaired.as_bytes());
-    if decode_errors || roundtrip != label { return label.to_string(); }
+    if decode_errors || roundtrip != label {
+        return label.to_string();
+    }
     repaired.to_string()
 }
 
-fn deserialize_catalog_label<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+fn deserialize_catalog_label<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
     let label = <String as serde::Deserialize>::deserialize(deserializer)?;
     Ok(repair_catalog_label(&label))
 }
@@ -255,7 +263,10 @@ impl RuntimeShared {
         if line.trim().is_empty() {
             return;
         }
-        let clipped: String = crate::wecom_sanitize::redact_diagnostic(line).chars().take(400).collect();
+        let clipped: String = crate::wecom_sanitize::redact_diagnostic(line)
+            .chars()
+            .take(400)
+            .collect();
         if let Ok(mut lines) = self.stderr.lock() {
             lines.push(clipped);
             let overflow = lines.len().saturating_sub(STDERR_TAIL_LINES);
@@ -426,7 +437,11 @@ impl DshEngine {
                 model: String::new(),
                 effort: String::new(),
                 runtime: None,
-                sessions: if is_reverse_doc_tag(&tag) { HashMap::new() } else { load_sessions(&tag) },
+                sessions: if is_reverse_doc_tag(&tag) {
+                    HashMap::new()
+                } else {
+                    load_sessions(&tag)
+                },
                 active: ActiveSessions::default(),
                 applied: HashMap::new(),
                 unsupported_efforts: HashSet::new(),
@@ -499,7 +514,8 @@ impl DshEngine {
     /// 下一轮 `session/resume` 都会失败（-32603）并新建会话，在 Harness 历史里
     /// 留一条「未命名」空壳——一批一条，很容易堆成一片。
     pub async fn configure_docgen(&self, workspace: String, doc_dir: String, readonly: bool) {
-        self.configure_docgen_scope(workspace, doc_dir, readonly, None).await;
+        self.configure_docgen_scope(workspace, doc_dir, readonly, None)
+            .await;
     }
 
     pub(crate) async fn configure_docgen_scope(
@@ -509,18 +525,24 @@ impl DshEngine {
         readonly: bool,
         evidence_dir: Option<String>,
     ) {
-        let tier = if readonly { Tier::Read } else { Tier::Workspace };
+        let tier = if readonly {
+            Tier::Read
+        } else {
+            Tier::Workspace
+        };
         {
             let g = self.inner.lock().await;
-            if g.docgen_evidence == evidence_dir && docgen_config_unchanged(
-                g.tier,
-                &g.workspace,
-                g.docgen_policy.as_ref(),
-                tier,
-                &workspace,
-                &doc_dir,
-                readonly,
-            ) {
+            if g.docgen_evidence == evidence_dir
+                && docgen_config_unchanged(
+                    g.tier,
+                    &g.workspace,
+                    g.docgen_policy.as_ref(),
+                    tier,
+                    &workspace,
+                    &doc_dir,
+                    readonly,
+                )
+            {
                 return;
             }
         }
@@ -538,10 +560,14 @@ impl DshEngine {
     pub async fn verify_docgen_guard(&self) -> Result<(), String> {
         let g = self.inner.lock().await;
         let (doc_dir, readonly) = g.docgen_policy.as_ref().ok_or("文档工具闸门未配置")?;
-        let ready = engine_dir().ok_or("应用数据目录不可用")?.join(docgen_ready_file_name(&self.tag));
-        let text = std::fs::read_to_string(ready).map_err(|_| "DSH 文档工具闸门未就绪，本轮不调用模型")?;
+        let ready = engine_dir()
+            .ok_or("应用数据目录不可用")?
+            .join(docgen_ready_file_name(&self.tag));
+        let text =
+            std::fs::read_to_string(ready).map_err(|_| "DSH 文档工具闸门未就绪，本轮不调用模型")?;
         let receipt: Value = serde_json::from_str(&text).map_err(|_| "文档工具闸门回执无效")?;
-        let mut expected = json!({"workspace": g.workspace, "docDir": doc_dir, "readonly": readonly});
+        let mut expected =
+            json!({"workspace": g.workspace, "docDir": doc_dir, "readonly": readonly});
         if let Some(evidence) = &g.docgen_evidence {
             expected["evidenceDir"] = json!(evidence);
         }
@@ -559,20 +585,35 @@ impl DshEngine {
     }
 
     pub(crate) async fn set_docgen_mcp(
-        &self, workspace: &str, git_tools: bool, servers: Vec<crate::mcp::McpServerSpec>,
+        &self,
+        workspace: &str,
+        git_tools: bool,
+        servers: Vec<crate::mcp::McpServerSpec>,
     ) -> Result<(), String> {
-        self.set_docgen_mcp_scoped(workspace, git_tools, servers, None).await
+        self.set_docgen_mcp_scoped(workspace, git_tools, servers, None)
+            .await
     }
 
     pub(crate) async fn set_docgen_mcp_scoped(
-        &self, workspace: &str, git_tools: bool, servers: Vec<crate::mcp::McpServerSpec>,
+        &self,
+        workspace: &str,
+        git_tools: bool,
+        servers: Vec<crate::mcp::McpServerSpec>,
         research: Option<crate::mcp::McpServerSpec>,
     ) -> Result<(), String> {
         let mut mcp = Vec::new();
         let mut routes = Vec::new();
         if git_tools && !workspace.trim().is_empty() {
             let git = ensure_docgen_git_mcp_spec(workspace)?;
-            for tool in ["git_log", "git_diff", "git_show", "git_file", "git_blame", "git_status", "git_names"] {
+            for tool in [
+                "git_log",
+                "git_diff",
+                "git_show",
+                "git_file",
+                "git_blame",
+                "git_status",
+                "git_names",
+            ] {
                 routes.push(format!("mcp__docgen-git__{tool}"));
             }
             mcp.push(git);
@@ -580,24 +621,36 @@ impl DshEngine {
         if let Some(spec) = research {
             let probe = spec.clone();
             let tools = tokio::task::spawn_blocking(move || crate::mcp::docgen_tool_names(&probe))
-                .await.map_err(|e| e.to_string())??;
-            routes.extend(tools.iter().map(|tool| format!("mcp__{}__{tool}", spec.name)));
+                .await
+                .map_err(|e| e.to_string())??;
+            routes.extend(
+                tools
+                    .iter()
+                    .map(|tool| format!("mcp__{}__{tool}", spec.name)),
+            );
             mcp.push(spec);
         }
         for spec in servers {
             let name = crate::mcp::sanitize_name(&spec.name);
-            if mcp.iter().any(|s| s.name == name) { continue; }
+            if mcp.iter().any(|s| s.name == name) {
+                continue;
+            }
             let key = crate::mcp::docgen_key(&spec);
             let probe = tokio::task::spawn_blocking(move || crate::mcp::docgen_tool_names(&spec));
             let Ok(Ok(tools)) = probe.await else {
                 crate::wecom_log::write("docgen", &format!("MCP {name} 不可用，本轮跳过"));
                 continue;
             };
-            if tools.is_empty() { continue; }
+            if tools.is_empty() {
+                continue;
+            }
             routes.extend(tools.iter().map(|tool| format!("mcp__{name}__{tool}")));
             mcp.push(crate::mcp::McpServerSpec {
                 name,
-                command: std::env::current_exe().map_err(|e|e.to_string())?.to_string_lossy().into_owned(),
+                command: std::env::current_exe()
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .into_owned(),
                 args: format!("--docgen-readonly-mcp {key}"),
             });
         }
@@ -724,7 +777,8 @@ impl DshEngine {
             )
             .await
             {
-                let catalog = parse_config_options(result.get("configOptions").unwrap_or(&Value::Null));
+                let catalog =
+                    parse_config_options(result.get("configOptions").unwrap_or(&Value::Null));
                 if !catalog.is_empty() {
                     let session_id = result
                         .get("sessionId")
@@ -807,23 +861,39 @@ impl DshEngine {
     /// Only return a catalog cached for this exact probe workspace. No process
     /// or ACP session is created when opening an already-known configuration.
     pub async fn cached_models(&self) -> Option<DshModelCatalog> {
-        let workspace=self.workspace().await;
-        load_catalog_cache(&self.tag).filter(|cache|cache.workspace==workspace && !cache.catalog.is_empty()).map(|cache|cache.catalog)
+        let workspace = self.workspace().await;
+        load_catalog_cache(&self.tag)
+            .filter(|cache| cache.workspace == workspace && !cache.catalog.is_empty())
+            .map(|cache| cache.catalog)
     }
 
     /// Uses the catalog's dedicated probe session. It never prompts a model,
     /// passes MCP services, or touches any running account's session mapping.
-    pub async fn model_capabilities(&self, requested: &str) -> Result<DshModelCapabilities,String> {
-        let catalog=self.models(true).await?;
-        let model=if requested.trim().is_empty(){
+    pub async fn model_capabilities(
+        &self,
+        requested: &str,
+    ) -> Result<DshModelCapabilities, String> {
+        let catalog = self.models(true).await?;
+        let model = if requested.trim().is_empty() {
             catalog.current.clone()
-        }else{
+        } else {
             resolve_catalog_model(&catalog, requested)?
         };
-        let option=catalog.groups.iter().flat_map(|group|&group.options).find(|option|option.value==model).ok_or_else(|| missing_catalog_model_error(&catalog, &model))?;
-        let session=self.inner.lock().await.probe.clone().ok_or("DSH 模型探针会话不可用")?;
-        let(shared,writer)=self.parts().await?;
-        model_capabilities_rpc(&shared,&writer,&session,&model,&option.name).await
+        let option = catalog
+            .groups
+            .iter()
+            .flat_map(|group| &group.options)
+            .find(|option| option.value == model)
+            .ok_or_else(|| missing_catalog_model_error(&catalog, &model))?;
+        let session = self
+            .inner
+            .lock()
+            .await
+            .probe
+            .clone()
+            .ok_or("DSH 模型探针会话不可用")?;
+        let (shared, writer) = self.parts().await?;
+        model_capabilities_rpc(&shared, &writer, &session, &model, &option.name).await
     }
 
     /// Apply the requested configuration; an RPC acknowledgement is not a model-use observation.
@@ -873,7 +943,9 @@ impl DshEngine {
         };
         {
             let g = self.inner.lock().await;
-            if g.unsupported_efforts.contains(&(model.clone(), effort.clone())) {
+            if g.unsupported_efforts
+                .contains(&(model.clone(), effort.clone()))
+            {
                 // 已知该模型不吃这一档：直接用 provider 默认，省一次注定失败的 RPC。
                 effort = String::new();
             }
@@ -892,13 +964,16 @@ impl DshEngine {
             Ok(()) => {}
             Err(e) if effort_rejected_by_model(&e) && !effort.trim().is_empty() => {
                 let mut g = self.inner.lock().await;
-                g.unsupported_efforts.insert((model.clone(), effort.clone()));
+                g.unsupported_efforts
+                    .insert((model.clone(), effort.clone()));
                 g.applied.remove(session_id);
                 drop(g);
                 // 同一会话模型 RPC 已成功，只补一次「清除到默认」也不必：set 失败时
                 // DSH 保留了上一次成功值，这里按 provider 默认语义继续本轮。
-                crate::wecom_log::write("dsh",
-                    &format!("reasoning_effort={effort} 被模型拒绝，已回落 provider 默认：{e}"));
+                crate::wecom_log::write(
+                    "dsh",
+                    &format!("reasoning_effort={effort} 被模型拒绝，已回落 provider 默认：{e}"),
+                );
                 effort = String::new();
             }
             Err(e) if model_rejected_by_catalog(&e) && !requested.trim().is_empty() => {
@@ -927,7 +1002,8 @@ impl DshEngine {
             Err(e) => return Err(e),
         }
         let mut g = self.inner.lock().await;
-        g.applied.insert(session_id.to_string(), (model.clone(), effort.clone()));
+        g.applied
+            .insert(session_id.to_string(), (model.clone(), effort.clone()));
         Ok((model, effort))
     }
 
@@ -1000,16 +1076,36 @@ impl DshEngine {
         if *readonly != writer.brokered {
             return Err("文档主会话的写入权限与运行约定不匹配".into());
         }
-        let grants: Vec<_> = g.mcp.iter().map(|s| {
-            let args = if crate::reverse_doc::research::key(s).is_some() { "research" } else { &s.args };
-            json!([s.name, s.command, args])
-        }).collect();
-        let config = json!(["writer", writer.run, writer.version, g.workspace, dir, g.model, g.effort,
-            g.docgen_routes, grants, system]);
+        let grants: Vec<_> = g
+            .mcp
+            .iter()
+            .map(|s| {
+                let args = if crate::reverse_doc::research::key(s).is_some() {
+                    "research"
+                } else {
+                    &s.args
+                };
+                json!([s.name, s.command, args])
+            })
+            .collect();
+        let config = json!([
+            "writer",
+            writer.run,
+            writer.version,
+            g.workspace,
+            dir,
+            g.model,
+            g.effort,
+            g.docgen_routes,
+            grants,
+            system
+        ]);
         let scope = format!("writer-{:x}", Sha256::digest(config.to_string()));
         if let Some(saved) = &writer.checkpoint {
             if saved.scope == scope && !saved.id.is_empty() {
-                g.sessions.entry(scope.clone()).or_insert_with(|| saved.id.clone());
+                g.sessions
+                    .entry(scope.clone())
+                    .or_insert_with(|| saved.id.clone());
             }
         }
         Ok(scope)
@@ -1047,7 +1143,9 @@ impl DshEngine {
                 g.workspace.clone(),
                 existing,
                 validated,
-                if g.docgen_evidence.is_some() { json!([]) } else {
+                if g.docgen_evidence.is_some() {
+                    json!([])
+                } else {
                     acp_mcp_servers(&scoped_skywalking_specs(&g.mcp, &self.tag, key)?)
                 },
             )
@@ -1114,7 +1212,9 @@ impl DshEngine {
     /// A marker belongs to this engine and conversation, never another bot's
     /// otherwise identical OAP config. ACP binds the matching spec per session.
     pub async fn mark_skywalking_turn(&self, key: &str, token: &str) -> Result<(), String> {
-        if token.trim().is_empty() { return Ok(()); }
+        if token.trim().is_empty() {
+            return Ok(());
+        }
         let specs = self.inner.lock().await.mcp.clone();
         for spec in scoped_skywalking_specs(&specs, &self.tag, key)? {
             if let Some(path) = skywalking_spec_config(&spec) {
@@ -1251,11 +1351,24 @@ impl DshEngine {
         let tag = self.tag.clone();
         let (policy, evidence, routes) = {
             let g = self.inner.lock().await;
-            (g.docgen_policy.clone(), g.docgen_evidence.clone(), g.docgen_routes.clone())
+            (
+                g.docgen_policy.clone(),
+                g.docgen_evidence.clone(),
+                g.docgen_routes.clone(),
+            )
         };
-        let prepared = tokio::task::spawn_blocking(move || prepare_launch(&tag, tier, &workspace, policy.as_ref(), evidence.as_deref(), &routes))
-            .await
-            .map_err(|e| format!("启动准备失败：{e}"))??;
+        let prepared = tokio::task::spawn_blocking(move || {
+            prepare_launch(
+                &tag,
+                tier,
+                &workspace,
+                policy.as_ref(),
+                evidence.as_deref(),
+                &routes,
+            )
+        })
+        .await
+        .map_err(|e| format!("启动准备失败：{e}"))??;
 
         let mut cmd = tokio::process::Command::new(&prepared.program);
         cmd.args(&prepared.args)
@@ -1369,7 +1482,9 @@ impl DshEngine {
 
     async fn persist_sessions(&self) {
         // Reverse-doc checkpoints belong to the job in SQLite, never a shared IM namespace.
-        if is_reverse_doc_tag(&self.tag) { return; }
+        if is_reverse_doc_tag(&self.tag) {
+            return;
+        }
         let map = {
             let g = self.inner.lock().await;
             g.sessions.clone()
@@ -1642,7 +1757,11 @@ impl RpcFailure {
         };
         // Structured data.code that did not qualify as session_unavailable → fail closed
         // (already_active / auth / bare not_found without resource=session, etc.).
-        if error.pointer("/data/code").and_then(Value::as_str).is_some() {
+        if error
+            .pointer("/data/code")
+            .and_then(Value::as_str)
+            .is_some()
+        {
             return false;
         }
         let msg = error
@@ -1669,9 +1788,7 @@ impl RpcFailure {
         // Opaque Internal error after process restart: on-disk id is typically dead.
         // Require the ACP message (empty message alone is too weak without structure).
         // Skip "Internal error: turn failed: …" — that belongs to prompt, not resume lifetime.
-        code == Some(-32603)
-            && msg.starts_with("internal error")
-            && !msg.contains("turn failed")
+        code == Some(-32603) && msg.starts_with("internal error") && !msg.contains("turn failed")
     }
 }
 
@@ -1855,7 +1972,14 @@ struct PreparedLaunch {
 }
 
 /// 阻塞部分：解析 CLI、清陈旧凭证锁、写 patch、校验工作区。
-fn prepare_launch(tag: &str, tier: Tier, workspace: &str, docgen: Option<&(String, bool)>, evidence: Option<&str>, routes: &[String]) -> Result<PreparedLaunch, String> {
+fn prepare_launch(
+    tag: &str,
+    tier: Tier,
+    workspace: &str,
+    docgen: Option<&(String, bool)>,
+    evidence: Option<&str>,
+    routes: &[String],
+) -> Result<PreparedLaunch, String> {
     let workspace = PathBuf::from(workspace.trim());
     if !workspace.is_absolute() {
         return Err("DSH 工作区必须是绝对路径".into());
@@ -1888,10 +2012,14 @@ fn prepare_launch(tag: &str, tier: Tier, workspace: &str, docgen: Option<&(Strin
     }
     if let Some((doc_dir, readonly)) = docgen {
         let ready = patch.with_file_name(docgen_ready_file_name(tag));
-        if ready.exists() { std::fs::remove_file(&ready).map_err(|e| e.to_string())?; }
+        if ready.exists() {
+            std::fs::remove_file(&ready).map_err(|e| e.to_string())?;
+        }
         let guard = patch.with_file_name(format!("docgen-guard-{tag}.mjs"));
         std::fs::write(&guard, include_str!("docgen_guard.mjs")).map_err(|e| e.to_string())?;
-        let extra = docgen_patch_yaml(&guard, &ready, &workspace, doc_dir, *readonly, evidence, routes)?;
+        let extra = docgen_patch_yaml(
+            &guard, &ready, &workspace, doc_dir, *readonly, evidence, routes,
+        )?;
         append_patch_rows(&patch, &extra)?;
     }
 
@@ -2042,7 +2170,12 @@ fn provider_related(left: &str, right: &str) -> bool {
         && (left == right || left.starts_with(&right) || right.starts_with(&left))
 }
 
-fn provider_matches(requested: &str, option_provider: &str, group_id: &str, group_name: &str) -> bool {
+fn provider_matches(
+    requested: &str,
+    option_provider: &str,
+    group_id: &str,
+    group_name: &str,
+) -> bool {
     provider_related(requested, option_provider)
         || provider_related(requested, group_id)
         || group_name
@@ -2184,7 +2317,8 @@ pub fn is_transient_turn_error(raw: &str) -> bool {
         return false;
     }
     lower.contains("concurrency limit")
-        || (lower.contains("并发") && (lower.contains("限流") || lower.contains("上限") || lower.contains("请稍后")))
+        || (lower.contains("并发")
+            && (lower.contains("限流") || lower.contains("上限") || lower.contains("请稍后")))
         || lower.contains("模型服务并发受限")
         || lower.contains("模型服务限流")
         || (lower.contains("429")
@@ -2221,11 +2355,10 @@ pub fn friendly_turn_error(raw: &str) -> String {
     if model_rejected_by_catalog(raw)
         || (lower.contains("unknown model option") && lower.contains("-32602"))
     {
-        return format!(
-            "所选模型不在 DSH 可用目录中，请刷新或重新选择。（原始错误：{raw}）"
-        );
+        return format!("所选模型不在 DSH 可用目录中，请刷新或重新选择。（原始错误：{raw}）");
     }
-    if lower.contains("宿主回收") || (lower.contains("文档任务引擎") && lower.contains("本轮结束")) {
+    if lower.contains("宿主回收") || (lower.contains("文档任务引擎") && lower.contains("本轮结束"))
+    {
         return "文档任务引擎已由宿主回收，本轮结束".into();
     }
     if lower.contains("no api key")
@@ -2316,18 +2449,20 @@ pub(crate) fn ensure_skywalking_mcp_spec(
         return Ok(None);
     }
     let executable = std::env::current_exe().map_err(|_| "无法定位 SkyWalking MCP 程序")?;
-    let dir = engine_dir()
-        .ok_or("找不到应用数据目录")?
-        .join("mcp");
+    let dir = engine_dir().ok_or("找不到应用数据目录")?.join("mcp");
     ensure_skywalking_mcp_spec_in(&dir, &executable, addr, header, tz_offset_minutes)
 }
 
 /// Profile-bound enterprise business API. Remote writes are available only for
 /// Full; the server itself checks the sealed permission on every invocation.
-pub(crate) fn ensure_business_mcp_spec(corp_id:&str,corp_secret:&str,permission:&str)->Result<Option<crate::mcp::McpServerSpec>,String>{
-    let executable=std::env::current_exe().map_err(|_|"无法定位企微业务 MCP 程序")?;
-    let directory=engine_dir().ok_or("找不到应用数据目录")?.join("mcp");
-    crate::im_business_mcp::ensure_spec(&directory,&executable,corp_id,corp_secret,permission)
+pub(crate) fn ensure_business_mcp_spec(
+    corp_id: &str,
+    corp_secret: &str,
+    permission: &str,
+) -> Result<Option<crate::mcp::McpServerSpec>, String> {
+    let executable = std::env::current_exe().map_err(|_| "无法定位企微业务 MCP 程序")?;
+    let directory = engine_dir().ok_or("找不到应用数据目录")?.join("mcp");
+    crate::im_business_mcp::ensure_spec(&directory, &executable, corp_id, corp_secret, permission)
 }
 
 /// 内置只读 git MCP：让 DSH 文档任务自己查完整 diff / 历史 / blame，
@@ -2338,9 +2473,7 @@ pub(crate) fn ensure_docgen_git_mcp_spec(
 ) -> Result<crate::mcp::McpServerSpec, String> {
     let node = crate::dsh_commands::node_exe(&crate::dsh_commands::dsh_path_value())
         .ok_or("未找到 node.exe：DSH 依赖的 Node 运行时不可用")?;
-    let dir = engine_dir()
-        .ok_or("找不到应用数据目录")?
-        .join("mcp");
+    let dir = engine_dir().ok_or("找不到应用数据目录")?.join("mcp");
     ensure_docgen_git_mcp_spec_in(&dir, &node, workspace)
 }
 
@@ -2412,8 +2545,9 @@ fn ensure_skywalking_mcp_spec_in(
     // The filename fingerprints plaintext content; the file itself protects secrets.
     let mut config: Value = serde_json::from_slice(&body).map_err(|_| "SkyWalking 配置无效")?;
     config["header"] = json!(crate::secret_protect::protect_secret(header.trim())?);
-    if !config_path.exists() { std::fs::write(&config_path, config.to_string())
-        .map_err(|e| format!("写入 SkyWalking MCP 配置失败：{e}"))?;
+    if !config_path.exists() {
+        std::fs::write(&config_path, config.to_string())
+            .map_err(|e| format!("写入 SkyWalking MCP 配置失败：{e}"))?;
     }
     // Other accounts may still own their config. Never delete another active
     // endpoint's file merely because this account was reconfigured.
@@ -2426,22 +2560,45 @@ fn ensure_skywalking_mcp_spec_in(
 
 fn skywalking_spec_config(spec: &crate::mcp::McpServerSpec) -> Option<std::path::PathBuf> {
     let args = crate::mcp::split_args(&spec.args);
-    (spec.name == "skywalking" && args.first().is_some_and(|arg| arg == "--skywalking-mcp") && args.len() == 2)
+    (spec.name == "skywalking"
+        && args.first().is_some_and(|arg| arg == "--skywalking-mcp")
+        && args.len() == 2)
         .then(|| std::path::PathBuf::from(&args[1]))
 }
 
-fn scoped_skywalking_specs(specs: &[crate::mcp::McpServerSpec], engine: &str, key: &str) -> Result<Vec<crate::mcp::McpServerSpec>, String> {
+fn scoped_skywalking_specs(
+    specs: &[crate::mcp::McpServerSpec],
+    engine: &str,
+    key: &str,
+) -> Result<Vec<crate::mcp::McpServerSpec>, String> {
     use sha2::{Digest, Sha256};
-    specs.iter().map(|spec| {
-        let Some(config) = skywalking_spec_config(spec) else { return Ok(spec.clone()); };
-        let parent = config.parent().ok_or("SkyWalking 配置路径无效")?;
-        let body = std::fs::read(&config).map_err(|_| "SkyWalking 配置读取失败")?;
-        let hash = Sha256::digest(serde_json::to_vec(&(engine, key, config.file_name())).map_err(|e| e.to_string())?);
-        let path = parent.join("sessions").join(format!("skywalking-{:x}.json", hash));
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(|_| "创建 SkyWalking 会话目录失败")?;
-        if !path.exists() { std::fs::write(&path, body).map_err(|_| "写入 SkyWalking 会话配置失败")?; }
-        Ok(crate::mcp::McpServerSpec { name: spec.name.clone(), command: spec.command.clone(), args: format!("--skywalking-mcp \"{}\"", path.display()) })
-    }).collect()
+    specs
+        .iter()
+        .map(|spec| {
+            let Some(config) = skywalking_spec_config(spec) else {
+                return Ok(spec.clone());
+            };
+            let parent = config.parent().ok_or("SkyWalking 配置路径无效")?;
+            let body = std::fs::read(&config).map_err(|_| "SkyWalking 配置读取失败")?;
+            let hash = Sha256::digest(
+                serde_json::to_vec(&(engine, key, config.file_name()))
+                    .map_err(|e| e.to_string())?,
+            );
+            let path = parent
+                .join("sessions")
+                .join(format!("skywalking-{:x}.json", hash));
+            std::fs::create_dir_all(path.parent().unwrap())
+                .map_err(|_| "创建 SkyWalking 会话目录失败")?;
+            if !path.exists() {
+                std::fs::write(&path, body).map_err(|_| "写入 SkyWalking 会话配置失败")?;
+            }
+            Ok(crate::mcp::McpServerSpec {
+                name: spec.name.clone(),
+                command: spec.command.clone(),
+                args: format!("--skywalking-mcp \"{}\"", path.display()),
+            })
+        })
+        .collect()
 }
 
 /// 每次启动重写：`--patch` 是「追加覆盖」，但单个条目是整体赋值（config 不深合并），
@@ -2478,17 +2635,44 @@ fn docgen_ready_file_name(tag: &str) -> String {
     format!("docgen-guard-ready-{tag}.json")
 }
 
-fn docgen_patch_yaml(guard: &std::path::Path, ready: &std::path::Path, workspace: &std::path::Path, doc_dir: &str, readonly: bool, evidence: Option<&str>, routes: &[String]) -> Result<String, String> {
+fn docgen_patch_yaml(
+    guard: &std::path::Path,
+    ready: &std::path::Path,
+    workspace: &std::path::Path,
+    doc_dir: &str,
+    readonly: bool,
+    evidence: Option<&str>,
+    routes: &[String],
+) -> Result<String, String> {
     // 取消命令/子代理/工作流等入口；guard 对实际派发再次按白名单拒绝。
     let mut rows: Vec<serde_json::Value> = [
-        "tool-bash", "tool-pwsh", "tool-jobs", "tool-subagent", "tool-subagent-fork",
-        "tool-subagent-control", "tool-workflow", "tool-skill", "tool-web", "tool-working-directory",
-    ].iter().map(|id| json!({"id": id, "disabled": true})).collect();
+        "tool-bash",
+        "tool-pwsh",
+        "tool-jobs",
+        "tool-subagent",
+        "tool-subagent-fork",
+        "tool-subagent-control",
+        "tool-workflow",
+        "tool-skill",
+        "tool-web",
+        "tool-working-directory",
+    ]
+    .iter()
+    .map(|id| json!({"id": id, "disabled": true}))
+    .collect();
     let mut config = json!({"workspace": workspace.to_string_lossy(), "docDir": doc_dir, "readonly": readonly,
         "mcpTools": routes, "readyFile": ready.to_string_lossy()});
     if let Some(evidence) = evidence {
-        rows.extend(["agent-instructions", "skill-filesystem", "tool-executor-ptc", "mcp-resources"].iter()
-            .map(|id| json!({"id": id, "disabled": true})));
+        rows.extend(
+            [
+                "agent-instructions",
+                "skill-filesystem",
+                "tool-executor-ptc",
+                "mcp-resources",
+            ]
+            .iter()
+            .map(|id| json!({"id": id, "disabled": true})),
+        );
         config["evidenceDir"] = json!(evidence);
     }
     rows.push(json!({"insert": [{
@@ -2496,18 +2680,21 @@ fn docgen_patch_yaml(guard: &std::path::Path, ready: &std::path::Path, workspace
         "name": guard.to_string_lossy(),
         "config": config
     }]}));
-    serde_yaml::to_string(&rows).map(|s| format!("\n{}", s.trim_start_matches("---\n"))).map_err(|e| e.to_string())
+    serde_yaml::to_string(&rows)
+        .map(|s| format!("\n{}", s.trim_start_matches("---\n")))
+        .map_err(|e| e.to_string())
 }
 
 /// 落盘插件并把 insert 行追加进覆盖层。失败由调用方降级成「没有前缀」，不阻断启动。
-fn install_channel_title_prefix(patch: &std::path::Path, tag: &str, label: &str) -> Result<(), String> {
+fn install_channel_title_prefix(
+    patch: &std::path::Path,
+    tag: &str,
+    label: &str,
+) -> Result<(), String> {
     let plugin = patch.with_file_name(channel_title_prefix_file_name(tag));
     std::fs::write(&plugin, include_str!("channel_title_prefix.mjs"))
         .map_err(|e| format!("写入会话标题前缀插件失败：{e}"))?;
-    append_patch_rows(
-        patch,
-        &channel_title_prefix_patch_yaml(&plugin, label)?,
-    )
+    append_patch_rows(patch, &channel_title_prefix_patch_yaml(&plugin, label)?)
 }
 
 /// 标题前缀插件文件名：`tag` 为空时按通道引擎命名。带 tag 是为了让通道引擎与
@@ -2523,7 +2710,10 @@ fn channel_title_prefix_file_name(tag: &str) -> String {
 /// 覆盖层行：把标题前缀插件 insert 进 profile 根。`name` 用绝对路径即可，
 /// DSH 的 loader 直接 import（与 docgen guard 同一条路），不需要 `file://`。
 /// 走 serde_yaml 而不是手拼字符串：Windows 反斜杠路径不会被写坏。
-fn channel_title_prefix_patch_yaml(plugin: &std::path::Path, label: &str) -> Result<String, String> {
+fn channel_title_prefix_patch_yaml(
+    plugin: &std::path::Path,
+    label: &str,
+) -> Result<String, String> {
     let mut config = json!({ "label": label });
     // Only this known legacy channel mapping is migrated. Other title content
     // and other engines' labels must not be guessed or rewritten.
@@ -2808,11 +2998,7 @@ fn handle_frame(line: &str, shared: &Arc<RuntimeShared>, writer: &mpsc::Unbounde
     }
 }
 
-fn route(
-    turns: &StdMutex<HashMap<String, TurnSink>>,
-    session: &str,
-    event: DshEvent,
-) -> bool {
+fn route(turns: &StdMutex<HashMap<String, TurnSink>>, session: &str, event: DshEvent) -> bool {
     if let Ok(map) = turns.lock() {
         if let Some(sink) = map.get(session) {
             return sink.tx.send(event).is_ok();
@@ -2853,14 +3039,26 @@ async fn apply_selection_rpc(
     effort: &str,
 ) -> Result<(), String> {
     if !model.trim().is_empty() {
-        rpc_call(shared, writer, "session/set_config_option",
-            json!({"sessionId":session_id,"configId":"model","value":model}), SESSION_TIMEOUT)
-            .await.map_err(|e| format!("应用模型失败，本轮未提交模型任务：{e}"))?;
+        rpc_call(
+            shared,
+            writer,
+            "session/set_config_option",
+            json!({"sessionId":session_id,"configId":"model","value":model}),
+            SESSION_TIMEOUT,
+        )
+        .await
+        .map_err(|e| format!("应用模型失败，本轮未提交模型任务：{e}"))?;
     }
     if !effort.trim().is_empty() {
-        rpc_call(shared, writer, "session/set_config_option",
-            json!({"sessionId":session_id,"configId":"reasoning_effort","value":effort}), SESSION_TIMEOUT)
-            .await.map_err(|e| format!("应用思考强度失败，本轮未提交模型任务：{e}"))?;
+        rpc_call(
+            shared,
+            writer,
+            "session/set_config_option",
+            json!({"sessionId":session_id,"configId":"reasoning_effort","value":effort}),
+            SESSION_TIMEOUT,
+        )
+        .await
+        .map_err(|e| format!("应用思考强度失败，本轮未提交模型任务：{e}"))?;
     }
     Ok(())
 }
@@ -2872,17 +3070,41 @@ async fn model_capabilities_rpc(
     model: &str,
     name: &str,
 ) -> Result<DshModelCapabilities, String> {
-    let response=rpc_call(shared,writer,"session/set_config_option",json!({"sessionId":session_id,"configId":"model","value":model}),SESSION_TIMEOUT)
-        .await.map_err(|error|format!("读取所选模型能力失败：{error}"))?;
-    let config=response.get("configOptions").filter(|options|options.is_array());
-    let parsed=parse_config_options(config.unwrap_or(&Value::Null));
-    if !parsed.current.is_empty() && parsed.current!=model {return Err("DSH 返回的模型与请求不一致，未采用思考档位".into());}
-    let status=match config {
-        None=>"unknown",
-        Some(_) if parsed.effort.as_ref().is_some_and(|effort|!effort.options.is_empty())=>"supported",
-        Some(_)=>"unsupported",
+    let response = rpc_call(
+        shared,
+        writer,
+        "session/set_config_option",
+        json!({"sessionId":session_id,"configId":"model","value":model}),
+        SESSION_TIMEOUT,
+    )
+    .await
+    .map_err(|error| format!("读取所选模型能力失败：{error}"))?;
+    let config = response
+        .get("configOptions")
+        .filter(|options| options.is_array());
+    let parsed = parse_config_options(config.unwrap_or(&Value::Null));
+    if !parsed.current.is_empty() && parsed.current != model {
+        return Err("DSH 返回的模型与请求不一致，未采用思考档位".into());
+    }
+    let status = match config {
+        None => "unknown",
+        Some(_)
+            if parsed
+                .effort
+                .as_ref()
+                .is_some_and(|effort| !effort.options.is_empty()) =>
+        {
+            "supported"
+        }
+        Some(_) => "unsupported",
     };
-    Ok(DshModelCapabilities{model:model.into(),name:name.into(),status:status.into(),effort:parsed.effort,checked_at:chrono::Utc::now().to_rfc3339()})
+    Ok(DshModelCapabilities {
+        model: model.into(),
+        name: name.into(),
+        status: status.into(),
+        effort: parsed.effort,
+        checked_at: chrono::Utc::now().to_rfc3339(),
+    })
 }
 
 async fn rpc_call(
@@ -2916,10 +3138,15 @@ async fn rpc_call_typed(
     }
     // Outer turn/configuration deadlines can drop this future before its own timeout.
     // Always remove the pending sender; a late ACP reply then has no waiter to revive.
-    struct PendingGuard<'a> { shared: &'a RuntimeShared, id: u64 }
+    struct PendingGuard<'a> {
+        shared: &'a RuntimeShared,
+        id: u64,
+    }
     impl Drop for PendingGuard<'_> {
         fn drop(&mut self) {
-            if let Ok(mut pending) = self.shared.rpc.pending.lock() { pending.remove(&self.id); }
+            if let Ok(mut pending) = self.shared.rpc.pending.lock() {
+                pending.remove(&self.id);
+            }
         }
     }
     let _pending_guard = PendingGuard { shared, id };
@@ -2955,16 +3182,31 @@ mod tests {
         assert_eq!(title_label_for_tag("bot-weixin-example"), "企业微信");
         assert_eq!(title_label_for_tag("bot-real-wecom"), "企业微信");
         assert_eq!(title_label_for_tag("reverse-doc-workspace"), "逆向工程");
-        assert_eq!(sessions_file_name("bot-im-weixin-abc123"), "sessions-bot-im-weixin-abc123.json");
-        let patch = channel_title_prefix_patch_yaml(std::path::Path::new(r"D:\data\prefix.mjs"), WEIXIN_TITLE_LABEL).unwrap();
+        assert_eq!(
+            sessions_file_name("bot-im-weixin-abc123"),
+            "sessions-bot-im-weixin-abc123.json"
+        );
+        let patch = channel_title_prefix_patch_yaml(
+            std::path::Path::new(r"D:\data\prefix.mjs"),
+            WEIXIN_TITLE_LABEL,
+        )
+        .unwrap();
         let parsed: serde_yaml::Value = serde_yaml::from_str(&patch).unwrap();
-        assert_eq!(parsed[0]["insert"][0]["config"]["label"].as_str(), Some("微信"));
-        assert_eq!(parsed[0]["insert"][0]["config"]["legacyLabels"][0].as_str(), Some("企业微信"));
+        assert_eq!(
+            parsed[0]["insert"][0]["config"]["label"].as_str(),
+            Some("微信")
+        );
+        assert_eq!(
+            parsed[0]["insert"][0]["config"]["legacyLabels"][0].as_str(),
+            Some("企业微信")
+        );
     }
 
     #[test]
     fn catalog_labels_recover_reversible_gbk_mojibake_without_changing_ids() {
-        let catalog = parse_config_options(&json!([{"id":"model","currentValue":"opaque-id","options":[{"group":"sub2","name":"sub2api-涓婃捣","options":[{"value":"opaque-id","name":"模型 · 上海"}]},{"group":"sub2api","name":"sub2api-姝︽眽","options":[]}]}]));
+        let catalog = parse_config_options(
+            &json!([{"id":"model","currentValue":"opaque-id","options":[{"group":"sub2","name":"sub2api-涓婃捣","options":[{"value":"opaque-id","name":"模型 · 上海"}]},{"group":"sub2api","name":"sub2api-姝︽眽","options":[]}]}]),
+        );
         assert_eq!(catalog.groups[0].name, "sub2api-上海");
         assert_eq!(catalog.groups[1].name, "sub2api-武汉");
         assert_eq!(catalog.groups[0].group, "sub2");
@@ -2974,7 +3216,16 @@ mod tests {
         cached["groups"][0]["name"] = json!("sub2api-涓婃捣");
         let restored: DshModelCatalog = serde_json::from_value(cached).unwrap();
         assert_eq!(restored.groups[0].name, "sub2api-上海");
-        for name in ["上海", "武汉", "道路", "OR 路 openrouter/free", "正常中文名称", "Trae Global", "GLM · WorkBuddy", "🧪 测试"] {
+        for name in [
+            "上海",
+            "武汉",
+            "道路",
+            "OR 路 openrouter/free",
+            "正常中文名称",
+            "Trae Global",
+            "GLM · WorkBuddy",
+            "🧪 测试",
+        ] {
             assert_eq!(repair_catalog_label(name), name);
         }
     }
@@ -3012,7 +3263,10 @@ mod tests {
         assert_eq!(back.workspace, "D:/repo");
         assert_eq!(back.catalog.current, "deepseek-v3");
         assert_eq!(back.catalog.groups[0].options[0].name, "v3");
-        assert_eq!(back.catalog.effort.and_then(|e| Some(e.current)), Some("high".into()));
+        assert_eq!(
+            back.catalog.effort.and_then(|e| Some(e.current)),
+            Some("high".into())
+        );
         // 每个引擎（tag）一条缓存：通道空 tag、文档 bot-*/docgen-* 各自独立。
         assert_eq!(catalog_file_name(""), "catalog.json");
         assert_eq!(catalog_file_name("docgen-abc"), "catalog-docgen-abc.json");
@@ -3137,12 +3391,16 @@ mod tests {
     async fn reverse_doc_two_repairs_share_one_writer_and_only_send_feedback() {
         use crate::reverse_doc_model::{SceneBrief, Writer, WriterCheckpoint};
         let engine = DshEngine::with_tag("reverse-doc-test");
-        engine.configure_docgen_scope("D:/fixture".into(), "doc".into(), false, None).await;
+        engine
+            .configure_docgen_scope("D:/fixture".into(), "doc".into(), false, None)
+            .await;
         let mut job = Writer::new("run-a", &SceneBrief::default(), None, false);
         let scope = engine.writer_scope(&job, "system").await.unwrap();
         let (shared, writer, calls, task) = mock_rpc(vec![
             json!({"result":{"sessionId":"main"}}),
-            json!({"result":{}}),json!({"result":{}}),json!({"result":{}}),
+            json!({"result":{}}),
+            json!({"result":{}}),
+            json!({"result":{}}),
         ]);
         let mut active = ActiveSessions::default();
         active.started();
@@ -3150,9 +3408,20 @@ mod tests {
         for round in 0..3 {
             *job.feedback.lock().unwrap() = format!("repair {round}");
             let key = engine.writer_scope(&job, "system").await.unwrap();
-            let (id, action) = acquire_fixture(&mut active, &mut sessions, &key, &shared, &writer, json!([])).await.unwrap();
+            let (id, action) = acquire_fixture(
+                &mut active,
+                &mut sessions,
+                &key,
+                &shared,
+                &writer,
+                json!([]),
+            )
+            .await
+            .unwrap();
             let text = crate::wecom_docgen::docgen_prompt(Some(&job), action, "system", "initial");
-            let mut turn = DshEngine::send_prompt(&shared, writer.clone(), &id, vec![acp_text_block(&text)]).unwrap();
+            let mut turn =
+                DshEngine::send_prompt(&shared, writer.clone(), &id, vec![acp_text_block(&text)])
+                    .unwrap();
             assert!(matches!(turn.next().await, Some(DshEvent::Done(Ok(_)))));
         }
         task.abort();
@@ -3163,16 +3432,24 @@ mod tests {
             assert_eq!(frame["method"], "session/prompt");
             assert_eq!(frame["params"]["sessionId"], "main");
             let prompt = frame["params"]["prompt"][0]["text"].as_str().unwrap();
-            if i == 0 { assert!(prompt.contains("initial")); }
-            else { assert_eq!(prompt, format!("repair {i}")); }
+            if i == 0 {
+                assert!(prompt.contains("initial"));
+            } else {
+                assert_eq!(prompt, format!("repair {i}"));
+            }
         }
-        job.checkpoint = Some(WriterCheckpoint { scope: scope.clone(), id: "main".into() });
+        job.checkpoint = Some(WriterCheckpoint {
+            scope: scope.clone(),
+            id: "main".into(),
+        });
         engine.writer_scope(&job, "system").await.unwrap();
         assert_eq!(engine.inner.lock().await.sessions[&scope], "main");
         assert_ne!(engine.writer_scope(&job, "changed").await.unwrap(), scope);
         job.run = "run-b".into();
         assert_ne!(engine.writer_scope(&job, "system").await.unwrap(), scope);
-        engine.configure_docgen_scope("D:/fixture".into(), "doc".into(), true, None).await;
+        engine
+            .configure_docgen_scope("D:/fixture".into(), "doc".into(), true, None)
+            .await;
         assert!(engine.writer_scope(&job, "system").await.is_err());
     }
 
@@ -3319,10 +3596,10 @@ mod tests {
         );
         task.abort();
         assert!(!RpcFailure::Transport("not_found".into()).session_unavailable());
-        assert!(
-            !RpcFailure::Remote(json!({"code":-32603,"message":"Internal error: turn failed: x"}))
-                .resume_can_recreate()
-        );
+        assert!(!RpcFailure::Remote(
+            json!({"code":-32603,"message":"Internal error: turn failed: x"})
+        )
+        .resume_can_recreate());
     }
 
     #[tokio::test]
@@ -3579,7 +3856,9 @@ mod tests {
             retiring: AtomicBool::new(false),
         });
         let (writer, mut receiver) = mpsc::unbounded_channel();
-        let mut call = Box::pin(apply_selection_rpc(&shared, &writer, "history", "model", "high"));
+        let mut call = Box::pin(apply_selection_rpc(
+            &shared, &writer, "history", "model", "high",
+        ));
         tokio::select! {
             _ = &mut call => panic!("fixture has no response"),
             frame = receiver.recv() => assert!(frame.is_some()),
@@ -3587,63 +3866,118 @@ mod tests {
         assert_eq!(shared.rpc.pending.lock().unwrap().len(), 1);
         drop(call);
         assert!(shared.rpc.pending.lock().unwrap().is_empty());
-        let result = tokio::time::timeout(Duration::from_millis(5),
-            apply_selection_rpc(&shared, &writer, "other", "model", "")).await;
+        let result = tokio::time::timeout(
+            Duration::from_millis(5),
+            apply_selection_rpc(&shared, &writer, "other", "model", ""),
+        )
+        .await;
         assert!(result.is_err());
         assert!(shared.rpc.pending.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn selection_error_stops_before_effort_and_success_preserves_requested_values() {
-        let (shared, writer, calls, task) = mock_rpc(vec![json!({"error":{"code":-32602,"message":"model unavailable"}})]);
-        let error = apply_selection_rpc(&shared, &writer, "history", "selected-model", "high").await.unwrap_err();
+        let (shared, writer, calls, task) = mock_rpc(vec![
+            json!({"error":{"code":-32602,"message":"model unavailable"}}),
+        ]);
+        let error = apply_selection_rpc(&shared, &writer, "history", "selected-model", "high")
+            .await
+            .unwrap_err();
         assert!(error.contains("本轮未提交模型任务"));
         assert_eq!(calls.lock().unwrap().len(), 1);
         assert_eq!(calls.lock().unwrap()[0]["params"]["configId"], "model");
         task.abort();
-        let (shared, writer, calls, task) = mock_rpc(vec![json!({"result":{}}), json!({"result":{}})]);
-        apply_selection_rpc(&shared, &writer, "history", "selected-model", "high").await.unwrap();
+        let (shared, writer, calls, task) =
+            mock_rpc(vec![json!({"result":{}}), json!({"result":{}})]);
+        apply_selection_rpc(&shared, &writer, "history", "selected-model", "high")
+            .await
+            .unwrap();
         let observed = calls.lock().unwrap();
         assert_eq!(observed.len(), 2);
         assert_eq!(observed[0]["params"]["value"], "selected-model");
         assert_eq!(observed[1]["params"]["value"], "high");
-        assert!(observed.iter().all(|c| c["method"] == "session/set_config_option"));
+        assert!(observed
+            .iter()
+            .all(|c| c["method"] == "session/set_config_option"));
         drop(observed);
         task.abort();
     }
 
     #[tokio::test]
     async fn capability_probe_selects_only_the_requested_model_and_reads_its_options() {
-        let response=json!({"result":{"configOptions":[{"id":"model","currentValue":"chosen","options":[]},{"id":"reasoning_effort","currentValue":"medium","options":[{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}});
-        let(shared,writer,calls,task)=mock_rpc(vec![response]);
-        let capability=model_capabilities_rpc(&shared,&writer,"probe","chosen","Chosen model").await.unwrap();
-        assert_eq!(capability.model,"chosen");assert_eq!(capability.status,"supported");
-        assert_eq!(capability.effort.unwrap().options.len(),2);
-        let frames=calls.lock().unwrap();assert_eq!(frames.len(),1);assert_eq!(frames[0]["method"],"session/set_config_option");assert_eq!(frames[0]["params"]["configId"],"model");assert_eq!(frames[0]["params"]["value"],"chosen");drop(frames);task.abort();
+        let response = json!({"result":{"configOptions":[{"id":"model","currentValue":"chosen","options":[]},{"id":"reasoning_effort","currentValue":"medium","options":[{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}});
+        let (shared, writer, calls, task) = mock_rpc(vec![response]);
+        let capability =
+            model_capabilities_rpc(&shared, &writer, "probe", "chosen", "Chosen model")
+                .await
+                .unwrap();
+        assert_eq!(capability.model, "chosen");
+        assert_eq!(capability.status, "supported");
+        assert_eq!(capability.effort.unwrap().options.len(), 2);
+        let frames = calls.lock().unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["method"], "session/set_config_option");
+        assert_eq!(frames[0]["params"]["configId"], "model");
+        assert_eq!(frames[0]["params"]["value"], "chosen");
+        drop(frames);
+        task.abort();
     }
     #[tokio::test]
     async fn capability_probe_does_not_guess_when_provider_omits_configuration() {
-        let(shared,writer,_,task)=mock_rpc(vec![json!({"result":{}})]);
-        let capability=model_capabilities_rpc(&shared,&writer,"probe","chosen","Chosen").await.unwrap();
-        assert_eq!(capability.status,"unknown");assert!(capability.effort.is_none());task.abort();
-        let(shared,writer,_,task)=mock_rpc(vec![json!({"result":{"configOptions":[{"id":"model","currentValue":"chosen","options":[]}]}})]);
-        assert_eq!(model_capabilities_rpc(&shared,&writer,"probe","chosen","Chosen").await.unwrap().status,"unsupported");task.abort();
+        let (shared, writer, _, task) = mock_rpc(vec![json!({"result":{}})]);
+        let capability = model_capabilities_rpc(&shared, &writer, "probe", "chosen", "Chosen")
+            .await
+            .unwrap();
+        assert_eq!(capability.status, "unknown");
+        assert!(capability.effort.is_none());
+        task.abort();
+        let (shared, writer, _, task) = mock_rpc(vec![
+            json!({"result":{"configOptions":[{"id":"model","currentValue":"chosen","options":[]}]}}),
+        ]);
+        assert_eq!(
+            model_capabilities_rpc(&shared, &writer, "probe", "chosen", "Chosen")
+                .await
+                .unwrap()
+                .status,
+            "unsupported"
+        );
+        task.abort();
     }
     #[tokio::test]
     async fn capability_probe_model_rejection_does_not_fall_back_or_prompt() {
-        let(shared,writer,calls,task)=mock_rpc(vec![json!({"error":{"code":-32602,"message":"model unavailable"}})]);
-        assert!(model_capabilities_rpc(&shared,&writer,"probe","missing","Missing").await.is_err());assert_eq!(calls.lock().unwrap().len(),1);task.abort();
+        let (shared, writer, calls, task) = mock_rpc(vec![
+            json!({"error":{"code":-32602,"message":"model unavailable"}}),
+        ]);
+        assert!(
+            model_capabilities_rpc(&shared, &writer, "probe", "missing", "Missing")
+                .await
+                .is_err()
+        );
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        task.abort();
     }
     #[tokio::test]
     async fn capability_probe_rejects_an_acknowledged_different_model() {
-        let(shared,writer,_,task)=mock_rpc(vec![json!({"result":{"configOptions":[{"id":"model","currentValue":"different","options":[]}]}})]);
-        assert!(model_capabilities_rpc(&shared,&writer,"probe","chosen","Chosen").await.unwrap_err().contains("模型与请求不一致"));task.abort();
+        let (shared, writer, _, task) = mock_rpc(vec![
+            json!({"result":{"configOptions":[{"id":"model","currentValue":"different","options":[]}]}}),
+        ]);
+        assert!(
+            model_capabilities_rpc(&shared, &writer, "probe", "chosen", "Chosen")
+                .await
+                .unwrap_err()
+                .contains("模型与请求不一致")
+        );
+        task.abort();
     }
 
     /// Give the fixture engine a live-enough runtime whose shared/writer are the mock's,
     /// so `parts()` succeeds and `apply_selection` talks to `mock_rpc`. The child is a
     /// sleeping cmd; teardown kills it at test end.
-    async fn attach_mock_runtime(engine: &DshEngine, shared: &Arc<RuntimeShared>, writer: &mpsc::UnboundedSender<Value>) {
+    async fn attach_mock_runtime(
+        engine: &DshEngine,
+        shared: &Arc<RuntimeShared>,
+        writer: &mpsc::UnboundedSender<Value>,
+    ) {
         let child = tokio::process::Command::new("cmd")
             .args(["/c", "ping", "-n", "30", "127.0.0.1", ">nul"])
             .stdin(Stdio::null())
@@ -3673,14 +4007,23 @@ mod tests {
     }
 
     #[test]
-    fn effort_rejection_is_recognised_only_for_the_unknown_level_shape() {        assert!(effort_rejected_by_model(
+    fn effort_rejection_is_recognised_only_for_the_unknown_level_shape() {
+        assert!(effort_rejected_by_model(
             "应用思考强度失败，本轮未提交模型任务：session/set_config_option 失败：Invalid params: unknown reasoning effort for mimo_mimo_v2_6_flash/mimo-v2.6-flash: high（code -32602）"
         ));
-        assert!(effort_rejected_by_model("应用思考强度失败，本轮未提交模型任务：unknown reasoning effort for m: max"));
+        assert!(effort_rejected_by_model(
+            "应用思考强度失败，本轮未提交模型任务：unknown reasoning effort for m: max"
+        ));
         // 超时 / 传输失败 / 模型路由错误都不能被当成档位不支持。
-        assert!(!effort_rejected_by_model("应用思考强度失败，本轮未提交模型任务：session/set_config_option 失败：等待应答超时"));
-        assert!(!effort_rejected_by_model("应用模型失败，本轮未提交模型任务：unknown reasoning effort"));
-        assert!(!effort_rejected_by_model("应用思考强度失败，本轮未提交模型任务：reasoning effort timeout"));
+        assert!(!effort_rejected_by_model(
+            "应用思考强度失败，本轮未提交模型任务：session/set_config_option 失败：等待应答超时"
+        ));
+        assert!(!effort_rejected_by_model(
+            "应用模型失败，本轮未提交模型任务：unknown reasoning effort"
+        ));
+        assert!(!effort_rejected_by_model(
+            "应用思考强度失败，本轮未提交模型任务：reasoning effort timeout"
+        ));
     }
 
     fn sample_catalog() -> DshModelCatalog {
@@ -3733,9 +4076,13 @@ mod tests {
     fn resolve_catalog_model_fails_closed_when_model_id_is_ambiguous() {
         let catalog = sample_catalog();
         // No provider affinity → same model id on two routes stays fail-closed.
-        let error = resolve_catalog_model(&catalog, r#"["unknown-route","gpt-6.1-sol"]"#).unwrap_err();
+        let error =
+            resolve_catalog_model(&catalog, r#"["unknown-route","gpt-6.1-sol"]"#).unwrap_err();
         assert!(error.contains("多条匹配"), "{error}");
-        assert!(error.contains("openrouter") || error.contains("sub2"), "{error}");
+        assert!(
+            error.contains("openrouter") || error.contains("sub2"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -3769,7 +4116,10 @@ mod tests {
             json!({"error":{"code":-32602,"message":"Invalid params: unknown reasoning effort for mimo/mimo-v2.6-flash: high"}}),
         ]);
         attach_mock_runtime(&engine, &shared, &writer).await;
-        let (model, effort) = engine.apply_selection("dm").await.expect("应回落默认而不是整轮失败");
+        let (model, effort) = engine
+            .apply_selection("dm")
+            .await
+            .expect("应回落默认而不是整轮失败");
         assert_eq!(model, "mimo");
         assert_eq!(effort, "", "被拒档位应回落 provider 默认");
         assert!(engine
@@ -3851,7 +4201,8 @@ mod tests {
             let mut g = engine.inner.lock().await;
             g.effort = "high".into();
             g.sessions.insert("dm".into(), "history".into());
-            g.applied.insert("history".into(), ("model".into(), "high".into()));
+            g.applied
+                .insert("history".into(), ("model".into(), "high".into()));
             g.active.started();
             g.active.record("dm", "history", "resume");
         }
@@ -3862,7 +4213,10 @@ mod tests {
         );
         let g = engine.inner.lock().await;
         assert!(g.effort.is_empty());
-        assert!(g.sessions.is_empty(), "应丢掉 ACP 会话映射以免 resume 沿用 high");
+        assert!(
+            g.sessions.is_empty(),
+            "应丢掉 ACP 会话映射以免 resume 沿用 high"
+        );
         assert!(g.applied.is_empty());
         assert!(g.active.validated.is_empty());
     }
@@ -3961,52 +4315,96 @@ mod tests {
 
     #[test]
     fn skywalking_mcp_spec_tracks_config_changes() {
-        let base = std::env::temp_dir().join(format!("wecom-sw-native-{:x}", rand::random::<u128>()));
+        let base =
+            std::env::temp_dir().join(format!("wecom-sw-native-{:x}", rand::random::<u128>()));
         let exe = std::path::Path::new(r"C:\Program Files\AI Workbench\ai_workbench.exe");
-        let spec = |addr: &str, header: &str, offset| ensure_skywalking_mcp_spec_in(&base, exe, addr, header, offset).unwrap().unwrap();
+        let spec = |addr: &str, header: &str, offset| {
+            ensure_skywalking_mcp_spec_in(&base, exe, addr, header, offset)
+                .unwrap()
+                .unwrap()
+        };
         let first = spec("http://oap.example/graphql", "Auth: x", Some(480));
         assert_eq!(first.command, exe.to_string_lossy());
         assert!(first.args.starts_with("--skywalking-mcp "));
         let wire = acp_mcp_servers(std::slice::from_ref(&first));
         assert_eq!(wire[0]["args"][0], "--skywalking-mcp");
         assert_eq!(wire[0]["args"].as_array().unwrap().len(), 2);
-        assert_eq!(first.args, spec("  http://oap.example/graphql  ", "Auth: x", Some(480)).args);
-        assert_ne!(first.args, spec("http://oap2.example", "Auth: x", Some(480)).args);
-        assert_ne!(first.args, spec("http://oap.example/graphql", "Auth: y", Some(480)).args);
-        assert_ne!(first.args, spec("http://oap.example/graphql", "Auth: x", Some(0)).args);
-        assert!(ensure_skywalking_mcp_spec_in(&base, exe, " ", "", None).unwrap().is_none());
+        assert_eq!(
+            first.args,
+            spec("  http://oap.example/graphql  ", "Auth: x", Some(480)).args
+        );
+        assert_ne!(
+            first.args,
+            spec("http://oap2.example", "Auth: x", Some(480)).args
+        );
+        assert_ne!(
+            first.args,
+            spec("http://oap.example/graphql", "Auth: y", Some(480)).args
+        );
+        assert_ne!(
+            first.args,
+            spec("http://oap.example/graphql", "Auth: x", Some(0)).args
+        );
+        assert!(ensure_skywalking_mcp_spec_in(&base, exe, " ", "", None)
+            .unwrap()
+            .is_none());
         // A second account's configuration must never delete the first account's file.
         let first_path = skywalking_spec_config(&first).unwrap();
         assert!(first_path.is_file());
-        let config:Value=serde_json::from_slice(&std::fs::read(&first_path).unwrap()).unwrap();
-        assert_eq!(crate::secret_protect::unprotect_secret(config["header"].as_str().unwrap()).unwrap(), "Auth: x");
+        let config: Value = serde_json::from_slice(&std::fs::read(&first_path).unwrap()).unwrap();
+        assert_eq!(
+            crate::secret_protect::unprotect_secret(config["header"].as_str().unwrap()).unwrap(),
+            "Auth: x"
+        );
         assert!(!base.join("skywalking-mcp.mjs").exists());
-        let _=std::fs::remove_dir_all(base);
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[tokio::test]
     async fn skywalking_turn_markers_are_engine_and_session_scoped() {
-        let base = std::env::temp_dir().join(format!("wecom-sw-scope-{:x}", rand::random::<u128>()));
+        let base =
+            std::env::temp_dir().join(format!("wecom-sw-scope-{:x}", rand::random::<u128>()));
         let exe = std::path::Path::new(r"C:\Program Files\AI Workbench\ai_workbench.exe");
-        let template = ensure_skywalking_mcp_spec_in(&base, exe, "http://oap.example", "", Some(480)).unwrap().unwrap();
-        let engine=DshEngine::with_tag("scope-bot-a");
-        engine.inner.lock().await.mcp=vec![template.clone()];
-        let a=scoped_skywalking_specs(&[template.clone()],"scope-bot-a","session-a").unwrap();
-        let b=scoped_skywalking_specs(&[template.clone()],"scope-bot-a","session-b").unwrap();
-        let other=scoped_skywalking_specs(&[template],"scope-bot-b","session-a").unwrap();
-        let path_a=skywalking_spec_config(&a[0]).unwrap();
-        let path_b=skywalking_spec_config(&b[0]).unwrap();
-        assert_ne!(path_a,path_b);
-        assert_ne!(a[0].args,other[0].args);
-        engine.mark_skywalking_turn("session-a","turn-one").await.unwrap();
-        assert_eq!(std::fs::read_to_string(skywalking_turn_path(&path_a)).unwrap(),"turn-one");
+        let template =
+            ensure_skywalking_mcp_spec_in(&base, exe, "http://oap.example", "", Some(480))
+                .unwrap()
+                .unwrap();
+        let engine = DshEngine::with_tag("scope-bot-a");
+        engine.inner.lock().await.mcp = vec![template.clone()];
+        let a = scoped_skywalking_specs(&[template.clone()], "scope-bot-a", "session-a").unwrap();
+        let b = scoped_skywalking_specs(&[template.clone()], "scope-bot-a", "session-b").unwrap();
+        let other = scoped_skywalking_specs(&[template], "scope-bot-b", "session-a").unwrap();
+        let path_a = skywalking_spec_config(&a[0]).unwrap();
+        let path_b = skywalking_spec_config(&b[0]).unwrap();
+        assert_ne!(path_a, path_b);
+        assert_ne!(a[0].args, other[0].args);
+        engine
+            .mark_skywalking_turn("session-a", "turn-one")
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(skywalking_turn_path(&path_a)).unwrap(),
+            "turn-one"
+        );
         assert!(!skywalking_turn_path(&path_b).exists());
-        engine.mark_skywalking_turn("session-a"," ").await.unwrap();
-        assert_eq!(std::fs::read_to_string(skywalking_turn_path(&path_a)).unwrap(),"turn-one");
-        engine.mark_skywalking_turn("session-b","turn-two").await.unwrap();
-        assert_eq!(std::fs::read_to_string(skywalking_turn_path(&path_b)).unwrap(),"turn-two");
-        assert_eq!(std::fs::read_to_string(skywalking_turn_path(&path_a)).unwrap(),"turn-one");
-        let _=std::fs::remove_dir_all(base);
+        engine.mark_skywalking_turn("session-a", " ").await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(skywalking_turn_path(&path_a)).unwrap(),
+            "turn-one"
+        );
+        engine
+            .mark_skywalking_turn("session-b", "turn-two")
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(skywalking_turn_path(&path_b)).unwrap(),
+            "turn-two"
+        );
+        assert_eq!(
+            std::fs::read_to_string(skywalking_turn_path(&path_a)).unwrap(),
+            "turn-one"
+        );
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
@@ -4037,7 +4435,8 @@ mod tests {
 
     #[test]
     fn permission_summary_uses_title_then_recent_then_neutral() {
-        let titled = json!({ "toolCall": { "toolCallId": "c1", "title": "  编辑文件\nsrc/main.rs  " } });
+        let titled =
+            json!({ "toolCall": { "toolCallId": "c1", "title": "  编辑文件\nsrc/main.rs  " } });
         assert_eq!(permission_summary(&titled, ""), "编辑文件 src/main.rs");
 
         // title 缺失：用最近一步兜底，且不重复提示前缀
@@ -4162,8 +4561,14 @@ mod tests {
         let raw = "session/resume 失败：Internal error（code -32603）";
         let text = friendly_turn_error(raw);
         assert!(text.contains("新对话") || text.contains("新会话"), "{text}");
-        assert!(text.contains("重启通道") || text.contains("IM机器人"), "{text}");
-        assert!(!text.contains("原始错误"), "resume 文案不再贴完整原始错误：{text}");
+        assert!(
+            text.contains("重启通道") || text.contains("IM机器人"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("原始错误"),
+            "resume 文案不再贴完整原始错误：{text}"
+        );
 
         let busy = "session/resume 失败：already active（code -32603）";
         let busy_text = friendly_turn_error(busy);
@@ -4176,18 +4581,29 @@ mod tests {
     #[test]
     fn docgen_patch_installs_mandatory_guard_and_disables_command_tools() {
         let patch = docgen_patch_yaml(
-            std::path::Path::new("C:/guard.mjs"), std::path::Path::new("C:/ready.json"),
-            std::path::Path::new("D:/isolated"), "doc", true, Some(".evidence"), &[],
-        ).unwrap();
+            std::path::Path::new("C:/guard.mjs"),
+            std::path::Path::new("C:/ready.json"),
+            std::path::Path::new("D:/isolated"),
+            "doc",
+            true,
+            Some(".evidence"),
+            &[],
+        )
+        .unwrap();
         let rows: serde_yaml::Value = serde_yaml::from_str(&patch).unwrap();
         let rows = rows.as_sequence().unwrap();
-        assert!(rows.iter().any(|r| r["id"].as_str() == Some("tool-pwsh") && r["disabled"].as_bool() == Some(true)));
+        assert!(rows.iter().any(
+            |r| r["id"].as_str() == Some("tool-pwsh") && r["disabled"].as_bool() == Some(true)
+        ));
         let guard = &rows.last().unwrap()["insert"][0];
         assert_eq!(guard["name"].as_str(), Some("C:/guard.mjs"));
         assert_eq!(guard["config"]["readonly"].as_bool(), Some(true));
         assert_eq!(guard["config"]["docDir"].as_str(), Some("doc"));
         assert_eq!(guard["config"]["evidenceDir"].as_str(), Some(".evidence"));
-        assert!(rows.iter().any(|r| r["id"].as_str() == Some("agent-instructions") && r["disabled"].as_bool() == Some(true)));
+        assert!(rows
+            .iter()
+            .any(|r| r["id"].as_str() == Some("agent-instructions")
+                && r["disabled"].as_bool() == Some(true)));
     }
 
     /// 覆盖层必须能被 YAML 解析，且 Windows 反斜杠路径不会把文档写坏。
@@ -4227,13 +4643,18 @@ mod tests {
     /// 标题前缀行必须能被 YAML 解析，且 Windows 反斜杠路径原样往返。
     #[test]
     fn channel_title_prefix_patch_is_valid_yaml() {
-        let plugin = std::path::Path::new(r"D:\data\com.ai-workbench.app\wecom-dsh\channel-title-prefix.mjs");
+        let plugin = std::path::Path::new(
+            r"D:\data\com.ai-workbench.app\wecom-dsh\channel-title-prefix.mjs",
+        );
         let body = channel_title_prefix_patch_yaml(plugin, CHANNEL_TITLE_LABEL).unwrap();
         let parsed: serde_yaml::Value = serde_yaml::from_str(&body).expect("patch 应是合法 YAML");
         let rows = parsed.as_sequence().expect("顶层是行数组");
         assert_eq!(rows.len(), 1, "只追加一行 insert");
         let entry = &rows[0]["insert"][0];
-        assert_eq!(entry["id"].as_str(), Some("ai-workbench-channel-title-prefix"));
+        assert_eq!(
+            entry["id"].as_str(),
+            Some("ai-workbench-channel-title-prefix")
+        );
         assert_eq!(
             entry["name"].as_str(),
             Some(r"D:\data\com.ai-workbench.app\wecom-dsh\channel-title-prefix.mjs")
@@ -4250,13 +4671,19 @@ mod tests {
         assert!(source.contains("export const inject = ['sessions']"));
         assert!(source.contains("export function apply(ctx, config)"));
         assert!(source.contains("const DEFAULT_LABEL = '企业微信'"));
-        assert!(source.contains("`${label} · `"), "前缀格式必须是「标签 + 空格 + U+00B7 + 空格」");
+        assert!(
+            source.contains("`${label} · `"),
+            "前缀格式必须是「标签 + 空格 + U+00B7 + 空格」"
+        );
     }
 
     /// 文件名带 tag：通道引擎与 docgen 引擎各起一个 DSH 进程时不能写同一个插件文件。
     #[test]
     fn channel_title_prefix_file_name_keeps_tag() {
-        assert_eq!(channel_title_prefix_file_name(""), "channel-title-prefix.mjs");
+        assert_eq!(
+            channel_title_prefix_file_name(""),
+            "channel-title-prefix.mjs"
+        );
         assert_eq!(
             channel_title_prefix_file_name("docgen-42"),
             "channel-title-prefix-docgen-42.mjs"
@@ -4265,8 +4692,14 @@ mod tests {
 
     #[test]
     fn reverse_doc_sessions_use_dedicated_title_label() {
-        assert_eq!(title_label_for_tag("reverse-doc-workspace"), REVERSE_DOC_TITLE_LABEL);
-        assert_eq!(title_label_for_tag("reverse-doc-catalog"), REVERSE_DOC_TITLE_LABEL);
+        assert_eq!(
+            title_label_for_tag("reverse-doc-workspace"),
+            REVERSE_DOC_TITLE_LABEL
+        );
+        assert_eq!(
+            title_label_for_tag("reverse-doc-catalog"),
+            REVERSE_DOC_TITLE_LABEL
+        );
         assert_eq!(title_label_for_tag("docgen-42"), CHANNEL_TITLE_LABEL);
         assert_eq!(title_label_for_tag(""), CHANNEL_TITLE_LABEL);
         assert!(is_reverse_doc_tag("reverse-doc-workspace"));
@@ -4275,7 +4708,9 @@ mod tests {
 
     #[test]
     fn reverse_doc_title_prefix_patch_keeps_label() {
-        let plugin = std::path::Path::new(r"D:\data\com.ai-workbench.app\wecom-dsh\channel-title-prefix-reverse-doc.mjs");
+        let plugin = std::path::Path::new(
+            r"D:\data\com.ai-workbench.app\wecom-dsh\channel-title-prefix-reverse-doc.mjs",
+        );
         let body = channel_title_prefix_patch_yaml(plugin, REVERSE_DOC_TITLE_LABEL).unwrap();
         let parsed: serde_yaml::Value = serde_yaml::from_str(&body).expect("patch 应是合法 YAML");
         let entry = &parsed.as_sequence().unwrap()[0]["insert"][0];
@@ -4284,7 +4719,9 @@ mod tests {
 
     #[test]
     fn host_retire_message_is_not_retried() {
-        assert!(!is_transient_turn_error("文档任务引擎已由宿主回收，本轮结束"));
+        assert!(!is_transient_turn_error(
+            "文档任务引擎已由宿主回收，本轮结束"
+        ));
         assert_eq!(
             friendly_turn_error("文档任务引擎已由宿主回收，本轮结束"),
             "文档任务引擎已由宿主回收，本轮结束"

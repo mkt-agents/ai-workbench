@@ -203,7 +203,9 @@ pub struct Phase {
 }
 impl Phase {
     pub fn new(request: &str, name: &'static str, input_chars: usize) -> Self {
-        if name != "total" { crate::wecom_progress::phase(request, name); }
+        if name != "total" {
+            crate::wecom_progress::phase(request, name);
+        }
         let generation = cache()
             .lock()
             .ok()
@@ -261,9 +263,15 @@ impl Drop for Phase {
         {
             crate::wecom_log::write("performance", &value.to_string());
             // A dropped phase measures elapsed time only; it is not a success assertion.
-            crate::wecom_diagnostics::record(&self.request, self.name, "phase_ended", None, Some(elapsed_ms),
+            crate::wecom_diagnostics::record(
+                &self.request,
+                self.name,
+                "phase_ended",
+                None,
+                Some(elapsed_ms),
                 json!({"inputChars":self.input_chars,"outputChars":self.output_chars,
-                    "toolEvents":self.tools,"firstEventMs":self.first_ms}));
+                    "toolEvents":self.tools,"firstEventMs":self.first_ms}),
+            );
         }
     }
 }
@@ -384,8 +392,14 @@ mod tests {
 
     #[test]
     fn opaque_model_selection_is_decoded_without_retaining_credentials() {
-        assert_eq!(model_label(r#"["provider","model-v2"]"#), "provider/model-v2");
-        assert_eq!(model_label(r#"["https://secret.example/key","sk-secret"]"#), "unknown/unknown");
+        assert_eq!(
+            model_label(r#"["provider","model-v2"]"#),
+            "provider/model-v2"
+        );
+        assert_eq!(
+            model_label(r#"["https://secret.example/key","sk-secret"]"#),
+            "unknown/unknown"
+        );
         assert_eq!(model_label("Bearer private"), "unknown");
     }
 

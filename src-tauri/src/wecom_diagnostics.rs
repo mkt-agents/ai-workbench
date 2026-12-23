@@ -205,9 +205,21 @@ fn safe_metadata(value: &Value, depth: usize, remaining: &mut usize) -> Value {
             }
             "source" => enum_value(value, &["apply", "restart", "sync"]),
             "changedCount" => value.as_u64().map(Value::from),
-            "changedFields" => value.as_array().map(|fields| Value::Array(fields.iter().take(40)
-                .filter_map(|v| v.as_str()).filter(|s| s.len() <= 48 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
-                .map(|s| Value::String(s.to_string())).collect())),
+            "changedFields" => value.as_array().map(|fields| {
+                Value::Array(
+                    fields
+                        .iter()
+                        .take(40)
+                        .filter_map(|v| v.as_str())
+                        .filter(|s| {
+                            s.len() <= 48
+                                && s.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+                        })
+                        .map(|s| Value::String(s.to_string()))
+                        .collect(),
+                )
+            }),
             "errcode" => value
                 .as_i64()
                 .map(|n| Value::from(n.clamp(-(JS_SAFE_INTEGER as i64), JS_SAFE_INTEGER as i64))),
@@ -236,7 +248,7 @@ fn safe_metadata(value: &Value, depth: usize, remaining: &mut usize) -> Value {
                 ],
             ),
             "confidence" => enum_value(value, &["high", "medium", "low", "unknown"]),
-            "engine" => enum_value(value, &["dsh", "tianji"]),
+            "engine" => enum_value(value, &["dsh", "tianji", "codex"]),
             "sessionAction" => enum_value(value, &["new", "reuse", "resume", "reset", "unknown"]),
             "chatType" => enum_value(value, &["dm", "group", "shared", "unknown"]),
             "effort" => enum_value(
@@ -805,9 +817,17 @@ impl ValidFilter {
                 .is_none_or(|v| v == &event.status)
             && self.from.is_none_or(|v| time >= v)
             && self.to.is_none_or(|v| time <= v)
-            && self.filter.channel.as_ref().is_none_or(|v| event.metadata["channel"].as_str() == Some(v.as_str()))
-            && self.filter.account_id.as_ref().is_none_or(|v| event.metadata["accountId"].as_str() == Some(identifier(v).as_str()))
-            && self.filter.profile_id.as_ref().is_none_or(|v| event.metadata["profileId"].as_str() == Some(identifier(v).as_str()))
+            && self
+                .filter
+                .channel
+                .as_ref()
+                .is_none_or(|v| event.metadata["channel"].as_str() == Some(v.as_str()))
+            && self.filter.account_id.as_ref().is_none_or(|v| {
+                event.metadata["accountId"].as_str() == Some(identifier(v).as_str())
+            })
+            && self.filter.profile_id.as_ref().is_none_or(|v| {
+                event.metadata["profileId"].as_str() == Some(identifier(v).as_str())
+            })
     }
 }
 
@@ -875,14 +895,25 @@ fn store() -> &'static Store {
 /// Metadata only. Invalid keys/types are dropped before persistence. Write
 /// failures are observable via QueryPage.health and never recursively logged.
 pub(crate) fn bind_scope(request: &str, scope: Value) {
-    let key=request_identifier(request);
-    let mut scopes=request_scopes().lock().unwrap_or_else(|e|e.into_inner());
-    if scopes.len()>=8192 { if let Some(oldest)=scopes.iter().min_by_key(|(_,(_,at))|*at).map(|(k,_)|k.clone()){scopes.remove(&oldest);} }
-    scopes.insert(key,(scope,std::time::Instant::now()));
+    let key = request_identifier(request);
+    let mut scopes = request_scopes().lock().unwrap_or_else(|e| e.into_inner());
+    if scopes.len() >= 8192 {
+        if let Some(oldest) = scopes
+            .iter()
+            .min_by_key(|(_, (_, at))| *at)
+            .map(|(k, _)| k.clone())
+        {
+            scopes.remove(&oldest);
+        }
+    }
+    scopes.insert(key, (scope, std::time::Instant::now()));
 }
 
-fn request_scopes()-> &'static std::sync::Mutex<std::collections::HashMap<String,(Value,std::time::Instant)>> {
-    static SCOPES:std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String,(Value,std::time::Instant)>>> = std::sync::OnceLock::new();
+fn request_scopes(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, (Value, std::time::Instant)>> {
+    static SCOPES: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (Value, std::time::Instant)>>,
+    > = std::sync::OnceLock::new();
     SCOPES.get_or_init(Default::default)
 }
 
@@ -894,9 +925,15 @@ pub fn record(
     duration_ms: Option<u64>,
     mut metadata: Value,
 ) {
-    if let Some((scope,_))=request_scopes().lock().unwrap_or_else(|e|e.into_inner()).get(&request_identifier(request)) {
-        if let (Some(target),Some(scope))=(metadata.as_object_mut(),scope.as_object()) {
-            for (key,value) in scope { target.insert(key.clone(),value.clone()); }
+    if let Some((scope, _)) = request_scopes()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&request_identifier(request))
+    {
+        if let (Some(target), Some(scope)) = (metadata.as_object_mut(), scope.as_object()) {
+            for (key, value) in scope {
+                target.insert(key.clone(), value.clone());
+            }
         }
     }
     store().record(Event::new(
@@ -1074,15 +1111,35 @@ mod tests {
 
     #[test]
     fn scope_filters_exclude_other_bots_and_unscoped_history() {
-        let scoped=Event::new("scope-request","engine","ok",None,None,json!({"channel":"weixin","accountId":"account-a","profileId":"profile-a","profileRevision":3}));
-        let filter=ValidFilter::new(QueryFilter{channel:Some("weixin".into()),account_id:Some("account-a".into()),profile_id:Some("profile-a".into()),..Default::default()}).unwrap();
-        let now=parse_time(&scoped.timestamp).unwrap();
-        assert!(filter.matches(&scoped,now));
-        let other=Event::new("other","engine","ok",None,None,json!({"channel":"wecom","accountId":"account-b","profileId":"profile-a"}));
-        assert!(!filter.matches(&other,now));
-        let historical=Event::new("old","engine","ok",None,None,json!({}));
-        assert!(!filter.matches(&historical,now));
-        assert_eq!(scoped.metadata["profileRevision"],3);
+        let scoped = Event::new(
+            "scope-request",
+            "engine",
+            "ok",
+            None,
+            None,
+            json!({"channel":"weixin","accountId":"account-a","profileId":"profile-a","profileRevision":3}),
+        );
+        let filter = ValidFilter::new(QueryFilter {
+            channel: Some("weixin".into()),
+            account_id: Some("account-a".into()),
+            profile_id: Some("profile-a".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let now = parse_time(&scoped.timestamp).unwrap();
+        assert!(filter.matches(&scoped, now));
+        let other = Event::new(
+            "other",
+            "engine",
+            "ok",
+            None,
+            None,
+            json!({"channel":"wecom","accountId":"account-b","profileId":"profile-a"}),
+        );
+        assert!(!filter.matches(&other, now));
+        let historical = Event::new("old", "engine", "ok", None, None, json!({}));
+        assert!(!filter.matches(&historical, now));
+        assert_eq!(scoped.metadata["profileRevision"], 3);
     }
 
     #[test]

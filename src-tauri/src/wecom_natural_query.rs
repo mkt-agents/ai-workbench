@@ -110,7 +110,12 @@ pub fn parse_high_confidence(
         return Err(NaturalQueryError::MissingAnchor);
     }
     let answer_targets = validate_values(value.answer_targets, original, "answerTargets")?;
-    Ok(NaturalQueryIntent { service, anchors, answer_targets, level: None })
+    Ok(NaturalQueryIntent {
+        service,
+        anchors,
+        answer_targets,
+        level: None,
+    })
 }
 
 pub fn decide(extraction: Result<NaturalQueryIntent, NaturalQueryError>) -> QueryDisposition {
@@ -226,27 +231,135 @@ fn json_frame(text: &str) -> Option<&str> {
 /// 用 `contains` 而不是相等，是为了挡掉「服务报错很多」「重复的文本会话」这类整句切片
 /// ——把一句话当关键词会让 OAP 必然零命中，比不查更糟。
 const GENERIC_WORDS: &[&str] = &[
-    "服务", "应用", "系统", "日志", "错误", "报错", "异常", "问题", "情况", "一下", "帮忙",
-    "看看", "看下", "查下", "查一下", "找下", "找一下", "找一找", "搜下", "搜一下", "帮看",
-    "瞅瞅", "排查", "是啥", "什么", "怎么", "多少", "哪个", "为啥", "今天",
-    "昨天", "明天", "时间", "调用链", "会话", "继续", "线上", "很多", "大量", "一直", "老是",
-    "经常", "有些", "这个", "那个", "现在", "之前", "我们", "你们", "他们", "需要", "请问",
-    "麻烦", "帮忙看", "新对话", "新会话", "新起会话",
+    "服务",
+    "应用",
+    "系统",
+    "日志",
+    "错误",
+    "报错",
+    "异常",
+    "问题",
+    "情况",
+    "一下",
+    "帮忙",
+    "看看",
+    "看下",
+    "查下",
+    "查一下",
+    "找下",
+    "找一下",
+    "找一找",
+    "搜下",
+    "搜一下",
+    "帮看",
+    "瞅瞅",
+    "排查",
+    "是啥",
+    "什么",
+    "怎么",
+    "多少",
+    "哪个",
+    "为啥",
+    "今天",
+    "昨天",
+    "明天",
+    "时间",
+    "调用链",
+    "会话",
+    "继续",
+    "线上",
+    "很多",
+    "大量",
+    "一直",
+    "老是",
+    "经常",
+    "有些",
+    "这个",
+    "那个",
+    "现在",
+    "之前",
+    "我们",
+    "你们",
+    "他们",
+    "需要",
+    "请问",
+    "麻烦",
+    "帮忙看",
+    "新对话",
+    "新会话",
+    "新起会话",
     // 动作/泛化名词：剥完症状词只剩这些，说明句子里根本没有实体。
-    "下单", "登录", "支付", "注册", "刷新", "提交", "加载", "打开", "点击", "查看", "查询",
-    "处理", "调用", "返回", "请求", "响应", "数据", "页面", "用户", "接口", "订单", "消息",
-    "内容", "文案", "功能", "操作", "结果", "状态", "流程", "原因", "办法", "方式", "时候",
+    "下单",
+    "登录",
+    "支付",
+    "注册",
+    "刷新",
+    "提交",
+    "加载",
+    "打开",
+    "点击",
+    "查看",
+    "查询",
+    "处理",
+    "调用",
+    "返回",
+    "请求",
+    "响应",
+    "数据",
+    "页面",
+    "用户",
+    "接口",
+    "订单",
+    "消息",
+    "内容",
+    "文案",
+    "功能",
+    "操作",
+    "结果",
+    "状态",
+    "流程",
+    "原因",
+    "办法",
+    "方式",
+    "时候",
     // 小标题/字段标签：用户从企微对话里整段贴过来时，「关键信息」这种 4 字标签会被
     // 当成实体。它们是封闭的一小撮（与 `parse_query` 里既有的协议键名过滤同源），
     // 当关键词会让 OAP 必然零命中。
-    "关键信息", "详细信息", "相关信息", "背景信息", "附加信息", "补充信息", "备注信息",
-    "上下文", "问题描述", "报错信息", "日志内容", "接口文档", "环境信息",
+    "关键信息",
+    "详细信息",
+    "相关信息",
+    "背景信息",
+    "附加信息",
+    "补充信息",
+    "备注信息",
+    "上下文",
+    "问题描述",
+    "报错信息",
+    "日志内容",
+    "接口文档",
+    "环境信息",
 ];
 
 /// Exact search/imperative verbs that must never become OAP keywords.
 const SEARCH_VERB_EXACT: &[&str] = &[
-    "找下", "找一下", "找一找", "查下", "查一下", "看看", "看下", "看一下", "搜下", "搜一下",
-    "帮看", "瞅瞅", "排查", "帮忙", "只看", "仅看", "只要", "仅要",
+    "找下",
+    "找一下",
+    "找一找",
+    "查下",
+    "查一下",
+    "看看",
+    "看下",
+    "看一下",
+    "搜下",
+    "搜一下",
+    "帮看",
+    "瞅瞅",
+    "排查",
+    "帮忙",
+    "只看",
+    "仅看",
+    "只要",
+    "仅要",
 ];
 
 /// 中文实体名的长度上限：`孙武`(2) `五粮液`(3) `企业微信`(4) 都在内，整句切片一定超出。
@@ -288,11 +401,36 @@ pub fn has_usable_search_anchors(keywords: &[String]) -> bool {
 /// Speeds local infer; failure must not force host clarify (engine fallback owns that).
 fn peel_anchor_shells(raw: &str) -> Option<String> {
     const LEAD_CONTROLS: &[&str] = &[
-        "再排查", "再查", "再看", "请排查", "帮我排查", "排查", "查一下", "查下", "找一下", "找下",
-        "看一下", "看下", "搜一下", "搜下", "再", "请", "帮我",
+        "再排查",
+        "再查",
+        "再看",
+        "请排查",
+        "帮我排查",
+        "排查",
+        "查一下",
+        "查下",
+        "找一下",
+        "找下",
+        "看一下",
+        "看下",
+        "搜一下",
+        "搜下",
+        "再",
+        "请",
+        "帮我",
     ];
-    const LEAD_QUESTIONS: &[&str] = &["为什么会", "为啥会", "怎么会", "为什么", "为啥", "怎么", "怎样"];
-    const TRAIL_GENERICS: &[&str] = &["消息", "日志", "问题", "情况", "服务", "异常", "报错", "错误"];
+    const LEAD_QUESTIONS: &[&str] = &[
+        "为什么会",
+        "为啥会",
+        "怎么会",
+        "为什么",
+        "为啥",
+        "怎么",
+        "怎样",
+    ];
+    const TRAIL_GENERICS: &[&str] = &[
+        "消息", "日志", "问题", "情况", "服务", "异常", "报错", "错误",
+    ];
     let mut current = strip_trailing_particles(raw.trim()).to_string();
     for _ in 0..6 {
         let before = current.clone();
@@ -315,7 +453,12 @@ fn peel_anchor_shells(raw: &str) -> Option<String> {
             }
         }
         if current.starts_with('会') && current.chars().count() >= 3 {
-            current = current.chars().skip(1).collect::<String>().trim_start().to_string();
+            current = current
+                .chars()
+                .skip(1)
+                .collect::<String>()
+                .trim_start()
+                .to_string();
         }
         for p in TRAIL_GENERICS {
             if let Some(rest) = current.strip_suffix(p) {
@@ -345,9 +488,7 @@ fn peel_anchor_shells(raw: &str) -> Option<String> {
 pub fn sanitize_anchors(values: Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
     for value in values {
-        let value = match peel_anchor_shells(&value)
-            .or_else(|| normalize_slot_name(&value))
-        {
+        let value = match peel_anchor_shells(&value).or_else(|| normalize_slot_name(&value)) {
             Some(normalized) => normalized,
             None => {
                 let trimmed = value.trim().to_string();
@@ -369,7 +510,10 @@ pub fn sanitize_anchors(values: Vec<String>) -> Vec<String> {
         }) {
             continue;
         }
-        if out.iter().any(|seen: &String| seen.eq_ignore_ascii_case(&value)) {
+        if out
+            .iter()
+            .any(|seen: &String| seen.eq_ignore_ascii_case(&value))
+        {
             continue;
         }
         out.push(value);
@@ -381,8 +525,21 @@ pub fn sanitize_anchors(values: Vec<String>) -> Vec<String> {
 }
 
 const SLOT_SHELLS: &[&str] = &[
-    "服务里", "服务中", "服务内", "系统里", "系统中", "日志里", "平台里", "库里", "表里", "群里",
-    "里面", "服务", "系统", "日志", "平台",
+    "服务里",
+    "服务中",
+    "服务内",
+    "系统里",
+    "系统中",
+    "日志里",
+    "平台里",
+    "库里",
+    "表里",
+    "群里",
+    "里面",
+    "服务",
+    "系统",
+    "日志",
+    "平台",
 ];
 const SLOT_COVERBS: &[&str] = &[
     "里", "中", "内", "在", "从", "到", "对", "把", "给", "向", "和", "与", "跟", "上",
@@ -463,13 +620,15 @@ pub struct StructuralSlots {
 pub fn extract_structural_slots(text: &str) -> StructuralSlots {
     let mut slots = StructuralSlots::default();
     // Allow a longer CJK run before 「的」 so 「服务里孙武的」 keeps the shell for peeling.
-    let pattern = Regex::new(
-        r"([\u{4e00}-\u{9fff}]{2,12})的\s*([A-Za-z][A-Za-z0-9_]{1,32})",
-    )
-    .expect("static structural slot regex");
+    let pattern = Regex::new(r"([\u{4e00}-\u{9fff}]{2,12})的\s*([A-Za-z][A-Za-z0-9_]{1,32})")
+        .expect("static structural slot regex");
     for capture in pattern.captures_iter(text) {
-        let Some(name_m) = capture.get(1) else { continue };
-        let Some(field_m) = capture.get(2) else { continue };
+        let Some(name_m) = capture.get(1) else {
+            continue;
+        };
+        let Some(field_m) = capture.get(2) else {
+            continue;
+        };
         let name = match normalize_slot_name(name_m.as_str()) {
             Some(value) => value,
             None => match trailing_possessive_name(name_m.as_str()) {
@@ -561,7 +720,10 @@ pub fn infer_intent_from_text(text: &str) -> Option<NaturalQueryIntent> {
         if !is_search_anchor(&candidate) {
             continue;
         }
-        if anchors.iter().any(|seen| seen.eq_ignore_ascii_case(&candidate)) {
+        if anchors
+            .iter()
+            .any(|seen| seen.eq_ignore_ascii_case(&candidate))
+        {
             continue;
         }
         anchors.push(candidate);
@@ -673,11 +835,14 @@ fn strip_trailing_particles(value: &str) -> &str {
 
 /// 「孙武的 openId 是啥」→ `["openId"]`：只认明确的「问某个字段」句式。
 fn infer_answer_targets(text: &str) -> Vec<String> {
-    let pattern = Regex::new(r"([A-Za-z][A-Za-z0-9_]{1,32})\s*(?:是啥|是什么|是多少|多少|叫啥|哪个|的值)")
-        .expect("static answer target regex");
+    let pattern =
+        Regex::new(r"([A-Za-z][A-Za-z0-9_]{1,32})\s*(?:是啥|是什么|是多少|多少|叫啥|哪个|的值)")
+            .expect("static answer target regex");
     let mut out: Vec<String> = Vec::new();
     for capture in pattern.captures_iter(text) {
-        let Some(group) = capture.get(1) else { continue };
+        let Some(group) = capture.get(1) else {
+            continue;
+        };
         let value = group.as_str();
         if !safe_literal(value) {
             continue;
@@ -707,7 +872,10 @@ fn validate_values(
         if !literal_contains(original, &value) {
             return Err(NaturalQueryError::UnsafeValue(field));
         }
-        if out.iter().any(|seen: &String| seen.eq_ignore_ascii_case(&value)) {
+        if out
+            .iter()
+            .any(|seen: &String| seen.eq_ignore_ascii_case(&value))
+        {
             return Err(NaturalQueryError::UnsafeValue(field));
         }
         out.push(value);
@@ -729,7 +897,9 @@ fn validate_value(
 /// 都能对上原话），含中文的值按原样比较。
 fn literal_contains(original: &str, value: &str) -> bool {
     if value.is_ascii() {
-        original.to_ascii_lowercase().contains(&value.to_ascii_lowercase())
+        original
+            .to_ascii_lowercase()
+            .contains(&value.to_ascii_lowercase())
     } else {
         original.contains(value)
     }
@@ -738,11 +908,18 @@ fn literal_contains(original: &str, value: &str) -> bool {
 fn safe_literal(value: &str) -> bool {
     !value.chars().any(|c| c.is_control())
         && !value.contains(['\n', '\r', '\t'])
-        && !value.contains(&['&', '|', ';', '`', '$', '<', '>', '{', '}', '[', ']', '(', ')'][..])
+        && !value.contains(
+            &[
+                '&', '|', ';', '`', '$', '<', '>', '{', '}', '[', ']', '(', ')',
+            ][..],
+        )
         && !value.contains("://")
         && !value.to_ascii_lowercase().contains("select ")
         && !value.to_ascii_lowercase().contains("query")
-        && !value.to_ascii_lowercase().split_whitespace().any(|token| matches!(token, "and" | "or" | "not"))
+        && !value
+            .to_ascii_lowercase()
+            .split_whitespace()
+            .any(|token| matches!(token, "and" | "or" | "not"))
 }
 
 #[cfg(test)]
@@ -786,7 +963,8 @@ mod tests {
 
     #[test]
     fn rejects_non_high_or_anchorless_output_without_falling_back_to_a_broad_query() {
-        let low = r#"{"confidence":"low","service":"txmsg","anchors":[],"answerTargets":["openId"]}"#;
+        let low =
+            r#"{"confidence":"low","service":"txmsg","anchors":[],"answerTargets":["openId"]}"#;
         assert_eq!(
             parse_high_confidence(low, "查 txmsg 服务孙武的 openId").unwrap_err(),
             NaturalQueryError::LowConfidence
@@ -848,7 +1026,8 @@ mod tests {
     /// 花括号配对必须感知字符串：`}` 出现在值里不能提前结束。
     #[test]
     fn json_frame_ignores_braces_inside_strings() {
-        let raw = r#"{"confidence":"high","service":"txmsg","anchors":["孙武"],"answerTargets":["a}b"]}"#;
+        let raw =
+            r#"{"confidence":"high","service":"txmsg","anchors":["孙武"],"answerTargets":["a}b"]}"#;
         let frame = json_frame(raw).unwrap();
         assert!(frame.ends_with('}'));
         assert!(frame.contains("a}b"));
@@ -873,7 +1052,8 @@ mod tests {
     #[test]
     fn infer_intent_drops_generic_words_and_sentence_fragments() {
         let intent = infer_intent_from_text(REPORTED).unwrap();
-        for rejected in ["服务", "是啥", "找下", "找下今天的日志", "日志", "今天"] {
+        for rejected in ["服务", "是啥", "找下", "找下今天的日志", "日志", "今天"]
+        {
             assert!(
                 !intent.anchors.iter().any(|a| a == rejected),
                 "{rejected} should not become an anchor"
@@ -957,13 +1137,12 @@ mod tests {
     #[test]
     fn decide_routes_ok_to_merge_and_err_to_clarify() {
         let ok = parse_high_confidence(&perfect_json(), REPORTED).unwrap();
-        assert!(matches!(
-            decide(Ok(ok)),
-            QueryDisposition::Merge(_)
-        ));
+        assert!(matches!(decide(Ok(ok)), QueryDisposition::Merge(_)));
         assert_eq!(
             decide(Err(NaturalQueryError::JsonShape)),
-            QueryDisposition::Clarify { reason: NaturalQueryError::JsonShape }
+            QueryDisposition::Clarify {
+                reason: NaturalQueryError::JsonShape
+            }
         );
     }
 
@@ -976,7 +1155,17 @@ mod tests {
 
     #[test]
     fn is_search_anchor_rejects_verb_debris() {
-        for bad in ["找下", "查一下", "看看", "只看", "仅看", "只要", "仅要", "找下今天的日志", "日志"] {
+        for bad in [
+            "找下",
+            "查一下",
+            "看看",
+            "只看",
+            "仅看",
+            "只要",
+            "仅要",
+            "找下今天的日志",
+            "日志",
+        ] {
             assert!(!is_search_anchor(bad), "{bad}");
         }
         assert!(is_search_anchor("孙武"));
@@ -986,10 +1175,7 @@ mod tests {
     /// `natural_needed` 用同一扇门：只有动词残片时视为无可用锚点，强制模型补抽。
     #[test]
     fn usable_anchor_gate_matches_orchestrator_natural_needed() {
-        assert!(!has_usable_search_anchors(&[
-            "找下".into(),
-            "日志".into()
-        ]));
+        assert!(!has_usable_search_anchors(&["找下".into(), "日志".into()]));
         assert!(has_usable_search_anchors(&["孙武".into()]));
         assert!(has_usable_search_anchors(&[
             "timeout".into(),
@@ -1037,10 +1223,10 @@ mod tests {
                 intent.anchors
             );
             assert!(
-                !intent
-                    .anchors
-                    .iter()
-                    .any(|a| a == "找下" || a == "里孙武" || a == "务里孙武" || a.ends_with("里孙武")),
+                !intent.anchors.iter().any(|a| a == "找下"
+                    || a == "里孙武"
+                    || a == "务里孙武"
+                    || a.ends_with("里孙武")),
                 "{text} -> {:?}",
                 intent.anchors
             );

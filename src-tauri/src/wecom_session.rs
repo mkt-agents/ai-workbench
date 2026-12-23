@@ -148,6 +148,69 @@ pub fn session_history(key: &SessionKey) -> Vec<ChatTurn> {
         .unwrap_or_default()
 }
 
+/// Only the contiguous history written under this Codex authorization scope is
+/// eligible for replay. The shared sidecar remains visible in IM diagnostics.
+pub fn codex_history(key: &SessionKey, scope: &str) -> Vec<ChatTurn> {
+    let dir = sidecar_dir();
+    let _guard = store();
+    load_scoped_sidecar_at(dir.as_deref(), &key.as_str(), Some(scope))
+}
+
+pub fn append_codex_turn(
+    key: &SessionKey,
+    scope: &str,
+    user: &str,
+    assistant: &str,
+    request: &str,
+    memories: &[String],
+) -> Result<(), String> {
+    let dir = sidecar_dir().ok_or("session directory unavailable")?;
+    let k = key.as_str();
+    let mut guard = store();
+    write_sidecar_line(
+        &dir,
+        &k,
+        &serde_json::json!({
+            "ts": chrono::Utc::now().to_rfc3339(),
+            "requestId": request,
+            "engine": "codex",
+            "codexScope": scope,
+            "user": crate::wecom_sanitize::redact_credentials(user).chars().take(2000).collect::<String>(),
+            "assistant": crate::wecom_sanitize::redact_credentials(assistant).chars().take(4000).collect::<String>(),
+            "codexMemories": memories.iter().take(4).map(|text| crate::wecom_sanitize::redact_diagnostic(text).chars().take(500).collect::<String>()).collect::<Vec<_>>(),
+        }),
+    )?;
+    // A cached Tianji history must not bypass a newly written scope boundary.
+    if let Some(s) = guard.as_mut() {
+        s.map.remove(&k);
+    }
+    Ok(())
+}
+
+pub fn codex_memories(key: &SessionKey, scope: &str) -> Vec<String> {
+    let dir = sidecar_dir();
+    let _guard = store();
+    load_codex_memories_at(dir.as_deref(), &key.as_str(), scope)
+}
+
+fn load_codex_memories_at(dir: Option<&Path>, key: &str, scope: &str) -> Vec<String> {
+    let Some(dir) = dir else { return Vec::new(); };
+    let path = dir.join(format!("{}.jsonl", sanitize_key(key)));
+    let Ok((data, _, _)) = read_suffix(&path, SIDECAR_READ_BYTES) else { return Vec::new(); };
+    let mut notes = Vec::new();
+    for line in data.lines().rev().filter(|line| !line.trim().is_empty()) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { break; };
+        if value["cleared"] == true || value["codexScope"].as_str() != Some(scope) { break; }
+        for note in value["codexMemories"].as_array().into_iter().flatten().rev().filter_map(|note| note.as_str()) {
+            let note = crate::wecom_sanitize::redact_diagnostic(note).chars().take(500).collect::<String>();
+            if !notes.contains(&note) { notes.push(note); }
+            if notes.len() >= 12 { notes.reverse(); return notes; }
+        }
+    }
+    notes.reverse();
+    notes
+}
+
 pub fn append_turn(key: &SessionKey, user: &str, assistant: &str) {
     append_turn_with_request(key, user, assistant, None);
 }
@@ -244,6 +307,14 @@ fn read_suffix(path: &Path, budget: u64) -> Result<(String, u64, bool), String> 
 
 /// Each JSONL record contains a user/assistant pair. Paths are injectable for isolated tests.
 fn load_sidecar_at(dir: Option<&Path>, key: &str) -> Vec<ChatTurn> {
+    load_scoped_sidecar_at(dir, key, None)
+}
+
+fn load_scoped_sidecar_at(
+    dir: Option<&Path>,
+    key: &str,
+    codex_scope: Option<&str>,
+) -> Vec<ChatTurn> {
     let Some(dir) = dir else {
         return Vec::new();
     };
@@ -259,6 +330,9 @@ fn load_sidecar_at(dir: Option<&Path>, key: &str) -> Vec<ChatTurn> {
             Err(_) => continue,
         };
         if v.get("cleared").and_then(|v| v.as_bool()) == Some(true) {
+            break;
+        }
+        if v.get("codexScope").and_then(|v| v.as_str()) != codex_scope {
             break;
         }
         let (u, a) = (
@@ -586,6 +660,60 @@ mod tests {
         assert_eq!(SessionKey::dm_for("b", "u").kind, "dm");
         assert_eq!(SessionKey::group_user("b", "g", "u").kind, "group");
         assert_eq!(SessionKey::shared_task("b", "g", "t").kind, "group");
+    }
+
+    #[test]
+    fn codex_history_requires_contiguous_scope_and_exact_session() {
+        let temp = TempDir::new();
+        let key = SessionKey::dm_for("bot-a", "user").as_str();
+        let other = SessionKey::dm_for("bot-b", "user").as_str();
+        let append = |key: &str, scope: &str, user: &str| {
+            write_sidecar_line(
+                &temp.0,
+                key,
+                &serde_json::json!({
+                    "engine":"codex", "codexScope":scope, "user":user, "assistant":"answer"
+                }),
+            )
+            .unwrap();
+        };
+        append_sidecar_at(&temp.0, &key, "old tianji", "answer").unwrap();
+        append(&key, "a", "first");
+        append(&key, "a", "second");
+        assert_eq!(
+            load_scoped_sidecar_at(Some(&temp.0), &key, Some("a")).len(),
+            4
+        );
+        assert!(load_sidecar_at(Some(&temp.0), &key).is_empty());
+        assert!(load_scoped_sidecar_at(Some(&temp.0), &other, Some("a")).is_empty());
+        append(&key, "b", "different authorization");
+        assert!(load_scoped_sidecar_at(Some(&temp.0), &key, Some("a")).is_empty());
+        append(&key, "a", "back to a");
+        let history = load_scoped_sidecar_at(Some(&temp.0), &key, Some("a"));
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].content, "back to a");
+        SessionStore::default()
+            .clear_at(&key, Some(&temp.0))
+            .unwrap();
+        assert!(load_scoped_sidecar_at(Some(&temp.0), &key, Some("a")).is_empty());
+        append(&other, "a", "independent");
+        assert_eq!(
+            load_scoped_sidecar_at(Some(&temp.0), &other, Some("a")).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn codex_memories_follow_scope_and_durable_clear() {
+        let temp = TempDir::new();
+        let key = SessionKey::dm_for("bot-a", "user").as_str();
+        let other = SessionKey::dm_for("bot-b", "user").as_str();
+        write_sidecar_line(&temp.0, &key, &serde_json::json!({"codexScope":"a","codexMemories":["fixture note","fixture note"],"user":"q","assistant":"a"})).unwrap();
+        assert_eq!(load_codex_memories_at(Some(&temp.0), &key, "a"), vec!["fixture note"]);
+        assert!(load_codex_memories_at(Some(&temp.0), &other, "a").is_empty());
+        assert!(load_codex_memories_at(Some(&temp.0), &key, "b").is_empty());
+        SessionStore::default().clear_at(&key, Some(&temp.0)).unwrap();
+        assert!(load_codex_memories_at(Some(&temp.0), &key, "a").is_empty());
     }
 
     #[test]

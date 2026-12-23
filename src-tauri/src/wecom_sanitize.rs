@@ -211,7 +211,16 @@ pub fn is_sensitive_file_path(path: &str) -> bool {
     if name.starts_with("id_rsa") || name.starts_with("id_ed25519") {
         return true;
     }
-    const SENSITIVE_EXTS: &[&str] = &[".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk"];
+    const SENSITIVE_EXTS: &[&str] = &[
+        ".pem",
+        ".key",
+        ".p12",
+        ".pfx",
+        ".jks",
+        ".keystore",
+        ".kdbx",
+        ".ppk",
+    ];
     if SENSITIVE_EXTS.iter().any(|ext| name.ends_with(ext)) {
         return true;
     }

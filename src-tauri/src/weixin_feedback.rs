@@ -3,14 +3,30 @@
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FeedbackKind { Received, Queued, EngineStart, Working }
+pub(crate) enum FeedbackKind {
+    Received,
+    Queued,
+    EngineStart,
+    Working,
+}
 
 impl FeedbackKind {
     pub(crate) fn parse(value: &str) -> Option<Self> {
-        Some(match value { "received"=>Self::Received,"queued"=>Self::Queued,"engine_start"=>Self::EngineStart,"working"=>Self::Working,_=>return None })
+        Some(match value {
+            "received" => Self::Received,
+            "queued" => Self::Queued,
+            "engine_start" => Self::EngineStart,
+            "working" => Self::Working,
+            _ => return None,
+        })
     }
     pub(crate) fn as_str(self) -> &'static str {
-        match self {Self::Received=>"received",Self::Queued=>"queued",Self::EngineStart=>"engine_start",Self::Working=>"working"}
+        match self {
+            Self::Received => "received",
+            Self::Queued => "queued",
+            Self::EngineStart => "engine_start",
+            Self::Working => "working",
+        }
     }
 }
 
@@ -30,22 +46,33 @@ impl FeedbackState {
     /// the receipt or delays the next useful status attempt.
     pub(crate) fn delivered(&mut self, kind: FeedbackKind, now: Duration) {
         self.started.get_or_insert(now);
-        self.last_visible=Some(now);
+        self.last_visible = Some(now);
         match kind {
-            FeedbackKind::Received=>self.receipts=true,
-            FeedbackKind::Queued=>self.queued=true,
-            FeedbackKind::EngineStart=>self.engine_start=true,
-            FeedbackKind::Working=>self.updates=self.updates.saturating_add(1),
+            FeedbackKind::Received => self.receipts = true,
+            FeedbackKind::Queued => self.queued = true,
+            FeedbackKind::EngineStart => self.engine_start = true,
+            FeedbackKind::Working => self.updates = self.updates.saturating_add(1),
         }
     }
-    pub(crate) fn finish(&mut self) { self.finished=true; }
-    pub(crate) fn terminal(&self) -> bool { self.finished }
-    pub(crate) fn approval_delivered(&mut self, now:Duration) {
-        self.started.get_or_insert(now);
-        self.last_visible=Some(now);
+    pub(crate) fn finish(&mut self) {
+        self.finished = true;
     }
-    pub(crate) fn message(&self,kind:FeedbackKind,now:Duration,awaiting_approval:bool)->Option<String> {
-        if self.finished || awaiting_approval { return None; }
+    pub(crate) fn terminal(&self) -> bool {
+        self.finished
+    }
+    pub(crate) fn approval_delivered(&mut self, now: Duration) {
+        self.started.get_or_insert(now);
+        self.last_visible = Some(now);
+    }
+    pub(crate) fn message(
+        &self,
+        kind: FeedbackKind,
+        now: Duration,
+        awaiting_approval: bool,
+    ) -> Option<String> {
+        if self.finished || awaiting_approval {
+            return None;
+        }
         match kind {
             FeedbackKind::Received if !self.receipts && !self.queued=>Some("已收到，正在处理。\n你可以发送「进度」查看状态，发送「停止」取消。".into()),
             FeedbackKind::Queued if !self.queued=>Some("这条消息已收到，正在排队；上一条处理完后会接着回复。\n不用重复发送，也可以发送「进度」查看状态。".into()),
@@ -67,43 +94,88 @@ impl FeedbackState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn at(s:u64)->Duration{Duration::from_secs(s)}
+    fn at(s: u64) -> Duration {
+        Duration::from_secs(s)
+    }
     #[test]
-    fn receipt_queue_and_slow_progress_are_bounded_per_request(){
-        let mut state=FeedbackState::default();
-        assert!(state.message(FeedbackKind::Received,at(0),false).unwrap().contains("已收到"));
-        state.delivered(FeedbackKind::Received,at(0));
-        assert!(state.message(FeedbackKind::Received,at(1),false).is_none());
-        assert!(state.message(FeedbackKind::Working,at(29),false).is_none());
-        assert!(state.message(FeedbackKind::Working,at(30),false).is_some());
-        state.delivered(FeedbackKind::Working,at(30));
-        assert!(state.message(FeedbackKind::Working,at(60),false).is_none());
-        assert!(state.message(FeedbackKind::Working,at(90),false).is_some());
-        state.delivered(FeedbackKind::Working,at(90));
-        assert!(state.message(FeedbackKind::Working,at(209),false).is_none());
-        assert!(state.message(FeedbackKind::Working,at(210),false).is_some());
-        assert!(state.message(FeedbackKind::Queued,at(211),false).unwrap().contains("排队"));
-        state.delivered(FeedbackKind::Queued,at(211));
-        assert!(state.message(FeedbackKind::Queued,at(212),false).is_none());
+    fn receipt_queue_and_slow_progress_are_bounded_per_request() {
+        let mut state = FeedbackState::default();
+        assert!(state
+            .message(FeedbackKind::Received, at(0), false)
+            .unwrap()
+            .contains("已收到"));
+        state.delivered(FeedbackKind::Received, at(0));
+        assert!(state
+            .message(FeedbackKind::Received, at(1), false)
+            .is_none());
+        assert!(state
+            .message(FeedbackKind::Working, at(29), false)
+            .is_none());
+        assert!(state
+            .message(FeedbackKind::Working, at(30), false)
+            .is_some());
+        state.delivered(FeedbackKind::Working, at(30));
+        assert!(state
+            .message(FeedbackKind::Working, at(60), false)
+            .is_none());
+        assert!(state
+            .message(FeedbackKind::Working, at(90), false)
+            .is_some());
+        state.delivered(FeedbackKind::Working, at(90));
+        assert!(state
+            .message(FeedbackKind::Working, at(209), false)
+            .is_none());
+        assert!(state
+            .message(FeedbackKind::Working, at(210), false)
+            .is_some());
+        assert!(state
+            .message(FeedbackKind::Queued, at(211), false)
+            .unwrap()
+            .contains("排队"));
+        state.delivered(FeedbackKind::Queued, at(211));
+        assert!(state
+            .message(FeedbackKind::Queued, at(212), false)
+            .is_none());
         state.finish();
-        for kind in [FeedbackKind::Received,FeedbackKind::Queued,FeedbackKind::EngineStart,FeedbackKind::Working]{assert!(state.message(kind,at(1000),false).is_none());}
+        for kind in [
+            FeedbackKind::Received,
+            FeedbackKind::Queued,
+            FeedbackKind::EngineStart,
+            FeedbackKind::Working,
+        ] {
+            assert!(state.message(kind, at(1000), false).is_none());
+        }
     }
     #[test]
-    fn approvals_pause_unsolicited_feedback_and_failed_send_can_retry(){
-        let mut state=FeedbackState::default();
-        assert!(state.message(FeedbackKind::Received,at(0),false).is_some());
-        assert!(state.message(FeedbackKind::Received,at(1),false).is_some());
-        state.delivered(FeedbackKind::Received,at(1));
-        assert!(state.message(FeedbackKind::Working,at(40),true).is_none());
+    fn approvals_pause_unsolicited_feedback_and_failed_send_can_retry() {
+        let mut state = FeedbackState::default();
+        assert!(state
+            .message(FeedbackKind::Received, at(0), false)
+            .is_some());
+        assert!(state
+            .message(FeedbackKind::Received, at(1), false)
+            .is_some());
+        state.delivered(FeedbackKind::Received, at(1));
+        assert!(state.message(FeedbackKind::Working, at(40), true).is_none());
         state.approval_delivered(at(40));
-        assert!(state.message(FeedbackKind::Working,at(50),false).is_none());
-        assert!(state.message(FeedbackKind::Working,at(70),false).is_some());
+        assert!(state
+            .message(FeedbackKind::Working, at(50), false)
+            .is_none());
+        assert!(state
+            .message(FeedbackKind::Working, at(70), false)
+            .is_some());
     }
     #[test]
-    fn two_requests_do_not_share_throttling_or_terminal_state(){
-        let mut first=FeedbackState::default();let second=FeedbackState::default();
-        first.delivered(FeedbackKind::Received,at(0));first.finish();
-        assert!(first.message(FeedbackKind::Received,at(1),false).is_none());
-        assert!(second.message(FeedbackKind::Received,at(1),false).is_some());
+    fn two_requests_do_not_share_throttling_or_terminal_state() {
+        let mut first = FeedbackState::default();
+        let second = FeedbackState::default();
+        first.delivered(FeedbackKind::Received, at(0));
+        first.finish();
+        assert!(first
+            .message(FeedbackKind::Received, at(1), false)
+            .is_none());
+        assert!(second
+            .message(FeedbackKind::Received, at(1), false)
+            .is_some());
     }
 }

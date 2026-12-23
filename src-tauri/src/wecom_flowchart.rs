@@ -126,7 +126,10 @@ fn parse_flowchart(src: &str) -> Graph {
             continue;
         }
         // Mermaid direction / title directives inside subgraph
-        if matches!(trimmed, "direction TB" | "direction TD" | "direction LR" | "direction BT") {
+        if matches!(
+            trimmed,
+            "direction TB" | "direction TD" | "direction LR" | "direction BT"
+        ) {
             continue;
         }
 
@@ -530,13 +533,7 @@ fn walk_chain(
                 if !lines.is_empty() && !lines.last().map(|l| l == "|").unwrap_or(false) {
                     lines.push("|".into());
                 }
-                emit_subgraph_box(
-                    graph,
-                    sg_idx,
-                    &graph.subgraphs[sg_idx],
-                    emitted,
-                    lines,
-                );
+                emit_subgraph_box(graph, sg_idx, &graph.subgraphs[sg_idx], emitted, lines);
                 rendered_sg.insert(sg_idx);
                 for m in &graph.subgraphs[sg_idx].members {
                     if let Some(outs) = graph.edges.get(m) {
@@ -599,11 +596,7 @@ fn enqueue_outs(
             _ => format!("|   L- → {}", label_of(graph, to)),
         };
         lines.push(tip);
-        let has_more = graph
-            .edges
-            .get(to)
-            .map(|v| !v.is_empty())
-            .unwrap_or(false);
+        let has_more = graph.edges.get(to).map(|v| !v.is_empty()).unwrap_or(false);
         if has_more {
             next.push_back(to.clone());
         } else {
@@ -815,7 +808,10 @@ mod tests {
   A -->|通过| D
 "#;
         let out = flowchart_to_ascii(src);
-        assert!(out.contains("① 拦截闸门") || out.contains("拦截闸门"), "{out}");
+        assert!(
+            out.contains("① 拦截闸门") || out.contains("拦截闸门"),
+            "{out}"
+        );
         assert!(out.contains("L-命中黑名单"), "{out}");
         assert!(out.contains("消息丢弃"), "{out}");
         assert!(!out.contains("┌─"), "{out}");

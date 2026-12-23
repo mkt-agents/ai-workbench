@@ -114,7 +114,10 @@ impl CrossQueryBundle {
             parts.push(format!("【代码线索】\n{}", self.code_hints.trim()));
         }
         if !self.log_context.trim().is_empty() {
-            parts.push(format!("【日志 / 调用链证据】\n{}", self.log_context.trim()));
+            parts.push(format!(
+                "【日志 / 调用链证据】\n{}",
+                self.log_context.trim()
+            ));
         }
         if parts.is_empty() {
             return String::new();
@@ -199,12 +202,7 @@ pub fn wants_code(plan: &QaPlan) -> bool {
 }
 
 /// 预取文档（同步、可 spawn_blocking）。`ask` 为用户原话。
-pub fn prefetch_docs(
-    workspace: &str,
-    doc_dir: &str,
-    plan: &QaPlan,
-    ask: &str,
-) -> DocSearchResult {
+pub fn prefetch_docs(workspace: &str, doc_dir: &str, plan: &QaPlan, ask: &str) -> DocSearchResult {
     if !wants_docs(plan) {
         return DocSearchResult::default();
     }

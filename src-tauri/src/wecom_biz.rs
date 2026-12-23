@@ -24,11 +24,22 @@ const TOKEN_TTL: Duration = Duration::from_secs(7000);
 
 static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 fn client() -> &'static reqwest::Client {
-    CLIENT.get_or_init(||reqwest::Client::builder().timeout(Duration::from_secs(30)).connect_timeout(Duration::from_secs(10)).build().unwrap_or_default())
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_default()
+    })
 }
 
 /// 入口：被 `agent.rs::execute_tool` 按工具名分发到这里。
-pub async fn run(app: AppHandle, request_id: &str, name: &str, args: &Value) -> Result<String, String> {
+pub async fn run(
+    app: AppHandle,
+    request_id: &str,
+    name: &str,
+    args: &Value,
+) -> Result<String, String> {
     let state = app.state::<WecomState>();
     let (bot, creds) = resolve_bot_and_creds(&state, request_id).await?;
 
@@ -38,13 +49,22 @@ pub async fn run(app: AppHandle, request_id: &str, name: &str, args: &Value) -> 
 
 /// Explicit connector invocation for the local MCP bridge. No running bot or
 /// channel credential is inferred; connector authorization happens at the caller.
-pub async fn run_with_credentials(corp_id: &str, corp_secret: &str, name: &str, args: &Value) -> Result<String, String> {
+pub async fn run_with_credentials(
+    corp_id: &str,
+    corp_secret: &str,
+    name: &str,
+    args: &Value,
+) -> Result<String, String> {
     if corp_id.trim().is_empty() || corp_secret.trim().is_empty() {
         return Err("企业微信业务连接器凭据不完整".into());
     }
     let bot = BotRuntime::new("local-mcp-business");
-    let creds = AppliedCreds { bot_id: String::new(), secret: String::new(),
-        corp_id: Some(corp_id.trim().into()), corp_secret: Some(corp_secret.trim().into()) };
+    let creds = AppliedCreds {
+        bot_id: String::new(),
+        secret: String::new(),
+        corp_id: Some(corp_id.trim().into()),
+        corp_secret: Some(corp_secret.trim().into()),
+    };
     let token = token_for(&bot, &creds).await?;
     execute_with_token(&token, name, args).await
 }
@@ -58,7 +78,7 @@ async fn execute_with_token(token: &str, name: &str, args: &Value) -> Result<Str
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("企微请求失败：{}",e.without_url()))?;
+        .map_err(|e| format!("企微请求失败：{}", e.without_url()))?;
     let v: Value = resp
         .json()
         .await
@@ -94,7 +114,9 @@ async fn resolve_bot_and_creds(
     let bot = state
         .resolve_bot_for_request(request_id)
         .await
-        .ok_or_else(|| "本次请求未绑定企业微信业务连接器，请在能力方案中选择连接器。".to_string())?;
+        .ok_or_else(|| {
+            "本次请求未绑定企业微信业务连接器，请在能力方案中选择连接器。".to_string()
+        })?;
     let creds = bot
         .applied
         .lock()
@@ -102,17 +124,16 @@ async fn resolve_bot_and_creds(
         .clone()
         .ok_or_else(|| "企微通道未启用".to_string())?;
     if creds.corp_id.as_deref().unwrap_or("").trim().is_empty()
-        || creds.corp_secret.as_deref().unwrap_or("").trim().is_empty() {
+        || creds.corp_secret.as_deref().unwrap_or("").trim().is_empty()
+    {
         return Err("本次请求未绑定完整的企业微信业务应用凭据。".into());
     }
     Ok((bot, creds))
 }
 
 async fn token_for(bot: &BotRuntime, creds: &AppliedCreds) -> Result<String, String> {
-    let (corpid, secret, from_corp) = match (
-        creds.corp_id.as_deref(),
-        creds.corp_secret.as_deref(),
-    ) {
+    let (corpid, secret, from_corp) = match (creds.corp_id.as_deref(), creds.corp_secret.as_deref())
+    {
         (Some(id), Some(sec)) if !id.is_empty() && !sec.is_empty() => (id, sec, true),
         _ => (creds.bot_id.as_str(), creds.secret.as_str(), false),
     };
@@ -128,7 +149,7 @@ async fn token_for(bot: &BotRuntime, creds: &AppliedCreds) -> Result<String, Str
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("获取企微 access_token 失败：{}",e.without_url()))?;
+        .map_err(|e| format!("获取企微 access_token 失败：{}", e.without_url()))?;
     let v: Value = resp
         .json()
         .await
@@ -158,7 +179,12 @@ async fn token_for(bot: &BotRuntime, creds: &AppliedCreds) -> Result<String, Str
 
 /// 把工具名 + 参数映射到 (接口 path, 请求体)。
 fn build(name: &str, args: &Value) -> Result<(String, Value), String> {
-    let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let s = |k: &str| {
+        args.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
     let n = |k: &str| args.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
     let ok = match name {
         // —— 文档（wedoc）——
@@ -220,20 +246,25 @@ fn build(name: &str, args: &Value) -> Result<(String, Value), String> {
 
 /// Older callers may send numeric strings; new tool schemas use integers.
 /// An omitted/empty type keeps the existing smartdoc default.
-fn document_type(value:Option<&Value>)->Result<i64,String>{
-    let kind=match value{
-        None|Some(Value::Null)=>Some(3),
-        Some(Value::String(raw)) if raw.trim().is_empty()=>Some(3),
-        Some(Value::String(raw))=>raw.trim().parse::<i64>().ok(),
-        Some(value)=>value.as_i64(),
+fn document_type(value: Option<&Value>) -> Result<i64, String> {
+    let kind = match value {
+        None | Some(Value::Null) => Some(3),
+        Some(Value::String(raw)) if raw.trim().is_empty() => Some(3),
+        Some(Value::String(raw)) => raw.trim().parse::<i64>().ok(),
+        Some(value) => value.as_i64(),
     };
-    match kind{Some(kind @ (1|2|3|10))=>Ok(kind),_=>Err("doc_type 必须为 1（文档）、2（幻灯片）、3（智能文档）或 10（智能表格）".into())}
+    match kind {
+        Some(kind @ (1 | 2 | 3 | 10)) => Ok(kind),
+        _ => Err("doc_type 必须为 1（文档）、2（幻灯片）、3（智能文档）或 10（智能表格）".into()),
+    }
 }
 
 /// `fields` 是 JSON 数组（每项是一行单元格），解析失败给明确报错。
 fn parse_rows(raw: &str) -> Result<Vec<Value>, String> {
     if raw.trim().is_empty() {
-        return Err("缺少 fields：传一个 JSON 数组，如 [{\"标题\":\"买菜\",\"状态\":\"待办\"}]".into());
+        return Err(
+            "缺少 fields：传一个 JSON 数组，如 [{\"标题\":\"买菜\",\"状态\":\"待办\"}]".into(),
+        );
     }
     serde_json::from_str::<Vec<Value>>(raw).map_err(|e| format!("fields 不是合法 JSON 数组：{e}"))
 }
@@ -254,13 +285,19 @@ mod tests {
     }
 
     #[test]
-    fn doc_create_accepts_integer_and_legacy_string_types_and_defaults(){
-        for (arguments,expected) in [(json!({"doc_type":1}),1),(json!({"doc_type":"2"}),2),(json!({"doc_type":10}),10),(json!({}),3),(json!({"doc_type":""}),3)]{
-            let (_,body)=build("wecom_doc_create",&arguments).unwrap();
-            assert_eq!(body["doc_type"],expected,"arguments={arguments}");
+    fn doc_create_accepts_integer_and_legacy_string_types_and_defaults() {
+        for (arguments, expected) in [
+            (json!({"doc_type":1}), 1),
+            (json!({"doc_type":"2"}), 2),
+            (json!({"doc_type":10}), 10),
+            (json!({}), 3),
+            (json!({"doc_type":""}), 3),
+        ] {
+            let (_, body) = build("wecom_doc_create", &arguments).unwrap();
+            assert_eq!(body["doc_type"], expected, "arguments={arguments}");
         }
-        for invalid in [json!(0),json!(4),json!("other"),json!(1.5),json!(true)]{
-            assert!(build("wecom_doc_create",&json!({"doc_type":invalid})).is_err());
+        for invalid in [json!(0), json!(4), json!("other"), json!(1.5), json!(true)] {
+            assert!(build("wecom_doc_create", &json!({"doc_type":invalid})).is_err());
         }
     }
 
