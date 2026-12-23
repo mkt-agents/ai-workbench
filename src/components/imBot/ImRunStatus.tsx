@@ -1,5 +1,6 @@
 import { Activity, ArrowUpRight, Bot, Clock3, Layers3, ListOrdered, Radio } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { engineLabel } from "../../lib/im/profileEditor";
 import type { ImAccount, ImRuntimeStatus, ImWorkspace } from "../../lib/im/types";
 import wecomIcon from "../../assets/im/wecom.svg";
 import weixinIcon from "../../assets/im/wechat.svg";
@@ -28,7 +29,7 @@ export default function ImRunStatus({ workspace, accounts, status, onOpenDiagnos
       const showMetrics = account.enabled && runtime;
       return <article className={`im-run-connection${runtime?.lastError && account.enabled ? " has-error" : ""}`} key={account.id}>
         <div className={`im-channel-mark is-${account.channel}`}><img src={account.channel === "wecom" ? wecomIcon : weixinIcon} alt="" /></div>
-        <div className="im-run-connection-name"><strong>{account.name}</strong><span>{t(`channels.${account.channel}`)}<span aria-hidden="true"> · </span>{profile?.name || t("accounts.missingProfile")}</span></div>
+        <div className="im-run-connection-name"><strong>{account.name}</strong><span>{t(`channels.${account.channel}`)}<span aria-hidden="true"> · </span>{profile?.name || t("accounts.missingProfile")}{(runtime?.engine || profile) && ` · ${engineLabel(runtime?.engine || profile?.config.engine, t("tianji"))}`}</span></div>
         <span className={`im-state is-${state === "connected" ? "online" : ["error", "degraded"].includes(state) ? "error" : "idle"}`}><i />{t(`states.${state}`, { defaultValue: state })}</span>
         <div className="im-run-connection-load"><span>{t("accounts.jobs")}<b>{showMetrics ? runtime.activeJobs : account.enabled ? "—" : "0"}<small> / {runtime?.maxJobs ?? profile?.config.maxJobs ?? "—"}</small></b></span><span>{t("accounts.waiting")}<b>{showMetrics ? runtime.waitingJobs : account.enabled ? "—" : "0"}</b></span></div>
         <button type="button" className="btn btn-secondary btn-small" onClick={() => onOpenDiagnostics(account)}><span>{t("runView.inspect")}</span><ArrowUpRight size={13} /></button>

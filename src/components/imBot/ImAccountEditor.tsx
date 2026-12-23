@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, KeyRound, QrCode, ShieldCheck, UserCheck, X } from "lucide-react";
+import { Bot, Check, KeyRound, QrCode, ShieldCheck, UserCheck, X } from "lucide-react";
 import type { ImAccount, ImWorkspace } from "../../lib/im/types";
 import { imApi } from "../../lib/im/api";
 import { accessAfterWeixinBinding } from "../../lib/im/migration";
@@ -27,6 +27,10 @@ export default function ImAccountEditor({ account, workspace, onClose, save }: {
   const [verifyCode, setVerifyCode] = useState("");
   const [pairings, setPairings] = useState<WecomPairing[]>([]);
   const [pairBusy, setPairBusy] = useState(false);
+  const [activeSection, setActiveSection] = useState("basic");
+  const formRef = useRef<HTMLElement>(null);
+  const scrollLock = useRef<string | null>(null);
+  const scrollSettle = useRef<number>();
   const generation = useRef(0);
   const timer = useRef<number>();
   const verify = useRef("");
@@ -42,6 +46,38 @@ export default function ImAccountEditor({ account, workspace, onClose, save }: {
     const interval = window.setInterval(load, 5000);
     return () => { alive = false; window.clearInterval(interval); };
   }, [account]);
+  useEffect(() => {
+    const root = formRef.current;
+    if (!root) return;
+    let frame = 0;
+    const sync = () => {
+      const sections = Array.from(root.querySelectorAll<HTMLElement>("section[id]"));
+      if (!sections.length) return;
+      const rootTop = root.getBoundingClientRect().top;
+      const atBottom = root.scrollTop + root.clientHeight >= root.scrollHeight - 2;
+      const line = rootTop + Math.min(96, root.clientHeight * 0.25);
+      let current = sections[0];
+      if (atBottom) current = sections[sections.length - 1];
+      else for (const section of sections) if (section.getBoundingClientRect().top - rootTop <= line) current = section;
+      setActiveSection(current.id.replace("im-account-section-", ""));
+    };
+    const onScroll = () => {
+      if (scrollLock.current) {
+        window.clearTimeout(scrollSettle.current);
+        scrollSettle.current = window.setTimeout(() => { scrollLock.current = null; sync(); }, 140);
+        return;
+      }
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(sync);
+    };
+    root.addEventListener("scroll", onScroll, { passive: true });
+    sync();
+    return () => {
+      root.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(frame);
+      window.clearTimeout(scrollSettle.current);
+    };
+  }, []);
   const patchAccess = (patch: Partial<ImAccount["access"]>) => setDraft(current => ({ ...current, access: { ...current.access, ...patch } }));
   const patchCredentials = (patch: Partial<ImAccount["credentials"]>) => setDraft(current => ({ ...current, credentials: { ...current.credentials, ...patch } }));
   const beginQr = async () => {
@@ -115,35 +151,75 @@ export default function ImAccountEditor({ account, workspace, onClose, save }: {
       await save({ ...workspace, accounts: workspace.accounts.map(item => item.id === draft.id ? { ...item, access: { ...item.access, pairedUsers: pairedRef.current } } : item) });
     } catch (cause) { setError(String(cause)); } finally { setPairBusy(false); }
   };
+  const goToSection = (section: string) => {
+    const root = formRef.current;
+    const target = document.getElementById(`im-account-section-${section}`);
+    setActiveSection(section);
+    if (!root || !target) return;
+    const margin = Number.parseFloat(window.getComputedStyle(target).scrollMarginTop) || 0;
+    const top = Math.max(0, target.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - margin);
+    if (Math.abs(root.scrollTop - top) < 2) return;
+    scrollLock.current = section;
+    window.clearTimeout(scrollSettle.current);
+    scrollSettle.current = window.setTimeout(() => { scrollLock.current = null; }, 1000);
+    root.scrollTo({ top, behavior: "smooth" });
+  };
   const bound = Boolean(draft.credentials.botId && (draft.channel === "wecom" ? draft.credentials.botSecret || plainSecret.trim() : draft.credentials.botToken));
-  return <ImModal title={t(account ? "accounts.manageTitle" : "accounts.add")} onClose={onClose} busy={busy || pairBusy} onSave={() => void submit()} canSave={Boolean(draft.name.trim() && draft.profileId && (!draft.enabled || bound))}>
-    <div className="im-form-grid">
-      <ImField label={t("accounts.name")}><input className="input-field" value={draft.name} placeholder={t("accounts.namePlaceholder")} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} /></ImField>
-      <ImField label={t("accounts.channel")}><Select value={draft.channel} disabled={Boolean(account) || qrBusy} onValueChange={value => { stopQr(); setPlainSecret(""); setQrDetail(""); setDraft(current => ({ ...current, channel: value as ImAccount["channel"], credentials: { botId: "" }, access: { ...current.access, dmPolicy: value === "weixin" ? "allowlist" : "pairing", groupPolicy: "disabled" } })); }}><option value="wecom">{t("channels.wecom")}</option><option value="weixin">{t("channels.weixin")}</option></Select></ImField>
-    </div>
-    <section className="im-form-section"><h3><KeyRound size={14} />{t("accounts.connection")}</h3>
-      {draft.channel === "wecom" ? <div className="im-segmented"><button type="button" className={method === "qr" ? "is-active" : ""} onClick={() => setMethod("qr")}><QrCode size={13} />{t("accounts.scan")}</button><button type="button" className={method === "manual" ? "is-active" : ""} onClick={() => { stopQr(); setMethod("manual"); }}><KeyRound size={13} />{t("accounts.manual")}</button></div> : <p className="im-hint">{t("accounts.weixinSupport")}</p>}
+  const sectionItems = [
+    { id: "basic", icon: Bot, label: t("accounts.basicInfo") },
+    { id: "connection", icon: KeyRound, label: t("accounts.connection") },
+    { id: "capability", icon: ShieldCheck, label: t("accounts.capability") },
+    { id: "access", icon: UserCheck, label: t("accounts.access") },
+  ];
+  return <ImModal className="im-account-editor" title={t(account ? "accounts.manageTitle" : "accounts.add")} onClose={onClose} busy={busy || pairBusy} onSave={() => void submit()} canSave={Boolean(draft.name.trim() && draft.profileId && (!draft.enabled || bound))}>
+    <div className="im-account-editor-layout">
+      <aside className="im-account-editor-sidebar">
+        <div className="im-account-summary">
+          <div className={`im-account-summary-mark ${draft.channel === "weixin" ? "is-weixin" : ""}`}><span>{draft.channel === "weixin" ? "微" : "企"}</span></div>
+          <div className="im-account-summary-copy"><strong>{draft.name.trim() || t("accounts.unnamed")}</strong><span>{t(`channels.${draft.channel}`)}</span></div>
+        </div>
+        <div className={`im-account-summary-status ${qrBusy ? "is-pending" : bound ? "is-ready" : ""}`}><i />{qrBusy ? t("accounts.statusConnecting") : bound ? t("accounts.statusBound") : t("accounts.statusUnbound")}</div>
+        <nav className="im-account-editor-nav" aria-label={t("accounts.editorNavigation")}>
+          {sectionItems.map(item => { const Icon = item.icon; return <button key={item.id} type="button" aria-current={activeSection === item.id ? "step" : undefined} onClick={() => goToSection(item.id)}><Icon size={15} /><span>{item.label}</span></button>; })}
+        </nav>
+        <p className="im-account-editor-side-hint">{t("accounts.editorHint")}</p>
+      </aside>
+      <main className="im-account-editor-form" ref={formRef}>
+        <section id="im-account-section-basic" className="im-form-section im-account-form-section im-account-basics-section"><h3><ShieldCheck size={14} />{t("accounts.basicInfo")}</h3>
+          <div className="im-form-grid im-account-basics">
+            <ImField label={t("accounts.name")}><input className="input-field" value={draft.name} placeholder={t("accounts.namePlaceholder")} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} /></ImField>
+            <ImField label={t("accounts.channel")}><Select value={draft.channel} disabled={Boolean(account) || qrBusy} onValueChange={value => { stopQr(); setPlainSecret(""); setQrDetail(""); setDraft(current => ({ ...current, channel: value as ImAccount["channel"], credentials: { botId: "" }, access: { ...current.access, dmPolicy: value === "weixin" ? "allowlist" : "pairing", groupPolicy: "disabled" } })); }}><option value="wecom">{t("channels.wecom")}</option><option value="weixin">{t("channels.weixin")}</option></Select></ImField>
+          </div>
+        </section>
+        <section id="im-account-section-connection" className="im-form-section im-account-form-section"><h3><KeyRound size={14} />{t("accounts.connection")}</h3>
+      {draft.channel === "wecom" ? <div className="im-segmented"><button type="button" aria-pressed={method === "qr"} className={method === "qr" ? "is-active" : ""} onClick={() => setMethod("qr")}><QrCode size={13} />{t("accounts.scan")}</button><button type="button" aria-pressed={method === "manual"} className={method === "manual" ? "is-active" : ""} onClick={() => { stopQr(); setMethod("manual"); }}><KeyRound size={13} />{t("accounts.manual")}</button></div> : <p className="im-hint">{t("accounts.weixinSupport")}</p>}
       {method === "qr" || draft.channel === "weixin" ? <div className="im-qr-panel">
-        {qrSvg ? <img className="im-qr" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qrSvg)}`} alt={t("accounts.qrAlt")} /> : bound ? <div className="im-bound"><ShieldCheck size={23} /><span>{t("accounts.bound")}</span><code>{draft.credentials.botId}</code></div> : <QrCode size={42} className="im-muted" />}
-        <p role="status">{qrDetail || t("accounts.scanHint", { channel: t(`channels.${draft.channel}`) })}</p>
-        {needVerify ? <ImField label={t("accounts.verification")} hint={t("accounts.verificationHint")}><input className="input-field im-mono" autoComplete="one-time-code" inputMode="numeric" value={verifyCode} onChange={event => setVerifyCode(event.target.value)} /></ImField> : null}
-        <button type="button" className="btn btn-secondary btn-small" disabled={busy} onClick={() => qrBusy ? stopQr() : void beginQr()}>{qrBusy ? t("accounts.cancelScan") : t(bound ? "accounts.rebind" : "accounts.startScan")}</button>
+        <div className="im-qr-visual">
+          {qrSvg ? <img className="im-qr" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qrSvg)}`} alt={t("accounts.qrAlt")} /> : bound ? <div className="im-bound"><ShieldCheck size={23} /><span>{t("accounts.bound")}</span><code>{draft.credentials.botId}</code></div> : <QrCode size={42} className="im-muted" />}
+        </div>
+        <div className="im-qr-content">
+          <p role="status">{qrDetail || t("accounts.scanHint", { channel: t(`channels.${draft.channel}`) })}</p>
+          {needVerify ? <ImField label={t("accounts.verification")} hint={t("accounts.verificationHint")}><input className="input-field im-mono" autoComplete="one-time-code" inputMode="numeric" value={verifyCode} onChange={event => setVerifyCode(event.target.value)} /></ImField> : null}
+          <button type="button" className="btn btn-secondary btn-small" disabled={busy} onClick={() => qrBusy ? stopQr() : void beginQr()}>{qrBusy ? t("accounts.cancelScan") : t(bound ? "accounts.rebind" : "accounts.startScan")}</button>
+        </div>
       </div> : <div className="im-form-grid">
-        <ImField label="Bot ID"><input className="input-field im-mono" value={draft.credentials.botId} autoComplete="off" onChange={event => patchCredentials({ botId: event.target.value })} /></ImField>
-        <ImField label="Bot Secret" hint={t(draft.credentials.botSecret ? "accounts.keepSecret" : "accounts.secretHint")}><input className="input-field im-mono" type="password" value={plainSecret} placeholder={draft.credentials.botSecret ? "••••••••" : ""} autoComplete="new-password" onChange={event => setPlainSecret(event.target.value)} /></ImField>
+        <ImField label="Bot ID" wide><input className="input-field im-mono" value={draft.credentials.botId} autoComplete="off" onChange={event => patchCredentials({ botId: event.target.value })} /></ImField>
+        <ImField label="Bot Secret" wide hint={t(draft.credentials.botSecret ? "accounts.keepSecret" : "accounts.secretHint")}><input className="input-field im-mono" type="password" value={plainSecret} placeholder={draft.credentials.botSecret ? "••••••••" : ""} autoComplete="new-password" onChange={event => setPlainSecret(event.target.value)} /></ImField>
       </div>}
-    </section>
-    <section className="im-form-section"><h3><ShieldCheck size={14} />{t("accounts.capability")}</h3>
-      <ImField label={t("accounts.profile")} hint={t("accounts.profileHint")}><Select value={draft.profileId} onValueChange={value => setDraft(current => ({ ...current, profileId: value }))}><option value="">{t("accounts.chooseProfile")}</option>{workspace.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</Select></ImField>
-      <label className="im-check"><input type="checkbox" checked={draft.enabled} onChange={event => setDraft(current => ({ ...current, enabled: event.target.checked }))} /><span>{t("accounts.enableOnSave")}</span></label>
-    </section>
-    <section className="im-form-section"><h3><UserCheck size={14} />{t("accounts.access")}</h3><p className="im-hint">{t("accounts.accessHint")}</p>
-      <div className="im-form-grid"><ImField label={t("accounts.dmPolicy")}><Select value={draft.access.dmPolicy} onValueChange={value => patchAccess({ dmPolicy: value })}><option value="pairing">{t("policies.pairing")}</option><option value="allowlist">{t("policies.allowlist")}</option><option value="open">{t("policies.open")}</option><option value="disabled">{t("policies.disabled")}</option></Select></ImField>
+        </section>
+        <section id="im-account-section-capability" className="im-form-section im-account-form-section im-capability-section"><h3><ShieldCheck size={14} />{t("accounts.capability")}</h3>
+      <div className="im-capability-layout"><ImField label={t("accounts.profile")} hint={t("accounts.profileHint")}><Select value={draft.profileId} onValueChange={value => setDraft(current => ({ ...current, profileId: value }))}><option value="">{t("accounts.chooseProfile")}</option>{workspace.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</Select></ImField>
+      <label className="im-check im-enable-check"><input type="checkbox" checked={draft.enabled} onChange={event => setDraft(current => ({ ...current, enabled: event.target.checked }))} /><span>{t("accounts.enableOnSave")}</span></label></div>
+        </section>
+        <section id="im-account-section-access" className="im-form-section im-account-form-section"><h3><UserCheck size={14} />{t("accounts.access")}</h3><p className="im-hint">{t("accounts.accessHint")}</p>
+      <div className="im-form-grid im-access-grid"><ImField label={t("accounts.dmPolicy")}><Select value={draft.access.dmPolicy} onValueChange={value => patchAccess({ dmPolicy: value })}><option value="pairing">{t("policies.pairing")}</option><option value="allowlist">{t("policies.allowlist")}</option><option value="open">{t("policies.open")}</option><option value="disabled">{t("policies.disabled")}</option></Select></ImField>
       <ImField label={t("accounts.allowUsers")} hint={t("accounts.listHint")}><input className="input-field" value={allowUsers} onChange={event => setAllowUsers(event.target.value)} /></ImField>
       {draft.channel === "wecom" ? <><ImField label={t("accounts.groupPolicy")}><Select value={draft.access.groupPolicy} onValueChange={value => patchAccess({ groupPolicy: value })}><option value="allowlist">{t("policies.allowlist")}</option><option value="open">{t("policies.open")}</option><option value="disabled">{t("policies.disabled")}</option></Select></ImField><ImField label={t("accounts.allowGroups")}><input className="input-field" value={allowGroups} onChange={event => setAllowGroups(event.target.value)} /></ImField></> : null}</div>
       {draft.channel === "wecom" ? <label className="im-check"><input type="checkbox" checked={draft.access.requireMention} onChange={event => patchAccess({ requireMention: event.target.checked })} /><span>{t("accounts.requireMention")}</span></label> : null}
       {account ? <div className="im-pairings"><h4>{t("accounts.pendingPairings")}</h4>{!pairings.length ? <p className="im-hint">{t("accounts.noPairings")}</p> : pairings.map(item => <div className="im-pairing-row" key={`${item.userid}-${item.code}`}><span><strong>{item.userid}</strong><code>{item.code}</code></span><button className="btn btn-secondary btn-small" disabled={pairBusy} onClick={() => void approve(item.code)}><Check size={12} />{t("approve")}</button></div>)}<h4>{t("accounts.pairedUsers")}</h4>{draft.access.pairedUsers.length ? <div className="im-chips">{draft.access.pairedUsers.map(userid => <span className="im-chip" key={userid}>{userid}<button aria-label={`${t("revoke")} ${userid}`} disabled={pairBusy} onClick={() => void revoke(userid)}><X size={11} /></button></span>)}</div> : <p className="im-hint">{t("accounts.noPairedUsers")}</p>}</div> : null}
-    </section>
-    {error ? <div className="im-alert" role="alert">{error}</div> : null}
+        </section>
+        {error ? <div className="im-alert" role="alert">{error}</div> : null}
+      </main>
+    </div>
   </ImModal>;
 }

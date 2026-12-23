@@ -1,4 +1,16 @@
-import type { ImAccount, ImConnector, ImProfile, ImProfileApplication } from "./types";
+import type { ImAccount, ImAnswerConfig, ImConnector, ImProfile, ImProfileApplication } from "./types";
+
+export const IM_ENGINES = ["tianji", "dsh", "codex"] as const;
+
+export function engineLabel(engine: string | undefined, tianjiLabel: string): string {
+  if (!engine || engine === "tianji") return tianjiLabel;
+  if (engine === "codex") return "Codex CLI";
+  return engine === "dsh" ? "DSH" : engine;
+}
+
+export function effectivePermission(config: ImAnswerConfig): string {
+  return config.permission || "read";
+}
 
 export type ProfilePane = "common" | "resources" | "answers";
 export interface ProfileSession {
@@ -19,7 +31,7 @@ export function runtimeChanged(before: ImProfile, after: ImProfile): boolean {
   return profileContent({ ...before, name: "" }) !== profileContent({ ...after, name: "" });
 }
 export function requiresFullConfirmation(before: ImProfile, after: ImProfile): boolean {
-  return after.config.permission === "full" && (!before.revision || before.config.permission !== "full");
+  return effectivePermission(after.config) === "full" && (!before.revision || effectivePermission(before.config) !== "full");
 }
 export function retainApplication(previous: ImProfileApplication | null, next: ImProfileApplication, applied: boolean): ImProfileApplication {
   return !applied && previous?.failed.length ? previous : next;
@@ -40,10 +52,12 @@ export function filterProfiles(profiles: ImProfile[], accounts: ImAccount[], fil
   const query = filters.search.trim().toLocaleLowerCase();
   return profiles.filter(profile => {
     const users = accounts.filter(account => account.profileId === profile.id);
-    const model = profile.config.engine === "dsh" ? profile.config.dshModel : modelNames[profile.config.tianjiModel || ""];
-    return (!filters.engine || profile.config.engine === filters.engine)
+    const { config } = profile;
+    const engine = config.engine || "tianji";
+    const model = engine === "codex" ? config.codexModel : engine === "dsh" ? config.dshModel : config.tianjiModel;
+    return (!filters.engine || engine === filters.engine)
       && (!filters.usage || (filters.usage === "used" ? users.length > 0 : users.length === 0))
-      && [profile.name, profile.config.repoPath, profile.config.dshModel, profile.config.tianjiModel, model, ...users.map(account => account.name)].join(" ").toLocaleLowerCase().includes(query);
+      && [profile.name, config.repoPath, engineLabel(engine, "tianji"), model, engine === "tianji" && model ? modelNames[model] : "", ...users.map(account => account.name)].join(" ").toLocaleLowerCase().includes(query);
   });
 }
 const sessions = new Map<string, ProfileSession>();

@@ -1,6 +1,17 @@
 import type { WecomBotProfile } from "../../core/types";
 
 export type ImChannel = "wecom" | "weixin";
+export interface CodexProbeResult {
+  version: string;
+  authenticated: boolean;
+  isolatedTools: boolean;
+  dynamicTools: boolean;
+  nativeApprovals: boolean;
+  userInputRequests: boolean;
+  protocolCompatible: boolean;
+  defaultModel?: string;
+  models: { id: string; name: string; efforts: string[]; imageInput?: boolean; inputModalities?: string[] }[];
+}
 export type ImAnswerConfig = Omit<WecomBotProfile,
   "id" | "botId" | "botSecret" | "botDisplayName" | "remark" | "enabled" |
   "corpId" | "corpSecret" | "dmPolicy" | "groupPolicy" | "requireMention" |
@@ -12,6 +23,8 @@ export interface ImAccount {
   name: string;
   enabled: boolean;
   profileId: string;
+  /** Backend-owned epoch for scoped history across profile rebindings. */
+  bindingRevision?: number;
   credentials: { botId: string; botSecret?: string; botToken?: string; userId?: string; baseUrl?: string };
   access: { dmPolicy: string; groupPolicy: string; requireMention: boolean; allowUsers: string[]; allowGroups: string[]; pairedUsers: string[] };
   createdAt: number;

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Activity, ArrowUpRight, Check, CheckCircle2, Copy, FileText, Layers3, Play, RefreshCw, ShieldCheck, Square } from "lucide-react";
 import { useGlobalStore } from "../../core/store";
+import { effectivePermission, engineLabel } from "../../lib/im/profileEditor";
 import { imApi } from "../../lib/im/api";
 import { useImStore } from "../../lib/im/store";
 import type { ImWorkspace } from "../../lib/im/types";
@@ -67,7 +68,7 @@ export default function ImRunTaskPanel({ workspace, onOpenRequest }: { workspace
     <section className="im-run-task-compose" aria-label={t("runView.taskCompose")}>
       <div className="im-run-panel-heading"><span><Layers3 size={16} /></span><div><h3>{t("runView.taskCompose")}</h3><p>{t("runView.taskComposeHint")}</p></div></div>
       <ImField label={t("accounts.profile")}><Select aria-label={t("accounts.profile")} value={draft.profileId} onValueChange={profileId => setDraft({ ...draft, profileId })} disabled={running || busy}><option value="">{t("accounts.chooseProfile")}</option>{workspace.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</Select></ImField>
-      {profile ? <div className="im-run-profile-summary"><span className="im-engine-tag">{profile.config.engine === "dsh" ? "DSH" : t("tianji")}</span><span><ShieldCheck size={12} />{t(`permissions.${profile.config.permission || "read"}`)}</span><p title={profile.config.repoPath}>{profile.config.repoPath || t("profiles.noWorkspace")}</p></div> : null}
+      {profile ? <div className="im-run-profile-summary"><span className="im-engine-tag">{engineLabel(profile.config.engine, t("tianji"))}</span><span><ShieldCheck size={12} />{t(`permissions.${effectivePermission(profile.config)}`)}</span><p title={profile.config.repoPath}>{profile.config.repoPath || t("profiles.noWorkspace")}</p></div> : null}
       {draft.profileId && !profile ? <p className="im-warning">{t("runView.missingTaskProfile")}</p> : null}
       <ImField label={t("runs.taskText")}><textarea className="input-field im-run-task-input" aria-label={t("runs.taskText")} rows={8} value={draft.text} disabled={running || busy} placeholder={t("runs.taskPlaceholder")} onChange={event => setDraft({ ...draft, text: event.target.value })} /></ImField>
       <div className="im-run-task-submit"><span>{t("runView.draftMemory")}</span><button type="button" className="btn btn-primary" disabled={busy || running || !profile || !draft.text.trim()} onClick={start}><Play size={13} />{t("runs.start")}</button></div>

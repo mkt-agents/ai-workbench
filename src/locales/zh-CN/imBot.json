@@ -91,6 +91,37 @@
     "medium": "中",
     "high": "高"
   },
+  "codex": {
+    "source": "使用本机 Codex CLI 的登录账号。问题、近期问答、绑定的技能正文、当轮图片、附件文本和工具返回结果会发给 CLI 使用的模型服务商。",
+    "visionSupported": "当前模型支持企微截图问答。每条最多 3 个附件，PNG、JPEG 或 WebP 图片合计不超过 2.5 MiB。",
+    "visionUnsupported": "当前模型仅支持文字。要使用企微截图问答，请选择支持看图的模型。",
+    "visionUnknown": "CLI 未报告当前模型能否看图。企微截图问答需要支持图像输入的模型。",
+    "checking": "正在检查本机 Codex CLI…",
+    "checkFailed": "无法检查 Codex CLI",
+    "catalogHint": "请确认当前 CLI 账号有可用模型，然后重新检查模型目录。",
+    "timeoutHint": "CLI 检查超时。请检查本机 CLI 和网络状态后重试。",
+    "recheck": "重新检查",
+    "installHint": "请用当前 Windows 账号在终端运行 codex --version，确认可用后重新检查。若刚将 Codex 加入 PATH，请先重启 AI Workbench。",
+    "signedIn": "CLI 认证可用（含服务商无需 OpenAI 登录的情况）。",
+    "loginHint": "请用当前 Windows 账号在终端运行 codex login，登录后重新检查。",
+    "isolated": "支持工具隔离。",
+    "isolationHint": "当前 CLI 无法隔离工具，机器人暂时无法回答。请更新 Codex CLI 后重新检查。",
+    "protocolCompatible": "协议满足当前 Workbench 的临时线程和动态工具要求。",
+    "protocolIncompatible": "协议能力不足，机器人不会启用 Codex 回合。请更新 Codex CLI 后重新检查。",
+    "nativeApprovals": "CLI 原生审批桥可用。",
+    "nativeApprovalsUnavailable": "隔离线程禁用 CLI 原生执行。文件变更等操作由 Workbench 宿主执行，并按档位通过 IM 审批。",
+    "userInput": "CLI 可以请求用户输入。",
+    "userInputUnavailable": "支持 IM 非敏感澄清问题和回复。此次检查未发起实际用户输入请求。",
+    "emptyModels": "CLI 返回的模型目录为空。请确认当前账号可用的模型，重新检查后再选择。",
+    "defaultModel": "Codex CLI 默认模型",
+    "effortHint": "思考档位来自 CLI 返回的当前模型能力。",
+    "chooseModel": "选择具体模型后可设置其思考档位。",
+    "unverified": "已保存的值「{{value}}」尚未验证。可以重新检查 CLI，或手动改用默认值。",
+    "missingModel": "CLI 目录中找不到已保存的型号「{{value}}」。请选择可用型号或 CLI 默认模型。",
+    "permission": "Codex CLI 遵循此方案的权限档位，所有变更仍经过 Workbench 安全闸门。",
+    "resources": "Codex 按权限及资源绑定使用代码、文档、网页、MCP、SkyWalking、企微业务与附件工具。企微和个人微信私聊可接收图片、普通文本、PDF、DOCX、XLSX 等附件，文件合计不超过 10 MiB，每份最多提取 12000 字，并可按通道协议回传图片或文件。个人微信群聊仍不开放。",
+    "workspaceInvalid": "请为 Codex CLI 选择已存在的工作区目录，并使用绝对路径，例如 D:\\workspace\\project。"
+  },
   "engine": {
     "dshSource": "模型与登录来自本机 DSH，使用独立 ACP 会话；无需在模型广场重复配置。",
     "tianjiSource": "使用本应用的模型配置、工具和审批；模型来自模型广场。",
@@ -136,6 +167,12 @@
         "workspace": "天玑可直接编辑工作区文件；命令、删除、移动和敏感操作先审批。",
         "review": "天玑先进行 AI 审查，只有明确放行的操作才免去人工确认；否则继续审批。",
         "full": "天玑可以访问整台电脑并跳过常规确认，危险命令与受保护路径限制仍生效。"
+      },
+      "codex": {
+        "read": "Codex 可使用范围受限的读取工具和只读检查。",
+        "workspace": "可写入授权工作区，删除、移动和敏感操作需 IM 审批。命令限白名单只读 Git 查询。",
+        "review": "工作区文件变更和敏感操作需 IM 人工审批。命令限白名单只读 Git 查询。",
+        "full": "允许本机命令和后台进程，无需逐项审批。支持看图且桌面空闲时可截屏和操作电脑，截图会发给模型服务商。文件工具仍限授权工作区，宿主保留危险命令与受保护路径检查。"
       }
     }
   },
@@ -161,12 +198,19 @@
     "waiting": "排队",
     "restart": "重新连接",
     "manageTitle": "管理机器人",
+    "basicInfo": "基础信息",
+    "editorNavigation": "机器人设置分区",
+    "editorHint": "按步骤完成连接、能力和访问策略设置。",
+    "unnamed": "未命名机器人",
+    "statusBound": "已连接",
+    "statusUnbound": "待连接",
+    "statusConnecting": "连接中",
     "name": "机器人名称",
     "namePlaceholder": "例如：团队文档助手",
     "connection": "连接与凭据",
     "scan": "扫码连接",
     "manual": "手动填写",
-    "weixinSupport": "个人微信目前支持私聊文本。群聊及其他消息类型暂不开放。",
+    "weixinSupport": "个人微信支持已绑定用户的私聊文本、图片和常见文件。群聊及视频、语音等其他消息类型暂不开放。",
     "qrAlt": "机器人连接二维码",
     "qrWaiting": "正在准备二维码…",
     "qrSuccess": "扫码成功，保存后可启用机器人。",
@@ -496,7 +540,8 @@
     },
     "engineShort": {
       "tianji": "应用内模型与工具",
-      "dsh": "本机 Harness"
+      "dsh": "本机 Harness",
+      "codex": "本机 CLI"
     },
     "workspaceFirst": "请先在上方选择工作区，模型目录会自动读取。",
     "scopeHint": "方案供机器人共用；会话、审批和并发各自独立。",

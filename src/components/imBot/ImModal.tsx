@@ -2,8 +2,8 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import ModalTitleRow from "../ModalTitleRow";
 
-export default function ImModal({ title, children, onClose, onSave, busy, canSave = true, saveLabel }: {
-  title: string; children: ReactNode; onClose: () => void; onSave?: () => void; busy?: boolean; canSave?: boolean; saveLabel?: string;
+export default function ImModal({ title, children, onClose, onSave, busy, canSave = true, saveLabel, className }: {
+  title: string; children: ReactNode; onClose: () => void; onSave?: () => void; busy?: boolean; canSave?: boolean; saveLabel?: string; className?: string;
 }) {
   const { t } = useTranslation("imBot");
   const dialog = useRef<HTMLDivElement>(null);
@@ -14,7 +14,7 @@ export default function ImModal({ title, children, onClose, onSave, busy, canSav
     return () => before?.focus();
   }, []);
   return <div className="modal-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-    <div className="modal modal-lg im-modal" role="dialog" aria-modal="true" aria-label={title} ref={dialog}
+    <div className={`modal modal-lg im-modal${className ? ` ${className}` : ""}`} role="dialog" aria-modal="true" aria-label={title} ref={dialog}
       onKeyDown={event => {
         if (event.key !== "Tab") return;
         const nodes = [...(dialog.current?.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex='0']") ?? [])].filter(node => node.offsetParent !== null);

@@ -1,5 +1,5 @@
 import { tauriInvoke } from "../../core/store/helpers";
-import type { ImProfile, ImProfileResult, ImRuntimeStatus, ImSkill, ImTaskStatus, ImWorkspace } from "./types";
+import type { CodexProbeResult, ImProfile, ImProfileResult, ImRuntimeStatus, ImSkill, ImTaskStatus, ImWorkspace } from "./types";
 import type { WecomPairing } from "../wecomChannel";
 import type { DshModelCapabilities, DshModelCatalog, DshMirrorReport } from "../../core/types";
 
@@ -17,6 +17,7 @@ export const imApi = {
   applyProfile: (profileId: string, expectedRevision: number) => tauriInvoke<ImProfileResult>("im_profile_apply", { profileId, expectedRevision }),
   apply: (req: { bots: unknown[]; workspaceRevision: number }) => tauriInvoke<ImRuntimeStatus>("im_runtime_apply", { req }),
   status: () => tauriInvoke<ImRuntimeStatus>("im_runtime_status"),
+  codexProbe: () => tauriInvoke<CodexProbeResult>("im_codex_probe"),
   restart: (accountId: string) => tauriInvoke<ImRuntimeStatus>("im_runtime_restart", { accountId }),
   dshModels: (profileId: string, refresh = true, workspacePath?: string) => tauriInvoke<DshModelCatalog>("im_dsh_models", { profileId, refresh, workspacePath: workspacePath || null }),
   dshCapabilities: (profileId: string, model: string, workspacePath?: string) => tauriInvoke<DshModelCapabilities>("im_dsh_model_capabilities", { profileId, model, workspacePath: workspacePath || null }),

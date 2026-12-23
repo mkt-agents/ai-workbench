@@ -91,6 +91,37 @@
     "medium": "Medium",
     "high": "High"
   },
+  "codex": {
+    "source": "Uses the signed-in account of the local Codex CLI. Questions, recent conversation, bound skill content, current images, extracted attachment text, and tool results go to the CLI’s model provider.",
+    "visionSupported": "This model can analyze WeCom screenshots. Send up to 3 attachments, with PNG, JPEG, or WebP images totaling no more than 2.5 MiB per message.",
+    "visionUnsupported": "This model only accepts text. Choose a model with image input to ask about WeCom screenshots.",
+    "visionUnknown": "The CLI did not report whether this model can accept images. WeCom screenshot questions require a model with image input.",
+    "checking": "Checking local Codex CLI…",
+    "checkFailed": "Could not check Codex CLI",
+    "catalogHint": "Check that this CLI account can access models, then refresh the catalog.",
+    "timeoutHint": "The CLI check timed out. Check the local CLI and connection, then retry.",
+    "recheck": "Check again",
+    "installHint": "Check that codex --version works under this Windows account, then retry. Restart AI Workbench if you just added Codex to PATH.",
+    "signedIn": "CLI authentication is available (including providers that do not require OpenAI sign-in).",
+    "loginHint": "Run codex login under this Windows account, then check again.",
+    "isolated": "Tool isolation is available.",
+    "isolationHint": "Answers are blocked until tool isolation is available. Update Codex CLI and check again.",
+    "protocolCompatible": "The protocol meets Workbench's temporary-thread and dynamic-tool requirements.",
+    "protocolIncompatible": "The protocol is missing a required capability. Codex turns stay disabled until the CLI is updated.",
+    "nativeApprovals": "The CLI native approval bridge is available.",
+    "nativeApprovalsUnavailable": "Native CLI execution is disabled in isolated threads. Workbench host tools perform file changes and other operations with IM approvals as required by the permission tier.",
+    "userInput": "The CLI can request user input.",
+    "userInputUnavailable": "Non-sensitive clarifying questions and IM replies are supported. This check did not submit an interactive request.",
+    "emptyModels": "The CLI returned an empty model catalog. Check the account’s model access and refresh to select a model.",
+    "defaultModel": "Codex CLI default",
+    "effortHint": "The available reasoning levels come from the selected CLI model.",
+    "chooseModel": "Select a specific model to choose its reasoning level.",
+    "unverified": "Saved value “{{value}}” is unverified. Check the CLI or select the default.",
+    "missingModel": "Saved model “{{value}}” is missing from the CLI catalog. Select an available model or the CLI default.",
+    "permission": "Codex follows this profile’s permission tier. Every tool call is checked by the Workbench host.",
+    "resources": "Codex receives code, document, web, MCP, SkyWalking, WeCom business and attachment tools according to permissions and bindings. WeCom accepts plain text, PDF, DOCX, XLSX and other supported files totaling up to 10 MiB, with up to 12,000 extracted characters per file. Personal WeChat accepts text.",
+    "workspaceInvalid": "Choose an existing workspace directory for Codex CLI using an absolute path such as D:\\workspace\\project."
+  },
   "engine": {
     "dshSource": "Models and sign-ins come from local DSH through independent ACP sessions; no duplicate Model Marketplace setup is required.",
     "tianjiSource": "Uses this app's model configuration, tools and approvals. Models come from Model Marketplace.",
@@ -136,6 +167,12 @@
         "workspace": "Tianji can edit workspace files directly. Commands, deletion, moves and sensitive actions require approval.",
         "review": "Tianji reviews operations with AI first. Only explicit clearance skips human confirmation; other operations still request approval.",
         "full": "Tianji can access the computer and skip routine confirmations. Dangerous-command and protected-path restrictions remain."
+      },
+      "codex": {
+        "read": "Codex can use scoped read tools and read-only checks.",
+        "workspace": "Write files within the authorized workspace. Deletion, moves and sensitive operations require IM approval. Commands are limited to allowlisted read-only Git queries.",
+        "review": "Workspace changes and sensitive operations require manual IM approval. Commands are limited to allowlisted read-only Git queries.",
+        "full": "Allows local commands and background processes without per-call confirmation. With image input and an available desktop, computer tools can capture and operate the screen. Screenshots go to the model provider. File tools stay workspace-scoped, with host checks for dangerous commands and protected paths."
       }
     }
   },
@@ -161,12 +198,19 @@
     "waiting": "Queued",
     "restart": "Reconnect",
     "manageTitle": "Manage bot",
+    "basicInfo": "Basic information",
+    "editorNavigation": "Bot settings sections",
+    "editorHint": "Complete the connection, capabilities and access rules step by step.",
+    "unnamed": "Unnamed bot",
+    "statusBound": "Connected",
+    "statusUnbound": "Needs connection",
+    "statusConnecting": "Connecting",
     "name": "Bot name",
     "namePlaceholder": "For example: Team documentation assistant",
     "connection": "Connection and credentials",
     "scan": "Scan QR code",
     "manual": "Enter manually",
-    "weixinSupport": "Personal Weixin currently supports direct text messages. Groups and other message types are unavailable.",
+    "weixinSupport": "Personal Weixin supports direct text, images and common files for the bound user. Groups, video and voice messages remain unavailable.",
     "qrAlt": "Bot connection QR code",
     "qrWaiting": "Preparing QR code…",
     "qrSuccess": "Connected. Save to enable the bot.",
@@ -496,7 +540,8 @@
     },
     "engineShort": {
       "tianji": "App models & tools",
-      "dsh": "Local Harness"
+      "dsh": "Local Harness",
+      "codex": "Local CLI"
     },
     "workspaceFirst": "Choose a workspace above to load the model catalog automatically.",
     "scopeHint": "Bots share this profile, with separate sessions, approvals and concurrency.",

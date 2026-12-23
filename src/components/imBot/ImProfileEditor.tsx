@@ -14,7 +14,7 @@ import ImProfileResources from "./ImProfileResources";
 import ImProfileMaintenance from "./ImProfileMaintenance";
 
 const PANES = [{ id: "common", icon: SlidersHorizontal }, { id: "resources", icon: Layers3 }, { id: "answers", icon: MessageSquareText }] as const;
-const COMMON = ["repoPath", "docDir", "engine", "permission", "dshModel", "dshEffort", "tianjiModel", "tianjiThinking"] as const;
+const COMMON = ["repoPath", "docDir", "engine", "permission", "dshModel", "dshEffort", "codexModel", "codexEffort", "tianjiModel", "tianjiThinking"] as const;
 const ANSWERS = ["answerMode", "selfIntro", "enhanceDmEnabled", "enhanceGroupEnabled", "enhanceDm", "enhanceGroup"] as const;
 export default function ImProfileEditor({ profile, workspace, onClose }: { profile: ImProfile; workspace: ImWorkspace; onClose: () => void }) {
   const { t } = useTranslation("imBot");
@@ -81,7 +81,10 @@ export default function ImProfileEditor({ profile, workspace, onClose }: { profi
     if (!retry) {
       if (!draft.name.trim()) { setError(t("workbench.nameRequired")); panel.current?.querySelector<HTMLInputElement>('[name="profileName"]')?.focus(); return; }
       if (!validJobs(jobs)) { setError(t("workbench.jobsInvalid")); setFieldError("common"); goPane("common", "maxJobs"); return; }
-      if (draft.config.engine === "dsh" && !/^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i.test((draft.config.repoPath || "").trim())) { setError(t("workbench.workspaceInvalid")); setFieldError("common"); goPane("common", "repoPath"); return; }
+      if ((draft.config.engine === "dsh" || draft.config.engine === "codex") && !/^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i.test((draft.config.repoPath || "").trim())) {
+        setError(t(draft.config.engine === "codex" ? "codex.workspaceInvalid" : "workbench.workspaceInvalid"));
+        setFieldError("common"); goPane("common", "repoPath"); return;
+      }
     }
     operation.current = true; setBusy(true);
     try {

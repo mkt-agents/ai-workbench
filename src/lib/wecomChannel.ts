@@ -253,7 +253,7 @@ export type WecomStatus = {
   maxJobs: number;
   /** 当前有效共享任务数，不是正在运行的模型回合数。 */
   sharedTasks: number;
-  /** tianji | dsh */
+  /** tianji | dsh | codex */
   engine: string;
   dsh: WecomDshStatus;
   /** 最近一次长连接错误（空串 = 无） */
@@ -517,10 +517,15 @@ export async function buildBotApplyPayload(args: {
   settings: AppSettings;
   models: AIModelConfig[];
   mcpServers: McpServer[];
+  /** Resolved capability-center skill body for an IM profile. */
+  skillBlock?: string;
+  /** Codex only consumes MCP servers explicitly selected by an IM profile. */
+  codexMcpEnabled?: boolean;
   plainSecret?: string;
   plainCorpSecret?: string;
 }): Promise<Record<string, unknown>> {
   const { bot, settings, models, mcpServers } = args;
+  const codex = bot.engine === "codex";
   let botSecret = (bot.botSecret ?? "").trim();
   const plain = args.plainSecret?.trim() ?? "";
   if (plain) botSecret = await protectSecret(plain);
@@ -543,13 +548,16 @@ export async function buildBotApplyPayload(args: {
 
   const permission = (bot.permission ?? "read").trim() || "read";
   const repoPath =
-    (bot.repoPath ?? "").trim() || (settings.currentGitRepo ?? "").trim();
+    (bot.repoPath ?? "").trim() || (codex ? "" : (settings.currentGitRepo ?? "").trim());
 
-  const mcp = mcpServers
+  // IM profiles own an explicit MCP binding list. Codex uses the same
+  // selected, enabled servers as the other engines, while its host still
+  // filters tools to the per-turn authorization policy.
+  const mcp = codex && args.codexMcpEnabled !== true ? [] : mcpServers
     .filter((s) => s.enabled && s.name.trim() && s.command.trim())
     .map((s) => ({ name: s.name.trim(), command: s.command.trim(), args: s.args ?? "" }));
 
-  const agent = model
+  const agent = model && !codex
     ? {
         config: model,
         fallbackConfig: fallback,
@@ -604,11 +612,13 @@ export async function buildBotApplyPayload(args: {
     allowUsers: splitCsv(bot.allowUsers),
     allowGroups: splitCsv(bot.allowGroups),
     pairedUsers: splitCsv(bot.pairedUsers),
-    engine: bot.engine === "dsh" ? "dsh" : "tianji",
+    engine: codex ? "codex" : bot.engine === "dsh" ? "dsh" : "tianji",
     permission,
     workspace: repoPath,
     dshModel: (bot.dshModel ?? "").trim(),
     dshEffort: (bot.dshEffort ?? "").trim(),
+    codexModel: (bot.codexModel ?? "").trim(),
+    codexEffort: (bot.codexEffort ?? "").trim(),
     answerMode: bot.answerMode ?? "auto",
     docDir: (bot.docDir ?? "").trim(),
     enhanceDmEnabled: Boolean(bot.enhanceDmEnabled),
@@ -646,9 +656,10 @@ export async function buildBotApplyPayload(args: {
     autoCommit: bot.autoCommit !== false,
     autoPush: Boolean(bot.autoPush),
     maxJobs: normalizeWecomMaxJobs(bot.maxJobs),
-    mcpEnabled: settings.agentMcpEnabled !== false,
+    mcpEnabled: codex ? args.codexMcpEnabled === true : settings.agentMcpEnabled !== false,
     mcp,
     agent,
+    skillBlock: args.skillBlock ?? "",
   };
 }
 

@@ -6,10 +6,11 @@ import type { ImAnswerConfig } from "../../lib/im/types";
 import { dshEffortOptions, dshEffortValid, dshModelAvailable, dshModelName } from "../../lib/im/engineModels";
 import { resolveSceneModel } from "../../lib/aiSceneModels";
 import { thinkingSupported } from "../../lib/modelThinking";
-import { validJobs } from "../../lib/im/profileEditor";
+import { IM_ENGINES, effectivePermission, engineLabel, validJobs } from "../../lib/im/profileEditor";
 import GroupedSelect from "../GroupedSelect";
 import Select from "../Select";
 import ImField from "./ImField";
+import ImCodexSettings from "./ImCodexSettings";
 import { useDshModelOptions } from "./useDshModelOptions";
 
 export default function ImEngineSettings({ profileId, config, jobs, onJobsChange, disabled, onChange, refreshVersion = 0 }: { profileId: string; config: ImAnswerConfig; jobs: string; onJobsChange: (value: string) => void; disabled: boolean; onChange: (patch: Partial<ImAnswerConfig>) => void; refreshVersion?: number }) {
@@ -18,6 +19,8 @@ export default function ImEngineSettings({ profileId, config, jobs, onJobsChange
   const bindings = useGlobalStore(state => state.settings.aiSceneModels);
   const [jobsTouched, setJobsTouched] = useState(false);
   const dsh = config.engine === "dsh";
+  const codex = config.engine === "codex";
+  const permission = effectivePermission(config);
   const options = useDshModelOptions(dsh, profileId, config.repoPath || "", config.dshModel || "");
   const reload = options.reload;
   useEffect(() => { if (refreshVersion) reload(true); }, [refreshVersion, reload]);
@@ -30,10 +33,14 @@ export default function ImEngineSettings({ profileId, config, jobs, onJobsChange
   const stage = options.catalogBusy ? "loading" : options.catalogError ? "failed" : missingModel ? "missing" : options.catalog ? "listed" : "pending";
   return <div className="im-engine-settings">
     <div className="im-field"><span className="im-field-label">{t("profiles.engine")}</span>
-      <div className="ip-engine-choices" role="group" aria-label={t("profiles.engine")}>{["tianji", "dsh"].map(engine => <button key={engine} type="button" disabled={disabled} aria-pressed={(config.engine || "tianji") === engine} onClick={() => onChange({ engine })}><strong>{engine === "dsh" ? "DeepSeek Harness" : t("tianji")}</strong><span>{t(`workbench.engineShort.${engine}`)}</span></button>)}</div>
-      <p className="im-engine-note">{t(dsh ? "engine.dshSource" : "engine.tianjiSource")}</p>
+      <div className="ip-engine-choices" role="group" aria-label={t("profiles.engine")}>
+        {IM_ENGINES.map(engine => <button key={engine} type="button" disabled={disabled} aria-pressed={(config.engine || "tianji") === engine} onClick={() => onChange({ engine })}>
+          <strong>{engine === "dsh" ? "DeepSeek Harness" : engineLabel(engine, t("tianji"))}</strong><span>{t(`workbench.engineShort.${engine}`)}</span>
+        </button>)}
+      </div>
+      <p className="im-engine-note">{t(codex ? "codex.source" : dsh ? "engine.dshSource" : "engine.tianjiSource")}</p>
     </div>
-    <div className="im-form-grid">
+    {codex ? <ImCodexSettings config={config} disabled={disabled} onChange={onChange} /> : <div className="im-form-grid">
       <ImField label={t("profiles.model")}>
         {dsh ? <GroupedSelect ariaLabel={t("profiles.model")} value={config.dshModel || ""} disabled={disabled} groups={(options.catalog?.groups || []).map(group => ({ key: group.group, label: group.name, options: group.options.map(option => ({ value: option.value, label: option.name || dshModelName(option.value, options.catalog), hint: option.description })) }))} fallbackLabel={t("engine.dshAutomatic")} staleLabel={config.dshModel ? dshModelName(config.dshModel, options.catalog) : undefined} searchPlaceholder={t("search")} emptyLabel={t(options.catalogBusy ? "engine.loading" : "profiles.loadModelsHint")} onChange={dshModel => onChange({ dshModel })} />
           : <Select aria-label={t("profiles.model")} value={config.tianjiModel || ""} disabled={disabled} onValueChange={tianjiModel => onChange({ tianjiModel })}><option value="">{t("profiles.sceneDefault")}{selected && !config.tianjiModel ? ` · ${selected.name || selected.model}` : ""}</option>{missingTianji ? <option value={config.tianjiModel}>{t("engine.tianjiMissing")}</option> : null}{aiModels.map(model => <option key={model.id} value={model.id}>{model.name || model.model} · {model.model}</option>)}</Select>}
@@ -46,9 +53,16 @@ export default function ImEngineSettings({ profileId, config, jobs, onJobsChange
         {dsh && config.dshEffort && (!effortValid || !options.capabilities || options.capabilities.model !== options.model || options.capabilities.status === "unknown") ? <p className="im-engine-warning"><TriangleAlert size={13} />{t(effortValid ? "engine.effortSavedUnverified" : "engine.effortSavedUnsupported", { value: config.dshEffort })}<button type="button" className="im-text-button" disabled={disabled} onClick={() => onChange({ dshEffort: "" })}>{t("engine.useDefault")}</button></p> : null}
         {options.capabilityError && dsh ? <p className="im-engine-error" role="alert">{options.capabilityError}</p> : null}
       </ImField>
-    </div>
+    </div>}
     <div className="ip-permission">
-      <ImField label={t("profiles.permission")}><Select aria-label={t("profiles.permission")} value={config.permission || "read"} disabled={disabled} onValueChange={permission => onChange({ permission })}>{["read", "workspace", "review", "full"].map(value => <option key={value} value={value}>{t(`permissions.${value}`)}</option>)}</Select><span className={config.permission === "full" || dsh && config.permission === "review" ? "ip-permission-note is-warning" : "ip-permission-note"}><ShieldCheck size={14} />{t(`engine.permission.${dsh ? "dsh" : "tianji"}.${config.permission || "read"}`)}</span></ImField>
+      <ImField label={t("profiles.permission")}>
+        <Select aria-label={t("profiles.permission")} value={permission} disabled={disabled} onValueChange={permission => onChange({ permission })}>
+          {["read", "workspace", "review", "full"].map(value => <option key={value} value={value}>{t(`permissions.${value}`)}</option>)}
+        </Select>
+        <span className={permission === "full" || dsh && permission === "review" ? "ip-permission-note is-warning" : "ip-permission-note"}>
+          <ShieldCheck size={14} />{t(codex ? `engine.permission.codex.${permission}` : `engine.permission.${dsh ? "dsh" : "tianji"}.${permission}`)}
+        </span>
+      </ImField>
       <ImField label={t("profiles.maxJobs")} hint={t("profiles.maxJobsHint")}><input name="maxJobs" aria-label={t("profiles.maxJobs")} aria-invalid={jobsTouched && !validJobs(jobs)} type="number" min={1} max={32} step={1} className="input-field" value={jobs} disabled={disabled} onBlur={() => setJobsTouched(true)} onChange={event => onJobsChange(event.target.value)} />{jobsTouched && !validJobs(jobs) ? <span className="im-danger">{t("workbench.jobsInvalid")}</span> : null}</ImField>
     </div>
   </div>;

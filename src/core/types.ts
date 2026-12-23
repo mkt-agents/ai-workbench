@@ -157,9 +157,11 @@ export interface WecomBotProfile {
   pairedUsers?: string[];
   permission?: string;
   repoPath?: string;
-  engine?: "tianji" | "dsh" | string;
+  engine?: "tianji" | "dsh" | "codex" | string;
   dshModel?: string;
   dshEffort?: string;
+  codexModel?: string;
+  codexEffort?: string;
   /** 天玑引擎选中的模型（AIModelConfig.id）；空 = 跟随「场景模型 → 默认模型」 */
   tianjiModel?: string;
   /** 天玑引擎的思考强度：low | medium | high；空 = 模型默认 */

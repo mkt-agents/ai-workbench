@@ -6,6 +6,22 @@ import { imApi } from "./api";
 import { effectiveProfileConfig, migrateImWorkspace } from "./migration";
 import type { ImRuntimeStatus, ImTaskStatus, ImWorkspace } from "./types";
 
+function profileSkillBlock(workspace: ImWorkspace, profile: ImWorkspace["profiles"][number]): string {
+  const selected = new Set(profile.skillNames);
+  const sections: string[] = [];
+  let used = 0;
+  for (const skill of workspace.skills) {
+    if (!skill.enabled || !selected.has(skill.name)) continue;
+    const body = skill.body.slice(0, 8000);
+    const section = `### 技能 ${skill.name} · ${skill.source}\n${body}`;
+    const size = section.length + (sections.length ? 2 : 0);
+    if (used + size > 24000) break;
+    used += size;
+    sections.push(section);
+  }
+  return sections.length ? `\n\n【本能力方案启用的技能】\n${sections.join("\n\n")}` : "";
+}
+
 interface ImState {
   workspace: ImWorkspace | null;
   status: ImRuntimeStatus | null;
@@ -83,11 +99,12 @@ export const useImStore = create<ImState>((set, get) => ({
             botDisplayName: account.name, enabled: account.enabled },
           settings: global.settings, models: global.aiModels,
           mcpServers: global.mcpServers.filter(server => profile.mcpServerIds.includes(server.id) && !server.args.includes("--im-mcp")),
+          skillBlock: profileSkillBlock(workspace, profile),
+          codexMcpEnabled: profile.config.engine === "codex" && profile.mcpServerIds.length > 0,
         });
-        // The backend resolves enabled project/global/builtin skills for both engines.
-        config.skillNames = profile.skillNames;
-        config.profileId = profile.id;
-        config.profileRevision = profile.revision;
+        config.codexProfileId = profile.id;
+        config.codexProfileRevision = profile.revision;
+        config.codexBindingRevision = account.bindingRevision ?? 0;
         return { accountId: account.id, channel: account.channel, profileId: profile.id,
           profileRevision: profile.revision, config,
           weixin: account.channel === "weixin" ? { botToken: account.credentials.botToken || "", botId: account.credentials.botId,
