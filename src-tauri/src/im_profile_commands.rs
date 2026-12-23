@@ -11,13 +11,27 @@ fn load_expected(conn: &Connection, expected: u64) -> Result<Value, String> {
     Ok(workspace)
 }
 
-fn save_one(conn: &mut Connection, mut profile: Value, expected: u64) -> Result<(Value, bool), String> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+fn save_one(
+    conn: &mut Connection,
+    mut profile: Value,
+    expected: u64,
+) -> Result<(Value, bool), String> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     let mut workspace = load_expected(&tx, expected)?;
-    let id = profile["id"].as_str().filter(|id| !id.is_empty()).ok_or("方案 ID 不能为空")?.to_string();
+    let id = profile["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("方案 ID 不能为空")?
+        .to_string();
     let name = profile["name"].as_str().unwrap_or("").trim().to_string();
-    if name.is_empty() { return Err("方案名称不能为空".into()); }
-    if !profile["config"].is_object() { return Err("方案配置无效".into()); }
+    if name.is_empty() {
+        return Err("方案名称不能为空".into());
+    }
+    if !profile["config"].is_object() {
+        return Err("方案配置无效".into());
+    }
     let profiles = workspace["profiles"].as_array_mut().ok_or("方案列表无效")?;
     let index = profiles.iter().position(|item| item["id"] == id);
     let previous = index.map(|index| profiles[index].clone());
@@ -29,26 +43,47 @@ fn save_one(conn: &mut Connection, mut profile: Value, expected: u64) -> Result<
         merged.insert("config".into(), Value::Object(config));
         profile = Value::Object(merged);
         profile["revision"] = old["revision"].clone();
-    } else { profile["revision"] = json!(1); }
+    } else {
+        profile["revision"] = json!(1);
+    }
     profile["name"] = json!(name);
     if let Some(jobs) = profile["config"].get("maxJobs") {
-        if !jobs.as_u64().is_some_and(|n| (1..=32).contains(&n)) { return Err("并发上限须为 1–32 的整数".into()); }
+        if !jobs.as_u64().is_some_and(|n| (1..=32).contains(&n)) {
+            return Err("并发上限须为 1–32 的整数".into());
+        }
     }
-    let changed = previous.as_ref().is_none_or(|old| ["config", "skillNames", "mcpServerIds", "connectorIds"].iter().any(|key| old[key] != profile[key]));
-    if let Some(index) = index { profiles[index] = profile; } else { profiles.push(profile); }
+    let changed = previous.as_ref().is_none_or(|old| {
+        ["config", "skillNames", "mcpServerIds", "connectorIds"]
+            .iter()
+            .any(|key| old[key] != profile[key])
+    });
+    if let Some(index) = index {
+        profiles[index] = profile;
+    } else {
+        profiles.push(profile);
+    }
     let saved = crate::im_workspace::save_in_transaction(&tx, workspace)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok((saved, changed))
 }
 
 fn delete_one(conn: &mut Connection, id: &str, expected: u64) -> Result<Value, String> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     let mut workspace = load_expected(&tx, expected)?;
-    if workspace["accounts"].as_array().into_iter().flatten().any(|account| account["profileId"] == id) {
+    if workspace["accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|account| account["profileId"] == id)
+    {
         return Err("方案仍被机器人使用，请先调整绑定".into());
     }
     let profiles = workspace["profiles"].as_array_mut().ok_or("方案列表无效")?;
-    if !profiles.iter().any(|profile| profile["id"] == id) { return Err("方案不存在".into()); }
+    if !profiles.iter().any(|profile| profile["id"] == id) {
+        return Err("方案不存在".into());
+    }
     profiles.retain(|profile| profile["id"] != id);
     let saved = crate::im_workspace::save_in_transaction(&tx, workspace)?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -63,7 +98,11 @@ async fn application(app: &tauri::AppHandle, id: &str) -> Value {
 }
 
 #[tauri::command]
-pub async fn im_profile_save(app: tauri::AppHandle, profile: Value, expected_revision: u64) -> Result<Value, String> {
+pub async fn im_profile_save(
+    app: tauri::AppHandle,
+    profile: Value,
+    expected_revision: u64,
+) -> Result<Value, String> {
     let id = profile["id"].as_str().unwrap_or("").to_string();
     let (workspace, changed) = {
         let state = app.state::<crate::DbState>();
@@ -71,26 +110,49 @@ pub async fn im_profile_save(app: tauri::AppHandle, profile: Value, expected_rev
         save_one(&mut conn, profile, expected_revision)?
     };
     let _ = app.emit("im-profiles-changed", &workspace["revision"]);
-    let result = if changed { application(&app, &id).await } else { json!({"applied":[],"failed":[],"notRunning":[]}) };
+    let result = if changed {
+        application(&app, &id).await
+    } else {
+        json!({"applied":[],"failed":[],"notRunning":[]})
+    };
     Ok(json!({"workspace":workspace,"application":result}))
 }
 
 #[tauri::command]
-pub async fn im_profile_apply(app: tauri::AppHandle, profile_id: String, expected_revision: u64) -> Result<Value, String> {
+pub async fn im_profile_apply(
+    app: tauri::AppHandle,
+    profile_id: String,
+    expected_revision: u64,
+) -> Result<Value, String> {
     let workspace = {
         let state = app.state::<crate::DbState>();
         let conn = state.conn.lock().map_err(|e| e.to_string())?;
         load_expected(&conn, expected_revision)?
     };
-    if !workspace["profiles"].as_array().into_iter().flatten().any(|profile| profile["id"] == profile_id) { return Err("方案不存在".into()); }
+    if !workspace["profiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|profile| profile["id"] == profile_id)
+    {
+        return Err("方案不存在".into());
+    }
     let result = application(&app, &profile_id).await;
     Ok(json!({"workspace":workspace,"application":result}))
 }
 
 #[tauri::command]
-pub fn im_profile_delete(app: tauri::AppHandle, profile_id: String, expected_revision: u64) -> Result<Value, String> {
+pub fn im_profile_delete(
+    app: tauri::AppHandle,
+    profile_id: String,
+    expected_revision: u64,
+) -> Result<Value, String> {
     let state = app.state::<crate::DbState>();
-    let workspace = delete_one(&mut *state.conn.lock().map_err(|e| e.to_string())?, &profile_id, expected_revision)?;
+    let workspace = delete_one(
+        &mut *state.conn.lock().map_err(|e| e.to_string())?,
+        &profile_id,
+        expected_revision,
+    )?;
     let _ = app.emit("im-profiles-changed", &workspace["revision"]);
     Ok(workspace)
 }
@@ -111,7 +173,10 @@ mod tests {
         let mut profile = workspace["profiles"][0].clone();
         profile["name"] = json!(" renamed ");
         profile.as_object_mut().unwrap().remove("futureField");
-        profile["config"].as_object_mut().unwrap().remove("futureOption");
+        profile["config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("futureOption");
         let (saved, changed) = save_one(&mut conn, profile, 1).unwrap();
         assert!(!changed);
         assert_eq!(saved["profiles"][0]["name"], "renamed");
@@ -119,7 +184,9 @@ mod tests {
         assert_eq!(saved["profiles"][0]["futureField"], "keep");
         assert_eq!(saved["profiles"][0]["config"]["futureOption"], true);
         assert_eq!(saved["profiles"][1], workspace["profiles"][1]);
-        assert!(save_one(&mut conn, saved["profiles"][0].clone(), 1).unwrap_err().contains("CONFLICT"));
+        assert!(save_one(&mut conn, saved["profiles"][0].clone(), 1)
+            .unwrap_err()
+            .contains("CONFLICT"));
         assert_eq!(crate::im_workspace::load(&conn).unwrap().unwrap(), saved);
     }
     #[test]
@@ -131,7 +198,8 @@ mod tests {
         assert!(changed);
         assert_eq!(saved["profiles"][0]["revision"], 2);
         let mut bound = saved.clone();
-        bound["accounts"] = json!([{"id":"a","channel":"weixin","profileId":"p","credentials":{},"access":{}}]);
+        bound["accounts"] =
+            json!([{"id":"a","channel":"weixin","profileId":"p","credentials":{},"access":{}}]);
         let bound = crate::im_workspace::save(&mut conn, bound).unwrap();
         assert!(delete_one(&mut conn, "p", bound["revision"].as_u64().unwrap()).is_err());
         assert_eq!(crate::im_workspace::load(&conn).unwrap().unwrap(), bound);
@@ -144,7 +212,12 @@ mod tests {
         let mut profile = workspace["profiles"][0].clone();
         profile["config"]["maxJobs"] = json!(0);
         assert!(save_one(&mut conn, profile, 1).is_err());
-        assert!(delete_one(&mut conn, "p", 0).unwrap_err().contains("CONFLICT"));
-        assert_eq!(crate::im_workspace::load(&conn).unwrap().unwrap(), workspace);
+        assert!(delete_one(&mut conn, "p", 0)
+            .unwrap_err()
+            .contains("CONFLICT"));
+        assert_eq!(
+            crate::im_workspace::load(&conn).unwrap().unwrap(),
+            workspace
+        );
     }
 }

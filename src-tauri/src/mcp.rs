@@ -37,6 +37,9 @@ pub(crate) struct McpTool {
     pub name: String,
     pub description: String,
     pub schema: Value,
+    /// Server-declared read-only hint. It is advisory and is rechecked on
+    /// every call by call_readonly_tool before the tool is executed.
+    pub read_only: bool,
 }
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -54,7 +57,12 @@ struct Pooled {
 }
 
 fn fingerprint(spec: &McpServerSpec) -> String {
-    format!("{}|{}\0{}", sanitize_name(&spec.name), spec.command.trim(), spec.args)
+    format!(
+        "{}|{}\0{}",
+        sanitize_name(&spec.name),
+        spec.command.trim(),
+        spec.args
+    )
 }
 
 fn with_pool<R>(f: impl FnOnce(&mut HashMap<String, Pooled>) -> R) -> R {
@@ -171,9 +179,17 @@ pub(crate) fn provider_spec(server: &str, tool: &McpTool, anthropic: bool) -> Va
     let description = if tool.description.trim().is_empty() {
         format!("MCP 工具 {}（来自 {}）", tool.name, sanitize_name(server))
     } else {
-        format!("{}（MCP: {}）", tool.description.trim(), sanitize_name(server))
+        format!(
+            "{}（MCP: {}）",
+            tool.description.trim(),
+            sanitize_name(server)
+        )
     };
-    let schema = if tool.schema.is_object() { tool.schema.clone() } else { json!({ "type": "object" }) };
+    let schema = if tool.schema.is_object() {
+        tool.schema.clone()
+    } else {
+        json!({ "type": "object" })
+    };
     if anthropic {
         json!({ "name": name, "description": description, "input_schema": schema })
     } else {
@@ -187,6 +203,7 @@ struct Session {
     stdin: ChildStdin,
     lines: Receiver<String>,
     next_id: u64,
+    im_request: Option<String>,
 }
 
 impl Session {
@@ -220,43 +237,60 @@ impl Session {
                 }
             }
         });
-        Ok(Self { child, stdin, lines, next_id: 1 })
+        Ok(Self {
+            child,
+            stdin,
+            lines,
+            next_id: 1,
+            im_request: None,
+        })
     }
 
     fn write(&mut self, msg: &Value) -> Result<(), String> {
         let mut text = msg.to_string();
         text.push('\n');
-        self.stdin.write_all(text.as_bytes()).map_err(|e| format!("写入失败: {e}"))?;
+        self.stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("写入失败: {e}"))?;
         self.stdin.flush().map_err(|e| format!("写入失败: {e}"))
     }
 
     /// Send a request and wait for the response with the same id.
     fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        self.check_im_cancelled()?;
         let id = self.next_id;
         self.next_id += 1;
         self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
         let deadline = Instant::now() + timeout;
         loop {
+            self.check_im_cancelled()?;
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(format!("{method} 超时（{}s）", timeout.as_secs()));
             }
-            let line = self
-                .lines
-                .recv_timeout(left)
-                .map_err(|_| format!("{method} 超时（{}s）", timeout.as_secs()))?;
+            let wait = if self.im_request.is_some() { left.min(Duration::from_millis(200)) } else { left };
+            let line = match self.lines.recv_timeout(wait) {
+                Ok(line) => line,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(format!("{method}：MCP 服务已关闭连接")),
+            };
             let Ok(msg) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
             if msg.get("id").and_then(|v| v.as_u64()) == Some(id) && msg.get("method").is_none() {
                 if let Some(err) = msg.get("error") {
-                    let text = err.get("message").and_then(|v| v.as_str()).unwrap_or("未知错误");
+                    let text = err
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("未知错误");
                     return Err(format!("{method} 失败: {text}"));
                 }
                 return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
             }
             // 服务端反向请求（sampling 等）：我们什么都不支持，明确拒绝，别让它干等
-            if let (Some(method), Some(their_id)) = (msg.get("method").and_then(|v| v.as_str()), msg.get("id")) {
+            if let (Some(method), Some(their_id)) =
+                (msg.get("method").and_then(|v| v.as_str()), msg.get("id"))
+            {
                 let _ = self.write(&json!({
                     "jsonrpc": "2.0",
                     "id": their_id,
@@ -264,6 +298,13 @@ impl Session {
                 }));
             }
         }
+    }
+
+    fn check_im_cancelled(&self) -> Result<(), String> {
+        if self.im_request.as_deref().is_some_and(crate::cancellation::is_cancelled) {
+            return Err("本轮已取消".into());
+        }
+        Ok(())
     }
 
     fn handshake(&mut self) -> Result<(), String> {
@@ -297,20 +338,107 @@ pub(crate) fn list_tools(spec: &McpServerSpec) -> Result<Vec<McpTool>, String> {
     Ok(tools)
 }
 
+/// IM turns use dedicated connections. A tool must still be present (and
+/// read-only when required) on the connection that executes it.
+pub(crate) fn im_tools(spec: &McpServerSpec, request_id: &str) -> Result<Vec<McpTool>, String> {
+    let mut session = Session::start(spec)?;
+    session.im_request = Some(request_id.to_owned());
+    session.handshake()?;
+    parse_tools(&list_document_tools(&mut session)?)
+}
+
+pub(crate) fn call_im_tool(
+    spec: &McpServerSpec,
+    tool: &str,
+    args: &Value,
+    read_only: bool,
+    request_id: &str,
+) -> Result<String, String> {
+    let mut session = Session::start(spec)?;
+    session.im_request = Some(request_id.to_owned());
+    session.handshake()?;
+    let listed = parse_tools(&list_document_tools(&mut session)?)?;
+    if listed.iter().filter(|item| item.name == tool).count() != 1
+        || !listed.iter().any(|item| item.name == tool && (!read_only || item.read_only))
+    {
+        return Err("MCP 工具已变更或不符合本轮权限".into());
+    }
+    if crate::cancellation::is_cancelled(request_id) {
+        return Err("本轮已取消".into());
+    }
+    tool_result(session.request("tools/call", json!({"name":tool,"arguments":args}), CALL_TIMEOUT)?)
+}
+
+/// Resource authorizations are tied to this bound server and its current
+/// resource directory. Never borrow a desktop pooled connection or blindly
+/// pass a model-supplied URI to a server.
+pub(crate) fn im_resource(
+    spec: &McpServerSpec,
+    uri: Option<&str>,
+    request_id: &str,
+) -> Result<String, String> {
+    let mut session = Session::start(spec)?;
+    session.im_request = Some(request_id.to_owned());
+    session.handshake()?;
+    let mut resources = Vec::new();
+    let mut seen = HashSet::new();
+    let mut params = json!({});
+    let deadline = Instant::now() + LIST_TIMEOUT;
+    loop {
+        let page = session.request("resources/list", params, deadline.saturating_duration_since(Instant::now()))?;
+        let batch = page["resources"].as_array().ok_or("MCP 资源列表格式无效")?;
+        if resources.len() + batch.len() > MAX_TOOLS {
+            return Err("MCP 资源数量超过上限".into());
+        }
+        resources.extend(batch.iter().cloned());
+        if page["nextCursor"].is_null() {
+            break;
+        }
+        let cursor = page["nextCursor"].as_str().filter(|cursor| !cursor.is_empty() && cursor.len() <= 2048).ok_or("MCP 资源分页无效")?;
+        if seen.len() >= 100 || !seen.insert(cursor.to_owned()) {
+            return Err("MCP 资源分页未结束".into());
+        }
+        params = json!({"cursor":cursor});
+    }
+    if let Some(uri) = uri {
+        if !resources.iter().any(|entry| entry["uri"].as_str() == Some(uri)) {
+            return Err("MCP 资源不在当前绑定服务的目录内".into());
+        }
+        let result = session.request("resources/read", json!({"uri":uri}), CALL_TIMEOUT)?;
+        return format_resource_contents(&result);
+    }
+    Ok(format_resource_list(spec, &resources))
+}
+
 fn parse_tools(result: &Value) -> Result<Vec<McpTool>, String> {
-    let list = result["tools"].as_array().ok_or("MCP tools/list 返回格式无效")?;
+    let list = result["tools"]
+        .as_array()
+        .ok_or("MCP tools/list 返回格式无效")?;
     if list.len() > MAX_TOOLS {
         return Err("MCP 工具数超过上限".into());
     }
-    list.iter().map(|tool| {
-        let name = tool["name"].as_str().filter(|name| !name.is_empty() && name.len() <= 256)
-            .ok_or("MCP 工具名称无效")?;
-        Ok(McpTool {
-            name: name.into(),
-            description: tool["description"].as_str().unwrap_or("").chars().take(2000).collect(),
-            schema: tool.get("inputSchema").cloned().unwrap_or_else(|| json!({"type":"object"})),
+    list.iter()
+        .map(|tool| {
+            let name = tool["name"]
+                .as_str()
+                .filter(|name| !name.is_empty() && name.len() <= 256)
+                .ok_or("MCP 工具名称无效")?;
+            Ok(McpTool {
+                name: name.into(),
+                description: tool["description"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(2000)
+                    .collect(),
+                schema: tool
+                    .get("inputSchema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type":"object"})),
+                read_only: tool["annotations"]["readOnlyHint"].as_bool() == Some(true),
+            })
         })
-    }).collect()
+        .collect()
 }
 
 fn list_document_tools(session: &mut Session) -> Result<Value, String> {
@@ -319,13 +447,28 @@ fn list_document_tools(session: &mut Session) -> Result<Value, String> {
     let mut params = json!({});
     let mut tools = Vec::new();
     loop {
-        let mut page = session.request("tools/list", params, deadline.saturating_duration_since(Instant::now()))?;
-        let batch = page["tools"].as_array_mut().ok_or("MCP tools/list 返回格式无效")?;
-        if tools.len() + batch.len() > MAX_TOOLS { return Err("MCP 工具数超过上限".into()); }
+        let mut page = session.request(
+            "tools/list",
+            params,
+            deadline.saturating_duration_since(Instant::now()),
+        )?;
+        let batch = page["tools"]
+            .as_array_mut()
+            .ok_or("MCP tools/list 返回格式无效")?;
+        if tools.len() + batch.len() > MAX_TOOLS {
+            return Err("MCP 工具数超过上限".into());
+        }
         tools.append(batch);
-        if page["nextCursor"].is_null() { return Ok(json!({"tools": tools})); }
-        let cursor = page["nextCursor"].as_str().filter(|cursor| !cursor.is_empty()).ok_or("MCP 工具分页游标无效")?;
-        if cursors.len() >= MAX_TOOLS || !cursors.insert(cursor.to_owned()) { return Err("MCP 工具分页未结束".into()); }
+        if page["nextCursor"].is_null() {
+            return Ok(json!({"tools": tools}));
+        }
+        let cursor = page["nextCursor"]
+            .as_str()
+            .filter(|cursor| !cursor.is_empty())
+            .ok_or("MCP 工具分页游标无效")?;
+        if cursors.len() >= MAX_TOOLS || !cursors.insert(cursor.to_owned()) {
+            return Err("MCP 工具分页未结束".into());
+        }
         params = json!({"cursor": cursor});
     }
 }
@@ -336,7 +479,10 @@ pub(crate) fn probe_tools(spec: &McpServerSpec) -> Result<(Vec<McpTool>, Vec<Str
     session.handshake()?;
     let result = list_document_tools(&mut session)?;
     let available = if document_server_allowed(spec) {
-        readonly_tools(&result)?.into_iter().map(|tool| tool.name).collect()
+        readonly_tools(&result)?
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect()
     } else {
         Vec::new()
     };
@@ -351,17 +497,27 @@ fn readonly_tools(result: &Value) -> Result<Vec<McpTool>, String> {
     for tool in &tools {
         *counts.entry(sanitize_name(&tool.name)).or_insert(0) += 1;
     }
-    Ok(tools.into_iter().zip(result["tools"].as_array().unwrap()).filter_map(|(tool, raw)| {
-        let key = sanitize_name(&tool.name);
-        let valid = !key.is_empty() && counts[&key] == 1 && !tool.name.contains("__")
-            && tool.name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c));
-        (valid && raw["annotations"]["readOnlyHint"].as_bool() == Some(true)).then_some(tool)
-    }).collect())
+    Ok(tools
+        .into_iter()
+        .zip(result["tools"].as_array().unwrap())
+        .filter_map(|(tool, raw)| {
+            let key = sanitize_name(&tool.name);
+            let valid = !key.is_empty()
+                && counts[&key] == 1
+                && !tool.name.contains("__")
+                && tool
+                    .name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c));
+            (valid && raw["annotations"]["readOnlyHint"].as_bool() == Some(true)).then_some(tool)
+        })
+        .collect())
 }
 
 pub(crate) fn document_server_allowed(spec: &McpServerSpec) -> bool {
     let name = sanitize_name(&spec.name);
-    !name.is_empty() && !matches!(name.as_str(), "docgen_git" | "docgen_research")
+    !name.is_empty()
+        && !matches!(name.as_str(), "docgen_git" | "docgen_research")
         && !spec.args.contains("--docgen-readonly-mcp")
 }
 
@@ -381,11 +537,17 @@ fn list_readonly(session: &mut Session) -> Result<Vec<McpTool>, String> {
 pub(crate) fn docgen_tools(spec: &McpServerSpec) -> Result<Vec<McpTool>, String> {
     if let Some(key) = crate::reverse_doc::research::key(spec) {
         let result = crate::reverse_doc::research::send(key, &json!({"method":"tools/list"}))?;
-        return Ok(result["tools"].as_array().ok_or("项目工具不可用")?.iter().map(|v| McpTool {
-            name: v["name"].as_str().unwrap_or_default().into(),
-            description: v["description"].as_str().unwrap_or_default().into(),
-            schema: v["inputSchema"].clone(),
-        }).collect());
+        return Ok(result["tools"]
+            .as_array()
+            .ok_or("项目工具不可用")?
+            .iter()
+            .map(|v| McpTool {
+                name: v["name"].as_str().unwrap_or_default().into(),
+                description: v["description"].as_str().unwrap_or_default().into(),
+                schema: v["inputSchema"].clone(),
+                read_only: v["annotations"]["readOnlyHint"].as_bool() == Some(true),
+            })
+            .collect());
     }
     list_readonly(&mut document_session(spec)?)
 }
@@ -398,28 +560,70 @@ fn readonly_call(session: &mut Session, tool: &str, args: &Value) -> Result<Valu
     if !list_readonly(session)?.iter().any(|t| t.name == tool) {
         return Err("该工具未明确声明只读，文档任务已拒绝".into());
     }
-    session.request("tools/call", json!({ "name": tool, "arguments": args }), CALL_TIMEOUT)
+    session.request(
+        "tools/call",
+        json!({ "name": tool, "arguments": args }),
+        CALL_TIMEOUT,
+    )
 }
 
-pub(crate) fn call_docgen_tool(spec: &McpServerSpec, tool: &str, args: &Value) -> Result<String, String> {
+pub(crate) fn call_docgen_tool(
+    spec: &McpServerSpec,
+    tool: &str,
+    args: &Value,
+) -> Result<String, String> {
     if let Some(key) = crate::reverse_doc::research::key(spec) {
-        return tool_result(crate::reverse_doc::research::send(key, &json!({
-            "method":"tools/call", "params":{"name":tool,"arguments":args}
-        }))?);
+        return tool_result(crate::reverse_doc::research::send(
+            key,
+            &json!({
+                "method":"tools/call", "params":{"name":tool,"arguments":args}
+            }),
+        )?);
     }
     tool_result(readonly_call(&mut document_session(spec)?, tool, args)?)
+}
+
+/// Call a server-declared read-only tool. The declaration is fetched again
+/// on the same session immediately before the call so a stale tools/list
+/// result cannot turn a mutable MCP method into a read-only one.
+pub(crate) fn call_readonly_tool(
+    spec: &McpServerSpec,
+    tool: &str,
+    args: &Value,
+) -> Result<String, String> {
+    let mut session = take_or_start(spec)?;
+    let allowed = list_readonly(&mut session)?
+        .iter()
+        .any(|item| item.name == tool);
+    if !allowed {
+        return Err("该 MCP 工具未明确声明只读，当前 Codex 回合已拒绝".into());
+    }
+    let result = session.request(
+        "tools/call",
+        json!({ "name": tool, "arguments": args }),
+        CALL_TIMEOUT,
+    )?;
+    put_back(spec, session);
+    tool_result(result)
 }
 
 /// Call one tool; the text parts of the result are joined. Blocking.
 pub(crate) fn call_tool(spec: &McpServerSpec, tool: &str, args: &Value) -> Result<String, String> {
     let mut session = take_or_start(spec)?;
-    let result = session.request("tools/call", json!({ "name": tool, "arguments": args }), CALL_TIMEOUT)?;
+    let result = session.request(
+        "tools/call",
+        json!({ "name": tool, "arguments": args }),
+        CALL_TIMEOUT,
+    )?;
     put_back(spec, session);
     tool_result(result)
 }
 
 fn tool_result(result: Value) -> Result<String, String> {
-    let is_error = result.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
+    let is_error = result
+        .get("isError")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let text = result
         .get("content")
         .and_then(|v| v.as_array())
@@ -437,26 +641,47 @@ fn tool_result(result: Value) -> Result<String, String> {
         })
         .unwrap_or_default();
     if text.trim().is_empty() {
-        return Ok(if is_error { format!("工具返回错误：{result}") } else { "（工具没有返回文本）".into() });
+        return Ok(if is_error {
+            format!("工具返回错误：{result}")
+        } else {
+            "（工具没有返回文本）".into()
+        });
     }
-    Ok(if is_error { format!("工具返回错误：{text}") } else { text })
+    Ok(if is_error {
+        format!("工具返回错误：{text}")
+    } else {
+        text
+    })
 }
 
 /// Opaque, config-bound identifier. ACP arguments and logs must never contain
 /// the upstream service's arguments (which may contain credentials).
 pub(crate) fn docgen_key(spec: &McpServerSpec) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(serde_json::to_vec(spec).expect("string fields")))
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(spec).expect("string fields"))
+    )
 }
 
 fn enabled_docgen_server(key: &str) -> Option<McpServerSpec> {
     use rusqlite::{Connection, OpenFlags};
-    let path = crate::wecom_dsh::engine_dir()?.parent()?.join("ai-workbench.db");
+    let path = crate::wecom_dsh::engine_dir()?
+        .parent()?
+        .join("ai-workbench.db");
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    let mut query = db.prepare("SELECT trim(name),trim(command),args FROM mcp_servers WHERE enabled=1").ok()?;
-    let rows = query.query_map([], |row| Ok(McpServerSpec {
-        name: row.get(0)?, command: row.get(1)?, args: row.get(2)?,
-    })).ok()?;
+    let mut query = db
+        .prepare("SELECT trim(name),trim(command),args FROM mcp_servers WHERE enabled=1")
+        .ok()?;
+    let rows = query
+        .query_map([], |row| {
+            Ok(McpServerSpec {
+                name: row.get(0)?,
+                command: row.get(1)?,
+                args: row.get(2)?,
+            })
+        })
+        .ok()?;
     let found = rows.flatten().find(|spec| docgen_key(spec) == key);
     found
 }
@@ -473,17 +698,27 @@ fn bridge_request(key: &str, request: &Value) -> Result<Value, String> {
             crate::reverse_doc::research::send(key, request)
         }
         Some("tools/list") => {
-            let tools = enabled_docgen_server(key).and_then(|spec| docgen_tools(&spec).ok())
-                .unwrap_or_default().into_iter().map(|tool| json!({
-                    "name":tool.name, "description":tool.description, "inputSchema":tool.schema,
-                    "annotations":{"readOnlyHint":true}
-                })).collect::<Vec<_>>();
+            let tools = enabled_docgen_server(key)
+                .and_then(|spec| docgen_tools(&spec).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|tool| {
+                    json!({
+                        "name":tool.name, "description":tool.description, "inputSchema":tool.schema,
+                        "annotations":{"readOnlyHint":true}
+                    })
+                })
+                .collect::<Vec<_>>();
             Ok(json!({"tools":tools}))
         }
         Some("tools/call") => {
             let spec = enabled_docgen_server(key).ok_or("MCP 已失效")?;
             let tool = request["params"]["name"].as_str().ok_or("缺少工具名")?;
-            readonly_call(&mut document_session(&spec)?, tool, &request["params"]["arguments"])
+            readonly_call(
+                &mut document_session(&spec)?,
+                tool,
+                &request["params"]["arguments"],
+            )
         }
         _ => Err("文档任务未授权此方法".into()),
     }
@@ -497,19 +732,34 @@ pub fn run_docgen_stdio_bridge(key: &str) -> Result<(), String> {
         // A GUI binary must use the handles inherited from the ACP launcher.
         let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) }.map_err(|_| "缺少标准输入")?;
         let output = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) }.map_err(|_| "缺少标准输出")?;
-        if input.is_invalid() || output.is_invalid() { return Err("缺少 MCP 管道".into()); }
-        unsafe { (std::fs::File::from_raw_handle(input.0), std::fs::File::from_raw_handle(output.0)) }
+        if input.is_invalid() || output.is_invalid() {
+            return Err("缺少 MCP 管道".into());
+        }
+        unsafe {
+            (
+                std::fs::File::from_raw_handle(input.0),
+                std::fs::File::from_raw_handle(output.0),
+            )
+        }
     };
     #[cfg(not(windows))]
     let (input, mut output) = (std::io::stdin(), std::io::stdout());
     for line in BufReader::new(input).lines().map_while(Result::ok) {
-        let Ok(request) = serde_json::from_str::<Value>(&line) else { continue; };
-        let Some(id) = request.get("id") else { continue; };
+        let Ok(request) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(id) = request.get("id") else {
+            continue;
+        };
         let response = match bridge_request(key, &request) {
             Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
-            Err(_) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"文档 MCP 不可用或未授权"}}),
+            Err(_) => {
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"文档 MCP 不可用或未授权"}})
+            }
         };
-        writeln!(output, "{response}").and_then(|_| output.flush()).map_err(|e|e.to_string())?;
+        writeln!(output, "{response}")
+            .and_then(|_| output.flush())
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -527,8 +777,12 @@ pub(crate) fn list_resources(spec: &McpServerSpec) -> Result<String, String> {
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+    Ok(format_resource_list(spec, &resources))
+}
+
+fn format_resource_list(spec: &McpServerSpec, resources: &[Value]) -> String {
     if resources.is_empty() {
-        return Ok(format!("MCP 服务 {} 没有暴露资源。", spec.name));
+        return format!("MCP 服务 {} 没有暴露资源。", spec.name);
     }
     let mut lines = vec![format!("MCP 服务 {} 的资源：", spec.name)];
     for r in resources.iter().take(50) {
@@ -537,7 +791,7 @@ pub(crate) fn list_resources(spec: &McpServerSpec) -> Result<String, String> {
         let desc = r.get("description").and_then(|v| v.as_str()).unwrap_or("");
         lines.push(format!("- {name}  {uri}  {desc}"));
     }
-    Ok(lines.join("\n"))
+    lines.join("\n")
 }
 
 /// Read one MCP resource by URI.
@@ -552,6 +806,10 @@ pub(crate) fn read_resource(spec: &McpServerSpec, uri: &str) -> Result<String, S
         Err(e) => return Err(e),
     };
     put_back(spec, session);
+    format_resource_contents(&result)
+}
+
+fn format_resource_contents(result: &Value) -> Result<String, String> {
     let text = result
         .get("contents")
         .and_then(|v| v.as_array())
@@ -591,7 +849,10 @@ mod tests {
     fn args_are_split_with_quotes() {
         assert_eq!(split_args(""), Vec::<String>::new());
         assert_eq!(split_args("  -y   pkg "), vec!["-y", "pkg"]);
-        assert_eq!(split_args(r#"-y "D:\my work" --x"#), vec!["-y", r"D:\my work", "--x"]);
+        assert_eq!(
+            split_args(r#"-y "D:\my work" --x"#),
+            vec!["-y", r"D:\my work", "--x"]
+        );
         assert_eq!(split_args("'a b' c"), vec!["a b", "c"]);
         // 空引号也是参数（某些 server 需要空串）
         assert_eq!(split_args(r#""""#), vec![""]);
@@ -607,7 +868,8 @@ mod tests {
             {"name":"query-one", "annotations":{"readOnlyHint":true}},
             {"name":"query_one"},
             {"name":"other__git_diff", "annotations":{"readOnlyHint":true}}
-        ]})).unwrap();
+        ]}))
+        .unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "read");
         assert!(bridge_request("invalid", &json!({"method":"resources/read"})).is_err());
@@ -618,7 +880,10 @@ mod tests {
         assert_eq!(sanitize_name("My Server"), "my_server");
         assert_eq!(sanitize_name("文件系统"), "");
         assert_eq!(sanitize_name("fs--svc"), "fs_svc");
-        assert_eq!(full_name("My Server", "read_file"), "mcp_my_server_read_file");
+        assert_eq!(
+            full_name("My Server", "read_file"),
+            "mcp_my_server_read_file"
+        );
     }
 
     /// 真的跑一个最小 MCP server（node 写个假服务），验证握手 / 列工具 / 调用 / 忽略日志行。
@@ -666,22 +931,31 @@ rl.on('line', (line) => {
         let tools = list_tools(&spec).expect("握手 + tools/list");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "echo");
-        assert_eq!(tools[0].schema["properties"]["text"]["type"], json!("string"));
+        assert_eq!(
+            tools[0].schema["properties"]["text"]["type"],
+            json!("string")
+        );
         let out = call_tool(&spec, "echo", &json!({ "text": "hi" })).expect("tools/call");
         assert_eq!(out, "echo: hi");
         assert_eq!(docgen_tool_names(&spec).unwrap(), vec!["echo"]);
         assert!(call_docgen_tool(&spec, "other", &json!({})).is_err());
-        assert_eq!(call_docgen_tool(&spec, "echo", &json!({"text":"ok"})).unwrap(), "echo: ok");
+        assert_eq!(
+            call_docgen_tool(&spec, "echo", &json!({"text":"ok"})).unwrap(),
+            "echo: ok"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn capability_probe_lists_tools_without_calling_and_closes_its_process() {
-        if Command::new("node").arg("-v").output().is_err() {return;}
-        let directory=std::env::temp_dir().join(format!("aw-mcp-probe-{:x}",rand::random::<u128>()));
+        if Command::new("node").arg("-v").output().is_err() {
+            return;
+        }
+        let directory =
+            std::env::temp_dir().join(format!("aw-mcp-probe-{:x}", rand::random::<u128>()));
         std::fs::create_dir_all(&directory).unwrap();
-        let script=directory.join("server.cjs");
-        let events=directory.join("events.jsonl");
+        let script = directory.join("server.cjs");
+        let events = directory.join("events.jsonl");
         std::fs::write(&script,r#"
 const fs=require('fs');const readline=require('readline');
 readline.createInterface({input:process.stdin}).on('line',line=>{
@@ -693,18 +967,29 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
  if(m.method==='tools/call') process.exit(79);
 });
 "#).unwrap();
-        let spec=McpServerSpec{name:"capability-probe-fixture".into(),command:"node".into(),args:format!("\"{}\" \"{}\"",script.display(),events.display())};
+        let spec = McpServerSpec {
+            name: "capability-probe-fixture".into(),
+            command: "node".into(),
+            args: format!("\"{}\" \"{}\"", script.display(), events.display()),
+        };
         let (tools, allowed) = probe_tools(&spec).unwrap();
         assert_eq!(tools.len(), 5);
         assert_eq!(allowed, ["read_only_fixture"]);
-        assert_eq!(std::fs::read_to_string(&events).unwrap(),"initialize\nnotifications/initialized\ntools/list\ntools/list\n");
+        assert_eq!(
+            std::fs::read_to_string(&events).unwrap(),
+            "initialize\nnotifications/initialized\ntools/list\ntools/list\n"
+        );
         assert_eq!(docgen_tool_names(&spec).unwrap(), allowed);
         assert!(call_docgen_tool(&spec, "write_fixture", &json!({})).is_err());
-        assert!(!std::fs::read_to_string(&events).unwrap().contains("tools/call"));
+        assert!(!std::fs::read_to_string(&events)
+            .unwrap()
+            .contains("tools/call"));
         // A pooled session would leave a child holding stdout open; the fresh
         // probe does not register one for a later unrelated model request.
-        assert!(with_pool(|pool|!pool.contains_key("capability_probe_fixture")));
-        let _=std::fs::remove_dir_all(directory);
+        assert!(with_pool(
+            |pool| !pool.contains_key("capability_probe_fixture")
+        ));
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -713,18 +998,30 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
             name: "read_file".into(),
             description: "Read a file".into(),
             schema: json!({ "type": "object", "properties": { "path": { "type": "string" } } }),
+            read_only: true,
         };
         let openai = provider_spec("fs", &tool, false);
         assert_eq!(openai["type"], json!("function"));
         assert_eq!(openai["function"]["name"], json!("mcp_fs_read_file"));
-        assert_eq!(openai["function"]["parameters"]["properties"]["path"]["type"], json!("string"));
+        assert_eq!(
+            openai["function"]["parameters"]["properties"]["path"]["type"],
+            json!("string")
+        );
         let anthropic = provider_spec("fs", &tool, true);
         assert_eq!(anthropic["name"], json!("mcp_fs_read_file"));
         assert_eq!(anthropic["input_schema"]["type"], json!("object"));
         // 没有 description 也要有话说；schema 不是对象时兜底成空对象
-        let bare = McpTool { name: "ping".into(), description: "".into(), schema: json!(null) };
+        let bare = McpTool {
+            name: "ping".into(),
+            description: "".into(),
+            schema: json!(null),
+            read_only: false,
+        };
         let spec = provider_spec("fs", &bare, false);
-        assert!(spec["function"]["description"].as_str().unwrap().contains("ping"));
+        assert!(spec["function"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("ping"));
         assert_eq!(spec["function"]["parameters"]["type"], json!("object"));
     }
 }

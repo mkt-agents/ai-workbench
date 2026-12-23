@@ -38,7 +38,15 @@ impl Shell {
 
 fn git_network_command(command: &str) -> bool {
     let lower = command.to_lowercase();
-    ["git push", "git pull", "git fetch", "git ls-remote", "git clone"].iter().any(|k| lower.contains(k))
+    [
+        "git push",
+        "git pull",
+        "git fetch",
+        "git ls-remote",
+        "git clone",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
 }
 
 fn default_timeout(command: &str) -> u64 {
@@ -75,7 +83,10 @@ pub(crate) fn clip_head_tail(text: &str, max: usize) -> String {
 pub(crate) fn powershell_encoded(command: &str) -> String {
     use base64::Engine;
     let script = format!("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; {command}");
-    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let utf16: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
     base64::engine::general_purpose::STANDARD.encode(utf16)
 }
 
@@ -94,7 +105,13 @@ fn build(shell: Shell, command: &str, cwd: &Path, hide_window: bool) -> Command 
             }
             Shell::PowerShell => {
                 let mut c = Command::new("powershell");
-                c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand"]);
+                c.args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-EncodedCommand",
+                ]);
                 c.arg(powershell_encoded(command));
                 c
             }
@@ -139,7 +156,11 @@ pub(crate) fn run_command(cwd: &Path, args: &Value, request_id: &str) -> Result<
     run_command_result(cwd, args, request_id).map(|output| output.text)
 }
 
-pub(crate) fn run_command_result(cwd: &Path, args: &Value, request_id: &str) -> Result<CommandResult, String> {
+pub(crate) fn run_command_result(
+    cwd: &Path,
+    args: &Value,
+    request_id: &str,
+) -> Result<CommandResult, String> {
     let command = arg_str(args, "command");
     if command.is_empty() {
         return Err("命令为空".into());
@@ -157,12 +178,16 @@ pub(crate) fn run_command_result(cwd: &Path, args: &Value, request_id: &str) -> 
     let mut cmd = build(shell, &command, cwd, !git_network_command(&command));
     // Commit-page push injects the Windows system proxy; a bare git push here would not.
     if git_network_command(&command) {
-        if let Some((http_proxy, https_proxy)) = crate::git_commands::git_proxy_env(&cwd.to_string_lossy()) {
+        if let Some((http_proxy, https_proxy)) =
+            crate::git_commands::git_proxy_env(&cwd.to_string_lossy())
+        {
             cmd.env("http_proxy", &http_proxy);
             cmd.env("https_proxy", &https_proxy);
         }
     }
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let read_all = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
@@ -173,8 +198,18 @@ pub(crate) fn run_command_result(cwd: &Path, args: &Value, request_id: &str) -> 
             buf
         })
     };
-    let out_handle = read_all(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err_handle = read_all(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let out_handle = read_all(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err_handle = read_all(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
     let started = Instant::now();
     let code = loop {
         match child.try_wait() {
@@ -211,7 +246,10 @@ pub(crate) fn run_command_result(cwd: &Path, args: &Value, request_id: &str) -> 
         // 失败要说出来：只看报错文本，弱模型分不清是警告还是命令没成功。放开头，截断截不掉
         text = format!("exit {code}\n{text}");
     }
-    Ok(CommandResult { text: clip_head_tail(&text, CMD_CAP), exit_code: code })
+    Ok(CommandResult {
+        text: clip_head_tail(&text, CMD_CAP),
+        exit_code: code,
+    })
 }
 
 struct BgProc {
@@ -242,7 +280,9 @@ fn pump(pipe: impl Read + Send + 'static, sink: Arc<Mutex<String>>) {
                     out.push_str(&piece);
                     if out.len() > BG_KEEP {
                         let cut = out.len() - BG_KEEP;
-                        let cut = (cut..out.len()).find(|i| out.is_char_boundary(*i)).unwrap_or(cut);
+                        let cut = (cut..out.len())
+                            .find(|i| out.is_char_boundary(*i))
+                            .unwrap_or(cut);
                         out.drain(..cut);
                     }
                 }
@@ -269,13 +309,22 @@ pub(crate) fn start_process_id(cwd: &Path, args: &Value) -> Result<(u32, String)
     if command_blocked(&command) {
         return Err("这条命令被拒绝".into());
     }
-    let running = with_procs(|_, map| map.values_mut().map(|p| matches!(p.child.try_wait(), Ok(None))).filter(|alive| *alive).count());
+    let running = with_procs(|_, map| {
+        map.values_mut()
+            .map(|p| matches!(p.child.try_wait(), Ok(None)))
+            .filter(|alive| *alive)
+            .count()
+    });
     if running >= BG_MAX {
-        return Err(format!("后台进程已有 {BG_MAX} 个在运行，先用 stop_process 停掉不用的"));
+        return Err(format!(
+            "后台进程已有 {BG_MAX} 个在运行，先用 stop_process 停掉不用的"
+        ));
     }
     let shell = Shell::parse(&arg_str(args, "shell"));
     let mut cmd = build(shell, &command, cwd, true);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let output = Arc::new(Mutex::new(String::new()));
     if let Some(p) = child.stdout.take() {
@@ -288,25 +337,45 @@ pub(crate) fn start_process_id(cwd: &Path, args: &Value) -> Result<(u32, String)
     let id = with_procs(|next, map| {
         let id = *next;
         *next += 1;
-        map.insert(id, BgProc { child, command: command.clone(), output, started: Instant::now() });
+        map.insert(
+            id,
+            BgProc {
+                child,
+                command: command.clone(),
+                output,
+                started: Instant::now(),
+            },
+        );
         id
     });
     // Give it a moment so an immediate failure (bad command) shows up in the first read.
     std::thread::sleep(Duration::from_millis(800));
     let first = process_output(&serde_json::json!({ "id": id }))?;
-    Ok((id, format!("后台进程 #{id} 已启动（pid {pid}）：{command}\n{first}")))
+    Ok((
+        id,
+        format!("后台进程 #{id} 已启动（pid {pid}）：{command}\n{first}"),
+    ))
 }
 
 fn proc_id(args: &Value) -> Result<u32, String> {
     args.get("id")
-        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches('#').parse().ok())))
+        .and_then(|v| {
+            v.as_u64().or_else(|| {
+                v.as_str()
+                    .and_then(|s| s.trim().trim_start_matches('#').parse().ok())
+            })
+        })
         .map(|n| n as u32)
         .ok_or_else(|| "缺少进程编号 id".into())
 }
 
 pub(crate) fn process_output(args: &Value) -> Result<String, String> {
     let id = proc_id(args)?;
-    let tail = args.get("tail_chars").and_then(|v| v.as_u64()).unwrap_or(CMD_CAP as u64).clamp(200, 20_000) as usize;
+    let tail = args
+        .get("tail_chars")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(CMD_CAP as u64)
+        .clamp(200, 20_000) as usize;
     with_procs(|_, map| {
         let Some(p) = map.get_mut(&id) else {
             return Err(format!("没有编号 #{id} 的后台进程"));
@@ -319,13 +388,22 @@ pub(crate) fn process_output(args: &Value) -> Result<String, String> {
         let out = p.output.lock().expect("bg output");
         let total = out.chars().count();
         let shown: String = out.chars().skip(total.saturating_sub(tail)).collect();
-        Ok(format!("#{id} {status}：{}\n{}", p.command, if shown.is_empty() { "（暂无输出）".into() } else { shown }))
+        Ok(format!(
+            "#{id} {status}：{}\n{}",
+            p.command,
+            if shown.is_empty() {
+                "（暂无输出）".into()
+            } else {
+                shown
+            }
+        ))
     })
 }
 
 pub(crate) fn stop_process(args: &Value) -> Result<String, String> {
     let id = proc_id(args)?;
-    let mut p = with_procs(|_, map| map.remove(&id)).ok_or_else(|| format!("没有编号 #{id} 的后台进程"))?;
+    let mut p =
+        with_procs(|_, map| map.remove(&id)).ok_or_else(|| format!("没有编号 #{id} 的后台进程"))?;
     kill_tree(&mut p.child);
     Ok(format!("已停止后台进程 #{id}：{}", p.command))
 }
@@ -367,11 +445,20 @@ mod tests {
         let dir = std::env::temp_dir();
         let out = run_command(&dir, &json!({ "command": "echo \"a b\"" }), "t-proc").unwrap();
         assert!(out.contains("\"a b\""), "{out}");
-        let ps = run_command(&dir, &json!({ "command": "Write-Output 'x y'; Write-Output \"中\"", "shell": "powershell" }), "t-proc").unwrap();
+        let ps = run_command(
+            &dir,
+            &json!({ "command": "Write-Output 'x y'; Write-Output \"中\"", "shell": "powershell" }),
+            "t-proc",
+        )
+        .unwrap();
         assert!(ps.contains("x y") && ps.contains("中"), "{ps}");
         let fail = run_command(&dir, &json!({ "command": "exit 3" }), "t-proc").unwrap();
         assert!(fail.starts_with("exit 3"), "{fail}");
-        let slow = run_command(&dir, &json!({ "command": "ping -n 5 127.0.0.1", "timeout_secs": 1 }), "t-proc");
+        let slow = run_command(
+            &dir,
+            &json!({ "command": "ping -n 5 127.0.0.1", "timeout_secs": 1 }),
+            "t-proc",
+        );
         assert!(slow.unwrap_err().contains("start_process"));
     }
 
@@ -380,11 +467,21 @@ mod tests {
     fn background_process_starts_reads_and_stops() {
         let dir = std::env::temp_dir();
         let started = start_process(&dir, &json!({ "command": "ping -n 30 127.0.0.1" })).unwrap();
-        let id: u32 = started.split('#').nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        let id: u32 = started
+            .split('#')
+            .nth(1)
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
         std::thread::sleep(Duration::from_millis(1500));
         let out = process_output(&json!({ "id": id })).unwrap();
         assert!(out.contains("运行中") && out.contains("127.0.0.1"), "{out}");
-        assert!(stop_process(&json!({ "id": format!("#{id}") })).unwrap().contains("已停止"));
+        assert!(stop_process(&json!({ "id": format!("#{id}") }))
+            .unwrap()
+            .contains("已停止"));
         assert!(process_output(&json!({ "id": id })).is_err());
     }
 }

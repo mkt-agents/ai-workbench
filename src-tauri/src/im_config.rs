@@ -88,10 +88,10 @@ fn profile_request(
         .and_then(|profiles| profiles.iter().find(|p| p["id"] == profile_id))
         .ok_or("能力方案不存在")?;
     let config = &profile["config"];
-    let engine = if text(config, "engine") == "dsh" {
-        "dsh"
-    } else {
-        "tianji"
+    let engine = match text(config, "engine") {
+        "dsh" => "dsh",
+        "codex" => "codex",
+        _ => "tianji",
     };
     let pinned = text(config, "tianjiModel");
     let scene = settings["aiSceneModels"]["aiHub"].as_str().unwrap_or("");
@@ -126,7 +126,7 @@ fn profile_request(
     let mcp: Vec<Value> = servers.iter().filter(|server| server["enabled"].as_i64() != Some(0) && allowed.iter().any(|id| id == &server["id"]) && !crate::im_services::is_self_bridge(text(server,"command"),text(server,"args")))
         .map(|server| json!({"name":server["name"],"command":server["command"],"args":server["args"]})).collect();
     let skill_block = crate::im_services::enabled_skill_block(workspace, profile, repo);
-    let agent = selected.filter(|_| engine == "tianji" || text(config,"docgenEngine") == "tianji").map(|model| -> Result<Value,String> {
+    let agent = selected.filter(|_| engine != "codex" && (engine == "tianji" || text(config,"docgenEngine") == "tianji")).map(|model| -> Result<Value,String> {
         let protocol = |row:&Value| if text(row,"provider")=="anthropic" {"anthropic"} else {"openai"};
         let fallback=models.iter().find(|other| other["id"]!=model["id"] && protocol(other)==protocol(model)
             && !text(other,"model").is_empty() && !text(other,"base_url").is_empty()
@@ -144,10 +144,44 @@ fn profile_request(
     }).transpose()?;
     let mut request = json!({"enabled":true,"botId":"","botSecret":"","botDisplayName":profile["name"],"engine":engine,
         "permission":permission,"workspace":repo,"dshModel":text(config,"dshModel"),"dshEffort":text(config,"dshEffort"),
+        "codexModel":text(config,"codexModel"),"codexEffort":text(config,"codexEffort"),"codexProfileId":profile_id,"codexProfileRevision":profile["revision"].as_u64().unwrap_or(0),
         "answerMode":get(config,"answerMode",&json!("auto")),"docDir":get(config,"docDir",&json!("doc")),
         "selfIntro":text(config,"selfIntro"),"enhanceDmEnabled":config["enhanceDmEnabled"] == true,"enhanceGroupEnabled":config["enhanceGroupEnabled"] == true,
         "enhanceDm":text(config,"enhanceDm"),"enhanceGroup":text(config,"enhanceGroup"),"maxJobs":config["maxJobs"].as_u64().unwrap_or(2),
         "skillBlock":skill_block,"dmPolicy":"open","groupPolicy":"disabled","mcpEnabled":true,"mcp":mcp,"agent":agent});
+    request["webAllow"] = get(settings, "agentWebAllow", &json!([])).clone();
+    if engine == "codex" {
+        request["codexPlanFirst"] = json!(settings["agentPlanFirst"] == true);
+        request["codexSubagents"] = json!(settings["agentSubagents"] == true);
+        let mut warnings = Vec::new();
+        let skills = crate::im_services::list_skills(Some(workspace), Some(repo));
+        for name in profile["skillNames"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            match skills.iter().find(|skill| skill.name == name) {
+                None => warnings.push(format!("技能 {name} 已缺失")),
+                Some(skill) if !skill.enabled => warnings.push(format!("技能 {name} 已停用")),
+                _ => {}
+            }
+        }
+        for id in allowed.iter().filter_map(Value::as_str) {
+            match servers.iter().find(|server| server["id"] == id) {
+                None => warnings.push(format!("MCP {id} 已缺失")),
+                Some(server) if server["enabled"].as_i64() == Some(0) => warnings.push(format!("MCP {} 已停用", text(server, "name"))),
+                Some(server) if crate::im_services::is_self_bridge(text(server,"command"),text(server,"args")) => warnings.push(format!("MCP {} 是本机 IM 桥，禁止递归调用", text(server,"name"))),
+                _ => {}
+            }
+        }
+        for id in profile["connectorIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if !workspace["connectors"].as_array().into_iter().flatten().any(|c| c["id"] == id) {
+                warnings.push(format!("连接器 {id} 已缺失"));
+            }
+        }
+        request["codexResourceWarnings"] = json!(warnings);
+    }
+    request["webTier"] = get(settings, "agentWebTier", &json!("off")).clone();
+    request["webSearchProvider"] = text(settings, "agentWebSearchProvider").into();
+    request["webSearchKey"] = json!(crate::secret_protect::unprotect_secret(
+        text(settings, "agentWebSearchKey")
+    )?);
     // These fields still serve legacy automation consumers. Preserve them until
     // their separate reverse-document project migration owns the configuration.
     for field in [
@@ -246,6 +280,25 @@ mod tests {
         assert_eq!(req.engine, "dsh");
     }
     #[test]
+    fn codex_profile_preserves_permission_and_resources() {
+        let mut data = workspace();
+        data["profiles"][0]["revision"] = json!(3);
+        data["profiles"][0]["config"] = json!({"engine":"codex","repoPath":"D:/work","docDir":"D:/docs","permission":"full","codexModel":"gpt-fixture","codexEffort":"high","tianjiModel":"other","dshModel":"other-dsh","docgenEngine":"tianji"});
+        let servers = vec![
+            json!({"id":"a","name":"bound","enabled":1,"command":"node","args":"fixture.cjs"}),
+        ];
+        let req = profile_request(&data, "p", &[], &servers, &json!({})).unwrap();
+        assert_eq!(req.engine, "codex");
+        assert_eq!(req.permission, "full");
+        assert_eq!(req.workspace, "D:/work");
+        assert_eq!(req.doc_dir, "D:/docs");
+        assert_eq!(req.codex_model, "gpt-fixture");
+        assert_eq!(req.codex_effort, "high");
+        assert_eq!(req.codex_profile_revision, 3);
+        assert!(req.agent.is_none() && req.docgen_agent.is_none());
+        assert_eq!(req.mcp.unwrap().len(), 1);
+    }
+    #[test]
     fn limits_mcp_to_selected_services_and_blocks_self_bridge() {
         let servers = vec![
             json!({"id":"a","name":"safe","enabled":1,"command":"node","args":"safe.js"}),
@@ -264,20 +317,43 @@ mod tests {
     }
     #[test]
     fn desktop_mcp_switch_does_not_disable_explicit_bot_profile_resources() {
-        let mut data=workspace();
-        data["profiles"][0]["config"]["engine"]=json!("tianji");
-        let models=vec![json!({"id":"one","name":"one","provider":"openai","api_key":"","base_url":"https://fixture.invalid","model":"one","is_default":1})];
-        let servers=vec![
+        let mut data = workspace();
+        data["profiles"][0]["config"]["engine"] = json!("tianji");
+        let models = vec![
+            json!({"id":"one","name":"one","provider":"openai","api_key":"","base_url":"https://fixture.invalid","model":"one","is_default":1}),
+        ];
+        let servers = vec![
             json!({"id":"a","name":"bound","enabled":1,"command":"node","args":"fixture.cjs"}),
             json!({"id":"b","name":"disabled","enabled":0,"command":"node","args":"disabled.cjs"}),
             json!({"id":"unbound","name":"unbound","enabled":1,"command":"node","args":"unbound.cjs"}),
         ];
-        let req=profile_request(&data,"p",&models,&servers,&json!({"agentMcpEnabled":false})).unwrap();
-        assert_eq!(req.mcp_enabled,Some(true));
-        assert_eq!(req.mcp.unwrap().iter().map(|server|server.name.as_str()).collect::<Vec<_>>(),["bound"]);
-        let agent=req.agent.unwrap();
+        let req = profile_request(
+            &data,
+            "p",
+            &models,
+            &servers,
+            &json!({"agentMcpEnabled":false}),
+        )
+        .unwrap();
+        assert_eq!(req.mcp_enabled, Some(true));
+        assert_eq!(
+            req.mcp
+                .unwrap()
+                .iter()
+                .map(|server| server.name.as_str())
+                .collect::<Vec<_>>(),
+            ["bound"]
+        );
+        let agent = req.agent.unwrap();
         assert!(agent.mcp_enabled);
-        assert_eq!(agent.mcp.iter().map(|server|server.name.as_str()).collect::<Vec<_>>(),["bound"]);
+        assert_eq!(
+            agent
+                .mcp
+                .iter()
+                .map(|server| server.name.as_str())
+                .collect::<Vec<_>>(),
+            ["bound"]
+        );
     }
     #[test]
     fn empty_profile_workspace_never_uses_ambient_desktop_selection() {

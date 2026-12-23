@@ -41,19 +41,31 @@ impl ModelCapabilityCache {
         let provider = provider.trim().to_ascii_lowercase();
         let base_url = normalized_base_url(base_url);
         let model = model.trim();
-        if provider.is_empty() || base_url.is_empty() || model.is_empty()
+        if provider.is_empty()
+            || base_url.is_empty()
+            || model.is_empty()
             || self.provider.trim().to_ascii_lowercase() != provider
             || normalized_base_url(&self.base_url) != base_url
             || self.model.trim() != model
         {
             return None;
         }
-        let context_window_tokens = self.context_window_tokens.filter(|n| valid_context_window(*n));
-        let max_output_tokens = self.max_output_tokens.filter(|n| (1..=MAX_CAPABILITY_TOKENS).contains(n));
+        let context_window_tokens = self
+            .context_window_tokens
+            .filter(|n| valid_context_window(*n));
+        let max_output_tokens = self
+            .max_output_tokens
+            .filter(|n| (1..=MAX_CAPABILITY_TOKENS).contains(n));
         if context_window_tokens.is_none() && max_output_tokens.is_none() {
             return None;
         }
-        Some(Self { provider, base_url: base_url.into(), model: model.into(), context_window_tokens, max_output_tokens })
+        Some(Self {
+            provider,
+            base_url: base_url.into(),
+            model: model.into(),
+            context_window_tokens,
+            max_output_tokens,
+        })
     }
 }
 
@@ -68,24 +80,53 @@ pub struct CatalogCapability {
 /// substring matching or gateway aliases. Reviewed against these official specs.
 pub fn catalog_capability(model: &str) -> Option<CatalogCapability> {
     let (context_window_tokens, max_output_tokens, reference) = match model.trim() {
-        "deepseek-v4-flash" => (1_000_000, 384_000, "https://api-docs.deepseek.com/quick_start/pricing/"),
-        "gpt-4o" | "gpt-4o-2024-08-06" | "gpt-4o-2024-11-20" =>
-            (128_000, 16_384, "https://developers.openai.com/api/docs/models/gpt-4o"),
-        "gpt-4o-mini" | "gpt-4o-mini-2024-07-18" =>
-            (128_000, 16_384, "https://developers.openai.com/api/docs/models/gpt-4o-mini"),
-        "gpt-4.1" | "gpt-4.1-2025-04-14" =>
-            (1_047_576, 32_768, "https://developers.openai.com/api/docs/models/gpt-4.1"),
-        "gpt-5" | "gpt-5-2025-08-07" =>
-            (400_000, 128_000, "https://developers.openai.com/api/docs/models/gpt-5"),
-        "o3" | "o3-2025-04-16" =>
-            (200_000, 100_000, "https://developers.openai.com/api/docs/models/o3"),
-        "claude-sonnet-4-20250514" =>
-            (200_000, 64_000, "https://platform.claude.com/docs/en/about-claude/models/overview"),
-        "claude-opus-4-20250514" =>
-            (200_000, 32_000, "https://platform.claude.com/docs/en/about-claude/models/overview"),
+        "deepseek-v4-flash" => (
+            1_000_000,
+            384_000,
+            "https://api-docs.deepseek.com/quick_start/pricing/",
+        ),
+        "gpt-4o" | "gpt-4o-2024-08-06" | "gpt-4o-2024-11-20" => (
+            128_000,
+            16_384,
+            "https://developers.openai.com/api/docs/models/gpt-4o",
+        ),
+        "gpt-4o-mini" | "gpt-4o-mini-2024-07-18" => (
+            128_000,
+            16_384,
+            "https://developers.openai.com/api/docs/models/gpt-4o-mini",
+        ),
+        "gpt-4.1" | "gpt-4.1-2025-04-14" => (
+            1_047_576,
+            32_768,
+            "https://developers.openai.com/api/docs/models/gpt-4.1",
+        ),
+        "gpt-5" | "gpt-5-2025-08-07" => (
+            400_000,
+            128_000,
+            "https://developers.openai.com/api/docs/models/gpt-5",
+        ),
+        "o3" | "o3-2025-04-16" => (
+            200_000,
+            100_000,
+            "https://developers.openai.com/api/docs/models/o3",
+        ),
+        "claude-sonnet-4-20250514" => (
+            200_000,
+            64_000,
+            "https://platform.claude.com/docs/en/about-claude/models/overview",
+        ),
+        "claude-opus-4-20250514" => (
+            200_000,
+            32_000,
+            "https://platform.claude.com/docs/en/about-claude/models/overview",
+        ),
         _ => return None,
     };
-    Some(CatalogCapability { context_window_tokens, max_output_tokens, reference })
+    Some(CatalogCapability {
+        context_window_tokens,
+        max_output_tokens,
+        reference,
+    })
 }
 
 /// 识别结果。与前端 `visionMode` 的三态不同：这里是「推断」，前端把它映射成默认值。
@@ -260,7 +301,10 @@ pub fn thinking_kind(provider: &str, model_id: &str) -> Option<ThinkingKind> {
     }
     let id = model_id.trim().to_lowercase();
     if p == "openai"
-        && (id.starts_with("o1") || id.starts_with("o3") || id.starts_with("o4") || id.starts_with("gpt-5"))
+        && (id.starts_with("o1")
+            || id.starts_with("o3")
+            || id.starts_with("o4")
+            || id.starts_with("gpt-5"))
     {
         return Some(ThinkingKind::OpenAiEffort);
     }
@@ -323,12 +367,18 @@ mod tests {
         assert_eq!(infer_modality("openai", "gpt-4o-mini"), Modality::Vision);
         assert_eq!(infer_modality("openai", "gpt-4-turbo"), Modality::Vision);
         assert_eq!(infer_modality("openai", "gpt-4.1"), Modality::Vision);
-        assert_eq!(infer_modality("openai", "chatgpt-4o-latest"), Modality::Vision);
+        assert_eq!(
+            infer_modality("openai", "chatgpt-4o-latest"),
+            Modality::Vision
+        );
     }
 
     #[test]
     fn openai_text_only_members_are_text() {
-        assert_eq!(infer_modality("openai", "text-embedding-3-large"), Modality::Text);
+        assert_eq!(
+            infer_modality("openai", "text-embedding-3-large"),
+            Modality::Text
+        );
         assert_eq!(infer_modality("openai", "o1-mini"), Modality::Text);
         assert_eq!(infer_modality("openai", "o3-mini"), Modality::Text);
         assert_eq!(infer_modality("openai", "whisper-1"), Modality::Text);
@@ -338,21 +388,36 @@ mod tests {
     fn deepseek_chat_is_text_not_vision() {
         // deepseek-chat 不看图：否决词必须赢过任何噪声。
         assert_eq!(infer_modality("deepseek", "deepseek-chat"), Modality::Text);
-        assert_eq!(infer_modality("deepseek", "deepseek-reasoner"), Modality::Text);
+        assert_eq!(
+            infer_modality("deepseek", "deepseek-reasoner"),
+            Modality::Text
+        );
         assert_eq!(infer_modality("deepseek", "deepseek-r1"), Modality::Text);
     }
 
     #[test]
     fn anthropic_claude3_and_fallback_is_vision() {
-        assert_eq!(infer_modality("anthropic", "claude-3-5-sonnet-20241022"), Modality::Vision);
-        assert_eq!(infer_modality("anthropic", "claude-sonnet-4-20250514"), Modality::Vision);
+        assert_eq!(
+            infer_modality("anthropic", "claude-3-5-sonnet-20241022"),
+            Modality::Vision
+        );
+        assert_eq!(
+            infer_modality("anthropic", "claude-sonnet-4-20250514"),
+            Modality::Vision
+        );
         // 没带版本号也按厂商兜底
-        assert_eq!(infer_modality("anthropic", "claude-whatever"), Modality::Vision);
+        assert_eq!(
+            infer_modality("anthropic", "claude-whatever"),
+            Modality::Vision
+        );
     }
 
     #[test]
     fn qwen_vl_family_vs_text_members() {
-        assert_eq!(infer_modality("qwen", "qwen2.5-vl-7b-instruct"), Modality::Vision);
+        assert_eq!(
+            infer_modality("qwen", "qwen2.5-vl-7b-instruct"),
+            Modality::Vision
+        );
         assert_eq!(infer_modality("qwen", "qwen-vl-max"), Modality::Vision);
         assert_eq!(infer_modality("qwen", "qwen-turbo"), Modality::Text);
         assert_eq!(infer_modality("qwen", "qwen2.5-coder-32b"), Modality::Text);
@@ -360,16 +425,25 @@ mod tests {
 
     #[test]
     fn open_vision_models_detected() {
-        assert_eq!(infer_modality("siliconflow", "llava-1.5-7b"), Modality::Vision);
+        assert_eq!(
+            infer_modality("siliconflow", "llava-1.5-7b"),
+            Modality::Vision
+        );
         assert_eq!(infer_modality("mistral", "pixtral-12b"), Modality::Vision);
         assert_eq!(infer_modality("zhipu", "glm-4v-plus"), Modality::Vision);
         assert_eq!(infer_modality("google", "gemini-1.5-pro"), Modality::Vision);
-        assert_eq!(infer_modality("meta", "llama-3.2-90b-vision"), Modality::Vision);
+        assert_eq!(
+            infer_modality("meta", "llama-3.2-90b-vision"),
+            Modality::Vision
+        );
     }
 
     #[test]
     fn unknown_when_no_signal() {
-        assert_eq!(infer_modality("custom", "my-private-model-x"), Modality::Unknown);
+        assert_eq!(
+            infer_modality("custom", "my-private-model-x"),
+            Modality::Unknown
+        );
         assert_eq!(infer_modality("", ""), Modality::Unknown);
     }
 
@@ -383,42 +457,97 @@ mod tests {
     #[test]
     fn effective_vision_manual_lock_wins_over_rules() {
         // 手动「文本」压过看图名字：中转线路挂名 claude 也不能发图。
-        assert!(!effective_vision(false, Some("text"), "anthropic", "claude-sonnet-4"));
+        assert!(!effective_vision(
+            false,
+            Some("text"),
+            "anthropic",
+            "claude-sonnet-4"
+        ));
         assert!(!effective_vision(true, Some("text"), "openai", "gpt-4o"));
         // 手动「看图」压过纯文本名字。
-        assert!(effective_vision(false, Some("vision"), "deepseek", "deepseek-chat"));
+        assert!(effective_vision(
+            false,
+            Some("vision"),
+            "deepseek",
+            "deepseek-chat"
+        ));
         // 大小写 / 空白容错。
-        assert!(!effective_vision(false, Some(" TEXT "), "anthropic", "claude-3"));
-        assert!(effective_vision(false, Some("Vision"), "deepseek", "deepseek-chat"));
+        assert!(!effective_vision(
+            false,
+            Some(" TEXT "),
+            "anthropic",
+            "claude-3"
+        ));
+        assert!(effective_vision(
+            false,
+            Some("Vision"),
+            "deepseek",
+            "deepseek-chat"
+        ));
     }
 
     #[test]
     fn effective_vision_auto_falls_back_to_rules() {
         // auto + 存量 false + 名字能判多模态 → 自动放行（本次修复的核心场景）。
-        assert!(effective_vision(false, Some("auto"), "anthropic", "claude-sonnet-4-20250514"));
-        assert!(effective_vision(false, Some("auto"), "google", "gemini-2.0-flash"));
+        assert!(effective_vision(
+            false,
+            Some("auto"),
+            "anthropic",
+            "claude-sonnet-4-20250514"
+        ));
+        assert!(effective_vision(
+            false,
+            Some("auto"),
+            "google",
+            "gemini-2.0-flash"
+        ));
         // auto + 存量 true：用户勾过，直接采信。
         assert!(effective_vision(true, Some("auto"), "custom", "mystery"));
         // auto + 纯文本名字：规则库否决。
-        assert!(!effective_vision(false, Some("auto"), "deepseek", "deepseek-chat"));
+        assert!(!effective_vision(
+            false,
+            Some("auto"),
+            "deepseek",
+            "deepseek-chat"
+        ));
         // auto + 未知模型：保守判否。
         assert!(!effective_vision(false, Some("auto"), "custom", "mystery"));
         // 缺省 visionMode 等价 auto（旧快照 / 旧前端）。
-        assert!(effective_vision(false, None, "anthropic", "claude-3-5-sonnet"));
+        assert!(effective_vision(
+            false,
+            None,
+            "anthropic",
+            "claude-3-5-sonnet"
+        ));
         assert!(!effective_vision(false, None, "custom", "mystery"));
         assert!(effective_vision(true, None, "custom", "mystery"));
     }
 
     #[test]
     fn thinking_kind_only_for_protocols_that_take_it() {
-        assert_eq!(thinking_kind("anthropic", "claude-sonnet-4"), Some(ThinkingKind::AnthropicBudget));
-        assert_eq!(thinking_kind("Anthropic ", "claude-3-5"), Some(ThinkingKind::AnthropicBudget));
-        assert_eq!(thinking_kind("openai", "o3"), Some(ThinkingKind::OpenAiEffort));
-        assert_eq!(thinking_kind("openai", "gpt-5-mini"), Some(ThinkingKind::OpenAiEffort));
+        assert_eq!(
+            thinking_kind("anthropic", "claude-sonnet-4"),
+            Some(ThinkingKind::AnthropicBudget)
+        );
+        assert_eq!(
+            thinking_kind("Anthropic ", "claude-3-5"),
+            Some(ThinkingKind::AnthropicBudget)
+        );
+        assert_eq!(
+            thinking_kind("openai", "o3"),
+            Some(ThinkingKind::OpenAiEffort)
+        );
+        assert_eq!(
+            thinking_kind("openai", "gpt-5-mini"),
+            Some(ThinkingKind::OpenAiEffort)
+        );
         // 不认这两条参数的线路：静默忽略
         assert_eq!(thinking_kind("openai", "gpt-4o"), None);
         assert_eq!(thinking_kind("deepseek", "deepseek-chat"), None);
-        assert_eq!(thinking_kind("openrouter", "anthropic/claude-sonnet-4"), None);
+        assert_eq!(
+            thinking_kind("openrouter", "anthropic/claude-sonnet-4"),
+            None
+        );
         assert_eq!(thinking_kind("custom", "mystery"), None);
     }
 
@@ -444,27 +573,30 @@ mod tests {
 
     #[test]
     fn max_output_uses_exact_published_models_without_gateway_guesses() {
-        assert_eq!(
-            infer_max_output_tokens("mimo", "mimo-v2.6-flash"),
-            None
-        );
+        assert_eq!(infer_max_output_tokens("mimo", "mimo-v2.6-flash"), None);
         assert_eq!(
             infer_max_output_tokens("openrouter", "openrouter/free"),
             None
         );
-        assert_eq!(
-            infer_max_output_tokens("deepseek", "deepseek-chat"),
-            None
-        );
+        assert_eq!(infer_max_output_tokens("deepseek", "deepseek-chat"), None);
         assert_eq!(
             infer_max_output_tokens("anthropic", "claude-sonnet-4-20250514"),
             Some(64_000)
         );
         assert_eq!(infer_max_output_tokens("custom", "mystery-x"), None);
         assert_eq!(infer_max_output_tokens("openai", ""), None);
-        assert_eq!(infer_max_output_tokens("deepseek", "deepseek-v4-flash"), Some(384_000));
-        assert_eq!(infer_max_output_tokens("custom", "sub2/deepseek-v4-flash"), None);
-        assert_eq!(infer_max_output_tokens("custom", "deepseek-v4.1-flash"), None);
+        assert_eq!(
+            infer_max_output_tokens("deepseek", "deepseek-v4-flash"),
+            Some(384_000)
+        );
+        assert_eq!(
+            infer_max_output_tokens("custom", "sub2/deepseek-v4-flash"),
+            None
+        );
+        assert_eq!(
+            infer_max_output_tokens("custom", "deepseek-v4.1-flash"),
+            None
+        );
         assert_eq!(infer_max_output_tokens("openai", "gpt-4.1"), Some(32_768));
     }
 }

@@ -119,8 +119,15 @@ pub(crate) fn tool_gate(permission: Permission, tool: &str, arg: &str) -> Gate {
 
 /// 编辑档里本来直接落地的写入，开了「改前确认」就先给用户看 diff（`write_file` / `edit_file`）。
 /// 只降一级，不提权：Deny / Ask / Review 的原样返回。
-pub(crate) fn needs_diff_confirm(permission: Permission, tool: &str, gate: Gate, confirm: bool) -> bool {
-    confirm && gate == Gate::Allow && permission == Permission::Workspace
+pub(crate) fn needs_diff_confirm(
+    permission: Permission,
+    tool: &str,
+    gate: Gate,
+    confirm: bool,
+) -> bool {
+    confirm
+        && gate == Gate::Allow
+        && permission == Permission::Workspace
         && matches!(tool, "write_file" | "edit_file")
 }
 
@@ -189,11 +196,25 @@ pub(crate) fn git_calls(command: &str) -> Vec<GitCall> {
                 || w.starts_with("--config-env=")
                 || matches!(
                     w,
-                    "--no-pager" | "-p" | "-P" | "--paginate" | "--bare" | "--no-replace-objects"
-                        | "--no-optional-locks" | "--literal-pathspecs" | "--glob-pathspecs"
-                        | "--noglob-pathspecs" | "--icase-pathspecs" | "--no-lazy-fetch"
-                        | "--no-advice" | "--version" | "--help" | "-h"
-                        | "--html-path" | "--man-path" | "--info-path"
+                    "--no-pager"
+                        | "-p"
+                        | "-P"
+                        | "--paginate"
+                        | "--bare"
+                        | "--no-replace-objects"
+                        | "--no-optional-locks"
+                        | "--literal-pathspecs"
+                        | "--glob-pathspecs"
+                        | "--noglob-pathspecs"
+                        | "--icase-pathspecs"
+                        | "--no-lazy-fetch"
+                        | "--no-advice"
+                        | "--version"
+                        | "--help"
+                        | "-h"
+                        | "--html-path"
+                        | "--man-path"
+                        | "--info-path"
                 )
             {
                 i += 1;
@@ -212,7 +233,10 @@ pub(crate) fn git_calls(command: &str) -> Vec<GitCall> {
         };
         out.push(GitCall {
             sub: unquote(sub).to_lowercase(),
-            args: words[i + 1..].iter().map(|w| unquote(w).to_string()).collect(),
+            args: words[i + 1..]
+                .iter()
+                .map(|w| unquote(w).to_string())
+                .collect(),
             dir,
             unknown_option,
         });
@@ -230,14 +254,16 @@ pub(crate) fn git_call_blocked(call: &GitCall) -> bool {
     let long = |flag: &str| call.args.iter().any(|a| a.eq_ignore_ascii_case(flag));
     // Short flag clusters such as `-fd` / `-uf` / `-Xtheirs`.
     let short_has = |c: char| {
-        call.args
-            .iter()
-            .any(|a| a.len() > 1 && a.starts_with('-') && !a.starts_with("--") && a[1..].contains(c))
+        call.args.iter().any(|a| {
+            a.len() > 1 && a.starts_with('-') && !a.starts_with("--") && a[1..].contains(c)
+        })
     };
     // -X <option> / -s <strategy> pick a side for every conflict (-S is GPG signing).
     let picks_strategy = || {
         call.args.iter().any(|a| {
-            a.starts_with("-X") || a.starts_with("-s") || a.to_ascii_lowercase().starts_with("--strategy")
+            a.starts_with("-X")
+                || a.starts_with("-s")
+                || a.to_ascii_lowercase().starts_with("--strategy")
         })
     };
     match call.sub.as_str() {
@@ -251,9 +277,16 @@ pub(crate) fn git_call_blocked(call: &GitCall) -> bool {
                 })
         }
         "merge" => picks_strategy(),
-        "checkout" | "restore" => long("--ours") || long("--theirs") || (call.sub == "checkout" && short_has('f')),
-        "push" => short_has('f') || long("--mirror") || call.args.iter().any(|a| a.starts_with('+')),
-        "stash" => matches!(call.args.first().map(|a| a.to_ascii_lowercase()).as_deref(), Some("drop" | "clear")),
+        "checkout" | "restore" => {
+            long("--ours") || long("--theirs") || (call.sub == "checkout" && short_has('f'))
+        }
+        "push" => {
+            short_has('f') || long("--mirror") || call.args.iter().any(|a| a.starts_with('+'))
+        }
+        "stash" => matches!(
+            call.args.first().map(|a| a.to_ascii_lowercase()).as_deref(),
+            Some("drop" | "clear")
+        ),
         "reset" => long("--hard") || long("--keep") || long("--merge"),
         "clean" => short_has('f') || short_has('x') || short_has('X') || long("--force"),
         _ => false,
@@ -272,8 +305,15 @@ pub(crate) fn action_kind(tool: &str, arg: &str) -> String {
                 Some(rest) => rest.split('"').next().unwrap_or(""),
                 None => arg.split_whitespace().next().unwrap_or(""),
             };
-            let name = first.rsplit(['\\', '/']).next().unwrap_or(first).to_lowercase();
-            let name = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(&name);
+            let name = first
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(first)
+                .to_lowercase();
+            let name = name
+                .strip_suffix(".exe")
+                .or_else(|| name.strip_suffix(".cmd"))
+                .unwrap_or(&name);
             if name == "git" {
                 if let Some(call) = git_calls(arg).first() {
                     return format!("cmd:git {}", call.sub);
@@ -347,7 +387,13 @@ pub(crate) fn offered_tools(permission: Permission, reach: Reach) -> Vec<&'stati
         ]);
         if writes {
             names.extend([
-                "write_file", "edit_file", "delete_path", "move_path", "start_process", "process_output", "stop_process",
+                "write_file",
+                "edit_file",
+                "delete_path",
+                "move_path",
+                "start_process",
+                "process_output",
+                "stop_process",
             ]);
         }
     }
@@ -411,7 +457,11 @@ pub(crate) fn filter_specs(specs: &Value, names: &[&str]) -> Vec<Value> {
         .as_array()
         .map(|arr| {
             arr.iter()
-                .filter(|s| s.get("name").and_then(|v| v.as_str()).is_some_and(|n| names.contains(&n)))
+                .filter(|s| {
+                    s.get("name")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|n| names.contains(&n))
+                })
                 .cloned()
                 .collect()
         })
@@ -422,12 +472,22 @@ pub(crate) fn filter_specs(specs: &Value, names: &[&str]) -> Vec<Value> {
 ///
 /// `services`: when `root` is a workspace folder (not itself a repository), the
 /// repositories inside it the user picked, as paths relative to `root`.
-pub(crate) fn policy_text(permission: Permission, root: Option<&Path>, services: &[String], reach: Reach, hide_abs_path: bool) -> String {
+pub(crate) fn policy_text(
+    permission: Permission,
+    root: Option<&Path>,
+    services: &[String],
+    reach: Reach,
+    hide_abs_path: bool,
+) -> String {
     if !reach.tools {
         return String::new();
     }
     let anywhere = permission == Permission::Full;
-    let kind = if services.is_empty() { "repository" } else { "workspace folder" };
+    let kind = if services.is_empty() {
+        "repository"
+    } else {
+        "workspace folder"
+    };
     let root_label = |root: &Path| -> String {
         if hide_abs_path {
             root.file_name()
@@ -535,14 +595,26 @@ scripts, sends data elsewhere, or is unrelated to the request. When unsure, choo
 pub(crate) fn parse_review_verdict(raw: &str) -> (bool, String) {
     let text = crate::ai_commands::strip_think_tags(raw);
     let parsed = match (text.find('{'), text.rfind('}')) {
-        (Some(start), Some(end)) if end > start => serde_json::from_str::<Value>(&text[start..=end]).ok(),
+        (Some(start), Some(end)) if end > start => {
+            serde_json::from_str::<Value>(&text[start..=end]).ok()
+        }
         _ => None,
     };
     let Some(json) = parsed else {
         return (false, String::new());
     };
-    let verdict = json.get("verdict").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
-    let reason = json.get("reason").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let verdict = json
+        .get("verdict")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let reason = json
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     (verdict == "allow", reason)
 }
 
@@ -551,7 +623,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const ALL: [Permission; 4] = [Permission::Read, Permission::Workspace, Permission::Review, Permission::Full];
+    const ALL: [Permission; 4] = [
+        Permission::Read,
+        Permission::Workspace,
+        Permission::Review,
+        Permission::Full,
+    ];
 
     fn expect(tool: &str, arg: &str, row: [Gate; 4]) {
         for (p, g) in ALL.iter().zip(row) {
@@ -570,7 +647,11 @@ mod tests {
         expect("run_command", "git status", [Allow; 4]);
         expect("run_command", "git push --force", [Deny; 4]);
         expect("start_process", "format C:", [Deny; 4]);
-        expect("run_command", "git commit -m \"x\"", [Deny, Ask, Review, Allow]);
+        expect(
+            "run_command",
+            "git commit -m \"x\"",
+            [Deny, Ask, Review, Allow],
+        );
         // A background process is never "read-only", even for a read-only git command.
         expect("start_process", "git status", [Deny, Ask, Review, Allow]);
         expect("write_file", "", [Deny, Allow, Review, Allow]);
@@ -605,7 +686,12 @@ mod tests {
     /// 这条测试保证下发清单永远是注册表的子集。
     #[test]
     fn offered_tools_are_all_registered() {
-        let all = Reach { files: true, tools: true, vision: true, web: true };
+        let all = Reach {
+            files: true,
+            tools: true,
+            vision: true,
+            web: true,
+        };
         for p in ALL {
             for name in offered_tools(p, all) {
                 assert!(
@@ -620,11 +706,19 @@ mod tests {
     /// Workbench / Sensitive 例外——它们的读动作或确认路径在只读档仍然有效。
     #[test]
     fn readonly_tools_are_not_silently_denied() {
-        let all = Reach { files: true, tools: true, vision: true, web: true };
+        let all = Reach {
+            files: true,
+            tools: true,
+            vision: true,
+            web: true,
+        };
         for name in offered_tools(Permission::Read, all) {
             let kind = crate::agent_tools::gate_kind(name).expect("已由上一条测试保证");
             assert!(
-                !matches!(kind, GateKind::Write | GateKind::Change | GateKind::Computer),
+                !matches!(
+                    kind,
+                    GateKind::Write | GateKind::Change | GateKind::Computer
+                ),
                 "{name} 在只读档必被拒，不该下发"
             );
         }
@@ -649,7 +743,12 @@ mod tests {
             "agent.rs 的 tool_specs 与 agent_tools::TOOLS 不一致：新增工具要同时进注册表、下发列表和附录 A"
         );
         // 反过来：每个声明过的工具都必须真的能下发（漏进 offered_tools 等于下线）
-        let all = Reach { files: true, tools: true, vision: true, web: true };
+        let all = Reach {
+            files: true,
+            tools: true,
+            vision: true,
+            web: true,
+        };
         let offered = offered_tools(Permission::Full, all);
         for name in crate::agent_tools::names() {
             assert!(offered.contains(&name), "{name} 在任何档位都不会下发");
@@ -659,25 +758,48 @@ mod tests {
     #[test]
     fn action_kind_groups_by_program() {
         // Git by subcommand: allowing `git add` for the turn must not allow `git pull`.
-        assert_eq!(action_kind("run_command", "git commit -m x"), "cmd:git commit");
-        assert_ne!(action_kind("run_command", "git add -A"), action_kind("run_command", "git pull"));
-        assert_eq!(action_kind("run_command", "git -C ../x status"), "cmd:git status");
-        assert_eq!(action_kind("run_command", "\"C:\\Program Files\\nodejs\\npm.cmd\" test"), "cmd:npm");
+        assert_eq!(
+            action_kind("run_command", "git commit -m x"),
+            "cmd:git commit"
+        );
+        assert_ne!(
+            action_kind("run_command", "git add -A"),
+            action_kind("run_command", "git pull")
+        );
+        assert_eq!(
+            action_kind("run_command", "git -C ../x status"),
+            "cmd:git status"
+        );
+        assert_eq!(
+            action_kind("run_command", "\"C:\\Program Files\\nodejs\\npm.cmd\" test"),
+            "cmd:npm"
+        );
         assert_eq!(action_kind("start_process", "NPM.exe run dev"), "cmd:npm");
-        assert_eq!(action_kind("run_command", "D:\\tools\\rg.exe foo"), "cmd:rg");
+        assert_eq!(
+            action_kind("run_command", "D:\\tools\\rg.exe foo"),
+            "cmd:rg"
+        );
         assert_eq!(action_kind("hosts", "write"), "hosts:write");
         assert_eq!(action_kind("delete_path", "a.txt"), "delete_path");
-        assert_ne!(action_kind("run_command", "git add ."), action_kind("run_command", "del a.txt"));
+        assert_ne!(
+            action_kind("run_command", "git add ."),
+            action_kind("run_command", "del a.txt")
+        );
     }
 
     #[test]
     fn git_calls_skip_global_options_and_split_chains() {
-        let calls = git_calls("cd x && git -C ../repo -c core.pager=less status -s & \"git.exe\" push origin main");
+        let calls = git_calls(
+            "cd x && git -C ../repo -c core.pager=less status -s & \"git.exe\" push origin main",
+        );
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].sub, "status");
         assert_eq!(calls[0].dir.as_deref(), Some("../repo"));
         assert_eq!(calls[1].sub, "push");
-        assert_eq!(calls[1].args, vec!["origin".to_string(), "main".to_string()]);
+        assert_eq!(
+            calls[1].args,
+            vec!["origin".to_string(), "main".to_string()]
+        );
         assert!(git_calls("npm test").is_empty());
         assert!(git_calls("echo git").is_empty());
     }
@@ -756,8 +878,19 @@ mod tests {
 
     #[test]
     fn policy_tells_the_agent_to_hand_conflicts_over() {
-        let reach = Reach { files: true, tools: true, vision: false, web: false };
-        let text = policy_text(Permission::Full, Some(Path::new("D:\\repo")), &[], reach, false);
+        let reach = Reach {
+            files: true,
+            tools: true,
+            vision: false,
+            web: false,
+        };
+        let text = policy_text(
+            Permission::Full,
+            Some(Path::new("D:\\repo")),
+            &[],
+            reach,
+            false,
+        );
         assert!(text.contains("Merge conflicts belong to the user") && text.contains("提交页"));
         assert!(REVIEW_SYSTEM.contains("merge conflicts"));
     }
@@ -781,38 +914,115 @@ mod tests {
         assert_eq!(tool_gate(Permission::Review, name, ""), Gate::Review);
         assert_eq!(tool_gate(Permission::Full, name, ""), Gate::Allow);
         // 前缀规则不能顺手把 `mcpfs_read` 当 MCP 工具：它没登记，按未知工具拒绝
-        assert_eq!(tool_gate(Permission::Workspace, "mcpfs_read", ""), Gate::Deny);
+        assert_eq!(
+            tool_gate(Permission::Workspace, "mcpfs_read", ""),
+            Gate::Deny
+        );
     }
 
     #[test]
     fn diff_confirm_only_demotes_edit_level_writes() {
-        assert!(needs_diff_confirm(Permission::Workspace, "write_file", Gate::Allow, true));
-        assert!(needs_diff_confirm(Permission::Workspace, "edit_file", Gate::Allow, true));
+        assert!(needs_diff_confirm(
+            Permission::Workspace,
+            "write_file",
+            Gate::Allow,
+            true
+        ));
+        assert!(needs_diff_confirm(
+            Permission::Workspace,
+            "edit_file",
+            Gate::Allow,
+            true
+        ));
         // 开关关着 / 不是写入 / 不是编辑档：一律不动
-        assert!(!needs_diff_confirm(Permission::Workspace, "write_file", Gate::Allow, false));
-        assert!(!needs_diff_confirm(Permission::Workspace, "delete_path", Gate::Allow, true));
-        assert!(!needs_diff_confirm(Permission::Workspace, "run_command", Gate::Allow, true));
-        assert!(!needs_diff_confirm(Permission::Full, "write_file", Gate::Allow, true));
-        assert!(!needs_diff_confirm(Permission::Read, "write_file", Gate::Allow, true));
+        assert!(!needs_diff_confirm(
+            Permission::Workspace,
+            "write_file",
+            Gate::Allow,
+            false
+        ));
+        assert!(!needs_diff_confirm(
+            Permission::Workspace,
+            "delete_path",
+            Gate::Allow,
+            true
+        ));
+        assert!(!needs_diff_confirm(
+            Permission::Workspace,
+            "run_command",
+            Gate::Allow,
+            true
+        ));
+        assert!(!needs_diff_confirm(
+            Permission::Full,
+            "write_file",
+            Gate::Allow,
+            true
+        ));
+        assert!(!needs_diff_confirm(
+            Permission::Read,
+            "write_file",
+            Gate::Allow,
+            true
+        ));
         // 只降 Allow 这一级：Deny 不会被开关变成 Ask
-        assert!(!needs_diff_confirm(Permission::Workspace, "write_file", Gate::Deny, true));
+        assert!(!needs_diff_confirm(
+            Permission::Workspace,
+            "write_file",
+            Gate::Deny,
+            true
+        ));
     }
 
     #[test]
     fn offered_tools_follow_level_reach_and_vision() {
-        let all = Reach { files: true, tools: true, vision: true, web: true };
-        assert!(offered_tools(Permission::Full, Reach { tools: false, ..all }).is_empty());
+        let all = Reach {
+            files: true,
+            tools: true,
+            vision: true,
+            web: true,
+        };
+        assert!(offered_tools(
+            Permission::Full,
+            Reach {
+                tools: false,
+                ..all
+            }
+        )
+        .is_empty());
         let read = offered_tools(Permission::Read, all);
-        assert!(read.contains(&"read_file") && read.contains(&"run_command") && read.contains(&"hosts"));
-        assert!(!read.contains(&"write_file") && !read.contains(&"launch_app") && !read.contains(&"screenshot"));
+        assert!(
+            read.contains(&"read_file") && read.contains(&"run_command") && read.contains(&"hosts")
+        );
+        assert!(
+            !read.contains(&"write_file")
+                && !read.contains(&"launch_app")
+                && !read.contains(&"screenshot")
+        );
         let edit = offered_tools(Permission::Workspace, all);
-        assert!(edit.contains(&"edit_file") && edit.contains(&"start_process") && edit.contains(&"kill_port"));
+        assert!(
+            edit.contains(&"edit_file")
+                && edit.contains(&"start_process")
+                && edit.contains(&"kill_port")
+        );
         assert!(!edit.contains(&"screenshot"));
         let full = offered_tools(Permission::Full, all);
         assert!(full.contains(&"screenshot") && full.contains(&"keyboard"));
-        let blind = offered_tools(Permission::Full, Reach { vision: false, ..all });
+        let blind = offered_tools(
+            Permission::Full,
+            Reach {
+                vision: false,
+                ..all
+            },
+        );
         assert!(!blind.contains(&"mouse"));
-        let no_files = offered_tools(Permission::Workspace, Reach { files: false, ..all });
+        let no_files = offered_tools(
+            Permission::Workspace,
+            Reach {
+                files: false,
+                ..all
+            },
+        );
         assert!(!no_files.contains(&"read_file") && no_files.contains(&"open_page"));
         // 计划是纯展示的，任何档位、有没有仓库都能用
         assert!(read.contains(&"update_plan") && full.contains(&"update_plan"));
@@ -833,35 +1043,87 @@ mod tests {
     #[test]
     fn policy_mentions_level_reach_and_computer() {
         let root = std::env::temp_dir();
-        let files = Reach { files: true, tools: true, vision: false, web: false };
-        assert!(policy_text(Permission::Read, Some(&root), &[], files, false).contains("read only"));
-        assert!(policy_text(Permission::Workspace, Some(&root), &[], files, false).contains("paths outside it are refused"));
-        assert!(policy_text(Permission::Full, Some(&root), &[], files, false).contains("anywhere on this computer"));
+        let files = Reach {
+            files: true,
+            tools: true,
+            vision: false,
+            web: false,
+        };
+        assert!(
+            policy_text(Permission::Read, Some(&root), &[], files, false).contains("read only")
+        );
+        assert!(
+            policy_text(Permission::Workspace, Some(&root), &[], files, false)
+                .contains("paths outside it are refused")
+        );
+        assert!(
+            policy_text(Permission::Full, Some(&root), &[], files, false)
+                .contains("anywhere on this computer")
+        );
         assert!(policy_text(Permission::Full, None, &[], files, false).contains("home folder"));
-        let none = Reach { files: false, tools: true, vision: false, web: false };
-        assert!(policy_text(Permission::Read, None, &[], none, false).contains("cannot read or change files"));
-        assert!(!policy_text(Permission::Full, Some(&root), &[], files, false).contains("Computer:"));
-        let vision = Reach { vision: true, ..files };
-        assert!(policy_text(Permission::Full, Some(&root), &[], vision, false).contains("Computer:"));
-        assert!(policy_text(Permission::Full, Some(&root), &[], Reach { tools: false, ..files }, false).is_empty());
+        let none = Reach {
+            files: false,
+            tools: true,
+            vision: false,
+            web: false,
+        };
+        assert!(policy_text(Permission::Read, None, &[], none, false)
+            .contains("cannot read or change files"));
+        assert!(
+            !policy_text(Permission::Full, Some(&root), &[], files, false).contains("Computer:")
+        );
+        let vision = Reach {
+            vision: true,
+            ..files
+        };
+        assert!(
+            policy_text(Permission::Full, Some(&root), &[], vision, false).contains("Computer:")
+        );
+        assert!(policy_text(
+            Permission::Full,
+            Some(&root),
+            &[],
+            Reach {
+                tools: false,
+                ..files
+            },
+            false
+        )
+        .is_empty());
     }
 
     #[test]
     fn workspace_root_lists_services_and_per_repo_git() {
         let root = Path::new("D:\\work\\p1");
-        let files = Reach { files: true, tools: true, vision: false, web: false };
+        let files = Reach {
+            files: true,
+            tools: true,
+            vision: false,
+            web: false,
+        };
         let services = vec!["order".to_string(), "user".to_string()];
         let text = policy_text(Permission::Workspace, Some(root), &services, files, false);
         assert!(text.contains("workspace folder at D:\\work\\p1"), "{text}");
-        assert!(text.contains("order, user") && text.contains("git -C"), "{text}");
+        assert!(
+            text.contains("order, user") && text.contains("git -C"),
+            "{text}"
+        );
         let repo = policy_text(Permission::Workspace, Some(root), &[], files, false);
-        assert!(repo.contains("repository at") && !repo.contains("git -C <service>"), "{repo}");
+        assert!(
+            repo.contains("repository at") && !repo.contains("git -C <service>"),
+            "{repo}"
+        );
     }
 
     #[test]
     fn policy_text_hides_abs_path_for_wecom() {
         let root = Path::new(r"D:\ai_project\ai-workbench");
-        let files = Reach { files: true, tools: true, vision: false, web: false };
+        let files = Reach {
+            files: true,
+            tools: true,
+            vision: false,
+            web: false,
+        };
         let text = policy_text(Permission::Workspace, Some(root), &[], files, true);
         assert!(!text.contains(r"D:\"));
         assert!(!text.contains("ai_project"));
@@ -872,7 +1134,9 @@ mod tests {
     fn deny_reason_names_the_blocked_action() {
         assert!(deny_reason(Permission::Read, "edit_file", "").contains("改文件"));
         assert!(deny_reason(Permission::Read, "kill_port", "").contains("结束进程"));
-        assert!(deny_reason(Permission::Full, "run_command", "git reset --hard").contains("危险命令"));
+        assert!(
+            deny_reason(Permission::Full, "run_command", "git reset --hard").contains("危险命令")
+        );
         assert!(deny_reason(Permission::Workspace, "mouse", "").contains("操作电脑"));
     }
 
@@ -882,7 +1146,9 @@ mod tests {
             parse_review_verdict(r#"{"verdict":"allow","reason":"普通提交"}"#),
             (true, "普通提交".into())
         );
-        let (ok, reason) = parse_review_verdict("<think>hmm</think>结论：{\"verdict\": \"ASK\", \"reason\": \"会删除目录\"}");
+        let (ok, reason) = parse_review_verdict(
+            "<think>hmm</think>结论：{\"verdict\": \"ASK\", \"reason\": \"会删除目录\"}",
+        );
         assert!(!ok);
         assert_eq!(reason, "会删除目录");
         assert_eq!(parse_review_verdict("allow"), (false, String::new()));

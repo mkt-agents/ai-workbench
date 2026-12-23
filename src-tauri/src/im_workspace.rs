@@ -383,6 +383,21 @@ pub(crate) fn save_in_transaction(
     if let Some(previous) = &previous {
         advance_profile_revisions(&mut workspace, previous)?;
     }
+    // Persist the binding epoch even when the BOT is offline. Returning to a
+    // previously bound Codex profile must not resurrect its prior history.
+    for account in workspace["accounts"].as_array_mut().ok_or("BOT 配置损坏")? {
+        let old = previous
+            .as_ref()
+            .and_then(|doc| doc["accounts"].as_array())
+            .and_then(|accounts| accounts.iter().find(|old| old["id"] == account["id"]));
+        let revision = match old {
+            Some(old) if old["profileId"] == account["profileId"] => {
+                old["bindingRevision"].as_u64().unwrap_or(0)
+            }
+            _ => (current + 1) as u64,
+        };
+        account["bindingRevision"] = Value::from(revision);
+    }
     workspace["revision"] = Value::from(current + 1);
     if previous.is_none() {
         capture_migration_backup(tx, &workspace, supplement)?;
@@ -556,6 +571,32 @@ mod tests {
         let mut next = unchanged;
         next["profiles"][0]["mcpServerIds"] = json!(["selected-service"]);
         assert_eq!(save(&mut db, next).unwrap()["profiles"][0]["revision"], 5);
+    }
+    #[test]
+    fn account_binding_epoch_changes_only_on_rebinding() {
+        let mut db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        let mut input = configured();
+        let mut second_profile = input["profiles"][0].clone();
+        second_profile["id"] = json!("q");
+        input["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(second_profile);
+        input["accounts"] =
+            json!([{"id":"a","channel":"weixin","profileId":"p","credentials":{},"access":{}}]);
+        let mut saved = save(&mut db, input).unwrap();
+        let first = saved["accounts"][0]["bindingRevision"].as_u64().unwrap();
+        saved["accounts"][0]["name"] = json!("renamed");
+        let mut saved = save(&mut db, saved).unwrap();
+        assert_eq!(saved["accounts"][0]["bindingRevision"], first);
+        saved["accounts"][0]["profileId"] = json!("q");
+        let mut saved = save(&mut db, saved).unwrap();
+        let second = saved["accounts"][0]["bindingRevision"].as_u64().unwrap();
+        assert!(second > first);
+        saved["accounts"][0]["profileId"] = json!("p");
+        let saved = save(&mut db, saved).unwrap();
+        assert!(saved["accounts"][0]["bindingRevision"].as_u64().unwrap() > second);
     }
     #[test]
     fn preserves_dpapi_ciphertext_on_unrelated_save() {

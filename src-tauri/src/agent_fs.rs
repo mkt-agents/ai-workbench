@@ -19,11 +19,20 @@ const WALK_CAP: usize = 50_000;
 const DIFF_CAP: usize = 4_000;
 
 pub(crate) fn arg_str(args: &Value, key: &str) -> String {
-    args.get(key).and_then(|v| v.as_str()).unwrap_or("").trim().to_string()
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 fn arg_usize(args: &Value, key: &str) -> Option<usize> {
-    args.get(key).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).map(|n| n as usize)
+    args.get(key)
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+        .map(|n| n as usize)
 }
 
 fn arg_bool(args: &Value, key: &str) -> bool {
@@ -39,7 +48,8 @@ pub(crate) fn repo_root(path: &str) -> Result<PathBuf, String> {
     if !root.is_dir() {
         return Err("没有可用的工作区目录".into());
     }
-    root.canonicalize().map_err(|e| format!("无法解析工作区路径: {e}"))
+    root.canonicalize()
+        .map_err(|e| format!("无法解析工作区路径: {e}"))
 }
 
 pub(crate) fn home_dir() -> PathBuf {
@@ -57,12 +67,48 @@ pub(crate) struct Scope {
     pub anywhere: bool,
     /// Base for relative paths: the repo, else the home folder.
     pub base: PathBuf,
+    strict_im: bool,
 }
 
 impl Scope {
     pub(crate) fn new(root: Option<PathBuf>, anywhere: bool) -> Self {
         let base = root.clone().unwrap_or_else(home_dir);
-        Self { root, anywhere, base }
+        Self {
+            root,
+            anywhere,
+            base,
+            strict_im: false,
+        }
+    }
+
+    pub(crate) fn strict_im(mut self) -> Self {
+        self.strict_im = true;
+        self
+    }
+
+    pub(crate) fn permits_existing(&self, path: &Path) -> bool {
+        if !self.strict_im {
+            return true;
+        }
+        self.root.as_ref().is_some_and(|root| {
+            crate::im_codex_files::safe_components(path)
+                && crate::wecom_source_hints::checked(root, path).as_deref() == Some(path)
+                && (!path.is_file() || crate::im_codex_files::safe_existing_file(root, path))
+        })
+    }
+
+    fn scoped_text(&self, path: &Path) -> Result<String, String> {
+        if !self.strict_im {
+            return read_text(path);
+        }
+        let root = self.root.as_ref().ok_or("当前没有授权目录")?;
+        let bytes = crate::im_codex_files::safe_file_bytes(root, path, 1024 * 1024)
+            .ok_or("文件超出读取上限或不在授权范围内")?;
+        let text = String::from_utf8(bytes).map_err(|_| "文件不是 UTF-8 文本")?;
+        if text.contains('\0') || text.contains("PRIVATE KEY-----") {
+            return Err("文件类型不可读或包含受保护信息".into());
+        }
+        Ok(text)
     }
 
     pub(crate) fn has_files(&self) -> bool {
@@ -73,7 +119,22 @@ impl Scope {
         if self.anywhere {
             return Ok(resolve_free(&self.base, user_path));
         }
-        let root = self.root.as_ref().ok_or("没有选择工作区，不能读写文件或执行命令。")?;
+        let root = self
+            .root
+            .as_ref()
+            .ok_or("没有选择工作区，不能读写文件或执行命令。")?;
+        if self.strict_im {
+            let relative = Path::new(user_path.trim());
+            if relative.is_absolute() || !crate::im_codex_files::safe_components(relative) {
+                return Err("请使用授权目录内的普通相对路径".into());
+            }
+            let joined = root.join(relative);
+            for ancestor in joined.ancestors().take_while(|p| p.starts_with(root)) {
+                if std::fs::symlink_metadata(ancestor).is_ok() && !self.permits_existing(ancestor) {
+                    return Err("路径链接、敏感文件或授权范围不符".into());
+                }
+            }
+        }
         resolve_in_repo(root, user_path)
     }
 
@@ -82,7 +143,11 @@ impl Scope {
         if let Some(root) = &self.root {
             if let Ok(rel) = path.strip_prefix(root) {
                 let s = rel.display().to_string();
-                return if s.is_empty() { ".".into() } else { s.replace('\\', "/") };
+                return if s.is_empty() {
+                    ".".into()
+                } else {
+                    s.replace('\\', "/")
+                };
             }
         }
         path.display().to_string()
@@ -124,7 +189,11 @@ pub(crate) fn resolve_in_repo(root: &Path, user_path: &str) -> Result<PathBuf, S
         return Ok(root.to_path_buf());
     }
     let p = Path::new(raw);
-    let joined = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root.join(p)
+    };
     let mut pending = Vec::new();
     let mut cursor = joined.as_path();
     let existing = loop {
@@ -233,7 +302,12 @@ impl Protected {
         let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
         let mut trees: Vec<PathBuf> = Vec::new();
         let mut command_trees: Vec<PathBuf> = Vec::new();
-        for key in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+        for key in [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+        ] {
             let Some(path) = env(key) else { continue };
             // Program Files 里有 npm / git 这些正常工具，只能判「写目标」，不能一见就拒
             if key == "SystemRoot" {
@@ -253,7 +327,11 @@ impl Protected {
             trees.push(dir.clone());
             command_trees.push(dir);
         }
-        Self { trees, command_trees, exact: vec![home] }
+        Self {
+            trees,
+            command_trees,
+            exact: vec![home],
+        }
     }
 
     /// `Some(reason)` when `path` must not be touched. `destructive` = delete / move source.
@@ -267,7 +345,10 @@ impl Protected {
         let real = real_path(path);
         let target = path_key(&real);
         // Git's own state (index, MERGE_HEAD, refs, config) only changes through git.
-        if real.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")) {
+        if real
+            .components()
+            .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+        {
             return Some("不能直接改 .git 目录里的文件，仓库状态只能通过 git 命令改变。".into());
         }
         // canonicalize 之后才暴露出来的共享路径
@@ -277,7 +358,10 @@ impl Protected {
         for tree in &self.trees {
             let t = path_key(&real_path(tree));
             if !t.is_empty() && (target == t || target.starts_with(&format!("{t}\\"))) {
-                return Some(format!("{} 是受保护的系统或应用目录，任何权限下都不能修改。", tree.display()));
+                return Some(format!(
+                    "{} 是受保护的系统或应用目录，任何权限下都不能修改。",
+                    tree.display()
+                ));
             }
         }
         if destructive {
@@ -313,7 +397,9 @@ impl Protected {
             "$env:appdata",
         ];
         if ENV_ALIASES.iter().any(|alias| lower.contains(alias)) {
-            return Some("命令通过环境变量指向系统目录，任何权限下都不执行。要读内容请用 read_file。".into());
+            return Some(
+                "命令通过环境变量指向系统目录，任何权限下都不执行。要读内容请用 read_file。".into(),
+            );
         }
         // 网络共享：数据会离开本机
         if command
@@ -324,7 +410,9 @@ impl Protected {
         }
         // 写类命令的路径参数都是潜在写目标（含带空格、已加引号的路径）
         let words = crate::agent::split_words(command);
-        let Some(first) = words.first() else { return None };
+        let Some(first) = words.first() else {
+            return None;
+        };
         if !WRITE_PROGRAMS.contains(&crate::agent::program_name(first).as_str()) {
             return None;
         }
@@ -334,7 +422,11 @@ impl Protected {
             if token.is_empty() || token.starts_with('/') || token.starts_with('-') {
                 continue;
             }
-            let path = if Path::new(token).is_absolute() { PathBuf::from(token) } else { cwd.join(token) };
+            let path = if Path::new(token).is_absolute() {
+                PathBuf::from(token)
+            } else {
+                cwd.join(token)
+            };
             if let Some(reason) = self.check(&path, false) {
                 return Some(reason);
             }
@@ -380,9 +472,11 @@ pub(crate) fn read_file(scope: &Scope, args: &Value) -> Result<String, String> {
     if !path.is_file() {
         return Err("不是文件".into());
     }
-    let text = read_text(&path)?;
+    let text = scope.scoped_text(&path)?;
     let offset = arg_usize(args, "offset").unwrap_or(1);
-    let limit = arg_usize(args, "limit").unwrap_or(READ_LINES_DEFAULT).clamp(1, 2_000);
+    let limit = arg_usize(args, "limit")
+        .unwrap_or(READ_LINES_DEFAULT)
+        .clamp(1, 2_000);
     Ok(page_lines(&text, offset, limit))
 }
 
@@ -394,6 +488,9 @@ pub(crate) fn list_dir(scope: &Scope, args: &Value) -> Result<String, String> {
     let mut names = Vec::new();
     for entry in std::fs::read_dir(&path).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
+        if !scope.permits_existing(&entry.path()) {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().to_string();
         let mark = if entry.path().is_dir() { "/" } else { "" };
         names.push(format!("{name}{mark}"));
@@ -408,7 +505,14 @@ pub(crate) fn list_dir(scope: &Scope, args: &Value) -> Result<String, String> {
 fn skip_dir(name: &str) -> bool {
     matches!(
         name,
-        ".git" | "node_modules" | "target" | "dist" | ".next" | "coverage" | "$Recycle.Bin" | "System Volume Information"
+        ".git"
+            | "node_modules"
+            | "target"
+            | "dist"
+            | ".next"
+            | "coverage"
+            | "$Recycle.Bin"
+            | "System Volume Information"
     )
 }
 
@@ -433,7 +537,9 @@ pub(crate) fn walk(
         .git_ignore(!no_ignore)
         .git_global(!no_ignore)
         .git_exclude(!no_ignore)
-        .filter_entry(|entry| entry.depth() == 0 || !skip_dir(&entry.file_name().to_string_lossy()));
+        .filter_entry(|entry| {
+            entry.depth() == 0 || !skip_dir(&entry.file_name().to_string_lossy())
+        });
     let mut seen = 0usize;
     for item in builder.build() {
         if is_cancelled(request_id) {
@@ -486,7 +592,9 @@ pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
 /// 旧实现只能按文件名逐段比对，`src/**/*.ts` 用不了）。
 fn pattern_matcher(root: &Path, pattern: &str) -> Result<ignore::overrides::Override, String> {
     let mut builder = ignore::overrides::OverrideBuilder::new(root);
-    builder.add(pattern).map_err(|e| format!("文件名模式无效: {e}"))?;
+    builder
+        .add(pattern)
+        .map_err(|e| format!("文件名模式无效: {e}"))?;
     builder.build().map_err(|e| format!("文件名模式无效: {e}"))
 }
 
@@ -500,6 +608,9 @@ pub(crate) fn find_files(scope: &Scope, args: &Value, request_id: &str) -> Resul
     let no_ignore = arg_bool(args, "no_ignore");
     let mut hits = Vec::new();
     walk(&start, request_id, no_ignore, |path| {
+        if !scope.permits_existing(path) {
+            return true;
+        }
         if matcher.matched(path, false).is_whitelist() {
             hits.push(scope.show(path));
         }
@@ -508,7 +619,11 @@ pub(crate) fn find_files(scope: &Scope, args: &Value, request_id: &str) -> Resul
     if hits.is_empty() {
         return Ok("没有找到匹配的文件".into());
     }
-    let more = if hits.len() >= FIND_CAP { format!("\n（只列出前 {FIND_CAP} 个）") } else { String::new() };
+    let more = if hits.len() >= FIND_CAP {
+        format!("\n（只列出前 {FIND_CAP} 个）")
+    } else {
+        String::new()
+    };
     Ok(format!("{}{more}", hits.join("\n")))
 }
 
@@ -570,13 +685,22 @@ fn grep_file(
         }
     }
     if found.is_empty() {
-        return GrepHit { lines: Vec::new(), used: 0 };
+        return GrepHit {
+            lines: Vec::new(),
+            used: 0,
+        };
     }
     if mode == GrepMode::Files {
-        return GrepHit { lines: vec![shown.to_string()], used: 1 };
+        return GrepHit {
+            lines: vec![shown.to_string()],
+            used: 1,
+        };
     }
     if mode == GrepMode::Count {
-        return GrepHit { lines: vec![format!("{shown}: {}", found.len())], used: 1 };
+        return GrepHit {
+            lines: vec![format!("{shown}: {}", found.len())],
+            used: 1,
+        };
     }
     let all: Vec<&str> = text.lines().collect();
     // 合并匹配行 ±context 的区间，避免相邻命中把同一行印两遍
@@ -596,11 +720,18 @@ fn grep_file(
         }
         for (i, line) in all.iter().enumerate().take(*hi + 1).skip(*lo) {
             let body: String = line.trim().chars().take(240).collect();
-            let sep = if found.binary_search(&i).is_ok() { ':' } else { '-' };
+            let sep = if found.binary_search(&i).is_ok() {
+                ':'
+            } else {
+                '-'
+            };
             lines.push(format!("{shown}{sep}{}{sep} {body}", i + 1));
         }
     }
-    GrepHit { lines, used: found.len() }
+    GrepHit {
+        lines,
+        used: found.len(),
+    }
 }
 
 pub(crate) fn grep(scope: &Scope, args: &Value, request_id: &str) -> Result<String, String> {
@@ -627,18 +758,35 @@ pub(crate) fn grep(scope: &Scope, args: &Value, request_id: &str) -> Result<Stri
     let mut hits: Vec<String> = Vec::new();
     let mut used = 0usize;
     let mut scan = |path: &Path| {
+        if !scope.permits_existing(path) {
+            return true;
+        }
         if !glob.is_empty() {
-            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
             if !glob_match(&glob, &name) {
                 return true;
             }
         }
-        let Ok(meta) = path.metadata() else { return true };
+        let Ok(meta) = path.metadata() else {
+            return true;
+        };
         if meta.len() > 1_000_000 {
             return true;
         }
-        let Ok(text) = read_text(path) else { return true };
-        let hit = grep_file(&scope.show(path), &text, &matcher, mode, context, max.saturating_sub(used));
+        let Ok(text) = scope.scoped_text(path) else {
+            return true;
+        };
+        let hit = grep_file(
+            &scope.show(path),
+            &text,
+            &matcher,
+            mode,
+            context,
+            max.saturating_sub(used),
+        );
         used += hit.used;
         hits.extend(hit.lines);
         used < max
@@ -658,7 +806,12 @@ pub(crate) fn grep(scope: &Scope, args: &Value, request_id: &str) -> Result<Stri
 }
 
 /// Replace `old` with `new`. `old` must occur exactly once unless `replace_all`.
-pub(crate) fn apply_edit(content: &str, old: &str, new: &str, replace_all: bool) -> Result<String, String> {
+pub(crate) fn apply_edit(
+    content: &str,
+    old: &str,
+    new: &str,
+    replace_all: bool,
+) -> Result<String, String> {
     if old.is_empty() {
         return Err("old 不能为空；新建文件请用 write_file".into());
     }
@@ -706,9 +859,17 @@ pub(crate) fn diff_stats(old: &str, new: &str) -> (usize, usize) {
 }
 
 /// New content a write / edit would produce, plus the current one (`None` = new file).
-fn planned_change(scope: &Scope, tool: &str, args: &Value) -> Result<(PathBuf, Option<String>, String), String> {
+fn planned_change(
+    scope: &Scope,
+    tool: &str,
+    args: &Value,
+) -> Result<(PathBuf, Option<String>, String), String> {
     let path = scope.resolve(&arg_str(args, "path"))?;
-    let current = if path.is_file() { Some(read_text(&path)?) } else { None };
+    let current = if path.is_file() {
+        Some(scope.scoped_text(&path)?)
+    } else {
+        None
+    };
     let next = match tool {
         "write_file" => {
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
@@ -739,13 +900,21 @@ pub(crate) fn change_preview(scope: &Scope, tool: &str, args: &Value) -> Option<
     })
 }
 
-pub(crate) fn write_or_edit(scope: &Scope, tool: &str, args: &Value, protected: &Protected) -> Result<String, String> {
+pub(crate) fn write_or_edit(
+    scope: &Scope,
+    tool: &str,
+    args: &Value,
+    protected: &Protected,
+) -> Result<String, String> {
     let (path, current, next) = planned_change(scope, tool, args)?;
     if let Some(reason) = protected.check(&path, false) {
         return Err(reason);
     }
     // Rewriting conflict markers is resolving the conflict, which is the user's call.
-    if current.as_deref().is_some_and(crate::git_merge::has_conflict_markers) {
+    if current
+        .as_deref()
+        .is_some_and(crate::git_merge::has_conflict_markers)
+    {
         return Err(format!(
             "{} 里有未解决的冲突标记（<<<<<<< / >>>>>>>），没有修改。请告诉用户在 Git 管理 → 提交页解决冲突。",
             scope.show(&path)
@@ -756,11 +925,19 @@ pub(crate) fn write_or_edit(scope: &Scope, tool: &str, args: &Value, protected: 
     }
     std::fs::write(&path, &next).map_err(|e| e.to_string())?;
     let (add, del) = diff_stats(current.as_deref().unwrap_or(""), &next);
-    let verb = if current.is_some() { "已修改" } else { "已新建" };
+    let verb = if current.is_some() {
+        "已修改"
+    } else {
+        "已新建"
+    };
     Ok(format!("{verb} {}（+{add} −{del} 行）", scope.show(&path)))
 }
 
-pub(crate) fn delete_path(scope: &Scope, args: &Value, protected: &Protected) -> Result<String, String> {
+pub(crate) fn delete_path(
+    scope: &Scope,
+    args: &Value,
+    protected: &Protected,
+) -> Result<String, String> {
     let path = scope.resolve(&arg_str(args, "path"))?;
     if !path.exists() {
         return Err("路径不存在".into());
@@ -775,7 +952,11 @@ pub(crate) fn delete_path(scope: &Scope, args: &Value, protected: &Protected) ->
     Ok(format!("已移到回收站：{}", scope.show(&path)))
 }
 
-pub(crate) fn move_path(scope: &Scope, args: &Value, protected: &Protected) -> Result<String, String> {
+pub(crate) fn move_path(
+    scope: &Scope,
+    args: &Value,
+    protected: &Protected,
+) -> Result<String, String> {
     let from = scope.resolve(&arg_str(args, "from"))?;
     let to = scope.resolve(&arg_str(args, "to"))?;
     if !from.exists() {
@@ -792,15 +973,21 @@ pub(crate) fn move_path(scope: &Scope, args: &Value, protected: &Protected) -> R
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::rename(&from, &to).map_err(|e| format!("移动失败（跨磁盘移动请先复制再删除）: {e}"))?;
-    Ok(format!("已移动 {} → {}", scope.show(&from), scope.show(&to)))
+    std::fs::rename(&from, &to)
+        .map_err(|e| format!("移动失败（跨磁盘移动请先复制再删除）: {e}"))?;
+    Ok(format!(
+        "已移动 {} → {}",
+        scope.show(&from),
+        scope.show(&to)
+    ))
 }
 
 #[cfg(windows)]
 fn to_recycle_bin(path: &Path) -> Result<(), String> {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE,
+        SHFILEOPSTRUCTW,
     };
     // pFrom is a list of paths terminated by an extra NUL.
     let mut from: Vec<u16> = path.display().to_string().encode_utf16().collect();
@@ -832,10 +1019,19 @@ mod tests {
     #[test]
     fn resolve_free_folds_dots_and_keeps_roots() {
         let base = PathBuf::from("C:\\work\\repo");
-        assert_eq!(resolve_free(&base, "src\\a.ts"), PathBuf::from("C:\\work\\repo\\src\\a.ts"));
-        assert_eq!(resolve_free(&base, "..\\other"), PathBuf::from("C:\\work\\other"));
+        assert_eq!(
+            resolve_free(&base, "src\\a.ts"),
+            PathBuf::from("C:\\work\\repo\\src\\a.ts")
+        );
+        assert_eq!(
+            resolve_free(&base, "..\\other"),
+            PathBuf::from("C:\\work\\other")
+        );
         assert_eq!(resolve_free(&base, "D:\\x\\..\\y"), PathBuf::from("D:\\y"));
-        assert_eq!(resolve_free(&base, "C:\\..\\..\\Windows"), PathBuf::from("C:\\Windows"));
+        assert_eq!(
+            resolve_free(&base, "C:\\..\\..\\Windows"),
+            PathBuf::from("C:\\Windows")
+        );
         assert_eq!(resolve_free(&base, ""), base);
     }
 
@@ -851,7 +1047,10 @@ mod tests {
         assert!(scope.resolve("C:\\Windows\\win.ini").is_err());
         assert!(Scope::new(None, false).resolve("a.txt").is_err());
         let anywhere = Scope::new(Some(canon.clone()), true);
-        assert_eq!(anywhere.resolve("C:\\Windows\\win.ini").unwrap(), PathBuf::from("C:\\Windows\\win.ini"));
+        assert_eq!(
+            anywhere.resolve("C:\\Windows\\win.ini").unwrap(),
+            PathBuf::from("C:\\Windows\\win.ini")
+        );
         assert_eq!(anywhere.show(&canon.join("src").join("a.ts")), "src/a.ts");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -859,19 +1058,32 @@ mod tests {
     #[test]
     fn protected_paths_block_system_and_roots() {
         let p = Protected {
-            trees: vec![PathBuf::from("C:\\Windows"), PathBuf::from("C:\\Program Files")],
+            trees: vec![
+                PathBuf::from("C:\\Windows"),
+                PathBuf::from("C:\\Program Files"),
+            ],
             command_trees: vec![PathBuf::from("C:\\Windows")],
             exact: vec![PathBuf::from("C:\\Users\\me")],
         };
-        assert!(p.check(Path::new("C:\\Windows\\System32\\drivers\\etc\\x"), false).is_some());
-        assert!(p.check(Path::new("c:/program files/app/a.dll"), false).is_some());
+        assert!(p
+            .check(Path::new("C:\\Windows\\System32\\drivers\\etc\\x"), false)
+            .is_some());
+        assert!(p
+            .check(Path::new("c:/program files/app/a.dll"), false)
+            .is_some());
         assert!(p.check(Path::new("C:\\WindowsApps\\a"), false).is_none());
         assert!(p.check(Path::new("C:\\Users\\me"), true).is_some());
         assert!(p.check(Path::new("C:\\Users\\me"), false).is_none());
-        assert!(p.check(Path::new("C:\\Users\\me\\Desktop\\a.txt"), true).is_none());
+        assert!(p
+            .check(Path::new("C:\\Users\\me\\Desktop\\a.txt"), true)
+            .is_none());
         assert!(p.check(Path::new("D:\\"), true).is_some());
-        assert!(p.check(Path::new("D:\\repo\\.git\\MERGE_HEAD"), false).is_some());
-        assert!(p.check(Path::new("D:\\repo\\.github\\ci.yml"), false).is_none());
+        assert!(p
+            .check(Path::new("D:\\repo\\.git\\MERGE_HEAD"), false)
+            .is_some());
+        assert!(p
+            .check(Path::new("D:\\repo\\.github\\ci.yml"), false)
+            .is_none());
     }
 
     /// 设备前缀 / UNC / 尾随点不能靠字面比较绕过；shell 走同一道闸门。
@@ -882,27 +1094,41 @@ mod tests {
             command_trees: vec![PathBuf::from("C:\\Windows")],
             exact: vec![PathBuf::from("C:\\Users\\me")],
         };
-        assert!(p.check(Path::new(r"\\?\C:\Windows\System32\a.dll"), false).is_some());
+        assert!(p
+            .check(Path::new(r"\\?\C:\Windows\System32\a.dll"), false)
+            .is_some());
         assert!(p.check(Path::new(r"\\.\C:\Windows\a"), false).is_some());
         assert!(p.check(Path::new("C:\\Windows.\\a"), false).is_some());
         // UNC 不碰网络也能当场拒（canonicalize 会卡住）
         assert!(p.check(Path::new(r"\\srv\share\a"), false).is_some());
 
         let cwd = PathBuf::from("D:\\repo");
-        assert!(p.command_write_guard("copy a.exe C:\\Windows\\x.exe", &cwd).is_some());
-        assert!(p.command_write_guard("echo x > C:\\Windows\\x", &cwd).is_some());
-        assert!(p.command_write_guard("copy a %SystemRoot%\\x", &cwd).is_some());
-        assert!(p.command_write_guard(r"copy a \\srv\share\x", &cwd).is_some());
+        assert!(p
+            .command_write_guard("copy a.exe C:\\Windows\\x.exe", &cwd)
+            .is_some());
+        assert!(p
+            .command_write_guard("echo x > C:\\Windows\\x", &cwd)
+            .is_some());
+        assert!(p
+            .command_write_guard("copy a %SystemRoot%\\x", &cwd)
+            .is_some());
+        assert!(p
+            .command_write_guard(r"copy a \\srv\share\x", &cwd)
+            .is_some());
         // 正常命令不误伤：Program Files 里的工具照常跑
         assert!(p.command_write_guard("git status", &cwd).is_none());
         assert!(p.command_write_guard("npm run build", &cwd).is_none());
-        assert!(p.command_write_guard("\"C:\\Program Files\\nodejs\\npm.cmd\" test", &cwd).is_none());
+        assert!(p
+            .command_write_guard("\"C:\\Program Files\\nodejs\\npm.cmd\" test", &cwd)
+            .is_none());
     }
 
     #[test]
     fn edit_requires_a_unique_match() {
         assert_eq!(apply_edit("a b a", "b", "c", false).unwrap(), "a c a");
-        assert!(apply_edit("a b a", "a", "c", false).unwrap_err().contains("2 处"));
+        assert!(apply_edit("a b a", "a", "c", false)
+            .unwrap_err()
+            .contains("2 处"));
         assert_eq!(apply_edit("a b a", "a", "c", true).unwrap(), "c b c");
         assert!(apply_edit("abc", "x", "y", false).is_err());
         assert!(apply_edit("abc", "", "y", false).is_err());
@@ -939,16 +1165,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let scope = Scope::new(Some(root.canonicalize().unwrap()), false);
-        let none = Protected { trees: vec![], command_trees: vec![], exact: vec![] };
-        let msg = write_or_edit(&scope, "write_file", &json!({ "path": "n/a.txt", "content": "x\ny\n" }), &none).unwrap();
+        let none = Protected {
+            trees: vec![],
+            command_trees: vec![],
+            exact: vec![],
+        };
+        let msg = write_or_edit(
+            &scope,
+            "write_file",
+            &json!({ "path": "n/a.txt", "content": "x\ny\n" }),
+            &none,
+        )
+        .unwrap();
         assert!(msg.contains("已新建") && msg.contains("+2"));
-        let preview = change_preview(&scope, "edit_file", &json!({ "path": "n/a.txt", "old": "y", "new": "z" })).unwrap();
+        let preview = change_preview(
+            &scope,
+            "edit_file",
+            &json!({ "path": "n/a.txt", "old": "y", "new": "z" }),
+        )
+        .unwrap();
         assert!(preview.contains("-y") && preview.contains("+z"));
-        write_or_edit(&scope, "edit_file", &json!({ "path": "n/a.txt", "old": "y", "new": "z" }), &none).unwrap();
-        assert!(read_file(&scope, &json!({ "path": "n/a.txt" })).unwrap().contains("     2|z"));
-        assert!(grep(&scope, &json!({ "pattern": "^z$", "regex": true }), "t").unwrap().contains("n/a.txt:2"));
-        assert!(find_files(&scope, &json!({ "pattern": "*.txt" }), "t").unwrap().contains("n/a.txt"));
-        move_path(&scope, &json!({ "from": "n/a.txt", "to": "n/b.txt" }), &none).unwrap();
+        write_or_edit(
+            &scope,
+            "edit_file",
+            &json!({ "path": "n/a.txt", "old": "y", "new": "z" }),
+            &none,
+        )
+        .unwrap();
+        assert!(read_file(&scope, &json!({ "path": "n/a.txt" }))
+            .unwrap()
+            .contains("     2|z"));
+        assert!(
+            grep(&scope, &json!({ "pattern": "^z$", "regex": true }), "t")
+                .unwrap()
+                .contains("n/a.txt:2")
+        );
+        assert!(find_files(&scope, &json!({ "pattern": "*.txt" }), "t")
+            .unwrap()
+            .contains("n/a.txt"));
+        move_path(
+            &scope,
+            &json!({ "from": "n/a.txt", "to": "n/b.txt" }),
+            &none,
+        )
+        .unwrap();
         assert!(root.join("n").join("b.txt").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -970,7 +1230,12 @@ mod tests {
         // .gitignore 里的目录不再被搜到
         assert!(!files.contains("generated/b.rs"), "{files}");
         // 两种口径都能回来：no_ignore 关掉过滤
-        let all = find_files(&scope, &json!({ "pattern": "**/*.rs", "no_ignore": true }), "t").unwrap();
+        let all = find_files(
+            &scope,
+            &json!({ "pattern": "**/*.rs", "no_ignore": true }),
+            "t",
+        )
+        .unwrap();
         assert!(all.contains("generated/b.rs"), "{all}");
         // 硬编码跳过表仍然兜底（node_modules 不在 .gitignore 里）
         assert!(!all.contains("c.js"), "{all}");
@@ -987,9 +1252,19 @@ mod tests {
         let scope = Scope::new(Some(root.canonicalize().unwrap()), false);
         let content = grep(&scope, &json!({ "pattern": "needle" }), "t").unwrap();
         assert!(content.contains("a.txt:3: needle here"), "{content}");
-        let files = grep(&scope, &json!({ "pattern": "needle", "mode": "files" }), "t").unwrap();
+        let files = grep(
+            &scope,
+            &json!({ "pattern": "needle", "mode": "files" }),
+            "t",
+        )
+        .unwrap();
         assert_eq!(files.trim(), "a.txt");
-        let counts = grep(&scope, &json!({ "pattern": "needle", "mode": "count" }), "t").unwrap();
+        let counts = grep(
+            &scope,
+            &json!({ "pattern": "needle", "mode": "count" }),
+            "t",
+        )
+        .unwrap();
         assert_eq!(counts.trim(), "a.txt: 1");
         // context 带前后行，匹配行用 `:`、上下文行用 `-`
         let ctx = grep(&scope, &json!({ "pattern": "needle", "context": 1 }), "t").unwrap();
@@ -998,7 +1273,12 @@ mod tests {
         assert!(ctx.contains("a.txt-4- four"), "{ctx}");
         assert!(!ctx.contains("a.txt-1- one"), "{ctx}");
         // max 生效并如实告知
-        let capped = grep(&scope, &json!({ "pattern": "e", "regex": true, "max": 1 }), "t").unwrap();
+        let capped = grep(
+            &scope,
+            &json!({ "pattern": "e", "regex": true, "max": 1 }),
+            "t",
+        )
+        .unwrap();
         assert!(capped.contains("到上限"), "{capped}");
         let _ = std::fs::remove_dir_all(&root);
     }

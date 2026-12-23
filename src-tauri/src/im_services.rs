@@ -121,23 +121,49 @@ pub(crate) fn enabled_skill_block(workspace: &Value, profile: &Value, repo: &str
 
 /// The desktop indexes the same skill catalog while preserving project hooks,
 /// context and file-specific metadata. Disabled center preferences apply here too.
-pub(crate) fn apply_catalog_skills(workspace: Option<&Value>, root: Option<&Path>, config: &mut crate::harness_config::HarnessConfig) {
-    let existing=std::mem::take(&mut config.skills);
-    config.skills=list_skills(workspace,root.and_then(Path::to_str)).into_iter().filter(|skill|skill.enabled).map(|skill| {
-        let original=existing.iter().find(|entry|entry.name==skill.name && Some(entry.path.as_str())==skill.path.as_deref());
-        crate::harness_config::SkillEntry {
-            name:skill.name,description:skill.description,when_to_use:original.map(|s|s.when_to_use.clone()).unwrap_or_default(),
-            allowed_tools:skill.allowed_tools,mode:original.map(|s|s.mode.clone()).unwrap_or_default(),path:skill.path.unwrap_or_default(),scope:skill.source,
-            body:skill.body.chars().take(crate::harness_config::SKILL_CAP).collect(),
-        }
-    }).collect();
+pub(crate) fn apply_catalog_skills(
+    workspace: Option<&Value>,
+    root: Option<&Path>,
+    config: &mut crate::harness_config::HarnessConfig,
+) {
+    let existing = std::mem::take(&mut config.skills);
+    config.skills = list_skills(workspace, root.and_then(Path::to_str))
+        .into_iter()
+        .filter(|skill| skill.enabled)
+        .map(|skill| {
+            let original = existing.iter().find(|entry| {
+                entry.name == skill.name && Some(entry.path.as_str()) == skill.path.as_deref()
+            });
+            crate::harness_config::SkillEntry {
+                name: skill.name,
+                description: skill.description,
+                when_to_use: original.map(|s| s.when_to_use.clone()).unwrap_or_default(),
+                allowed_tools: skill.allowed_tools,
+                mode: original.map(|s| s.mode.clone()).unwrap_or_default(),
+                path: skill.path.unwrap_or_default(),
+                scope: skill.source,
+                body: skill
+                    .body
+                    .chars()
+                    .take(crate::harness_config::SKILL_CAP)
+                    .collect(),
+            }
+        })
+        .collect();
 }
 
-pub(crate) fn apply_shared_skills(app: &tauri::AppHandle, root: Option<&Path>, config: &mut crate::harness_config::HarnessConfig) -> Result<(),String> {
-    let state=app.state::<crate::DbState>();
-    let conn=state.conn.lock().map_err(|_|"技能配置数据库锁不可用".to_string())?;
-    let workspace=crate::im_workspace::load(&conn)?;
-    apply_catalog_skills(workspace.as_ref(),root,config);
+pub(crate) fn apply_shared_skills(
+    app: &tauri::AppHandle,
+    root: Option<&Path>,
+    config: &mut crate::harness_config::HarnessConfig,
+) -> Result<(), String> {
+    let state = app.state::<crate::DbState>();
+    let conn = state
+        .conn
+        .lock()
+        .map_err(|_| "技能配置数据库锁不可用".to_string())?;
+    let workspace = crate::im_workspace::load(&conn)?;
+    apply_catalog_skills(workspace.as_ref(), root, config);
     Ok(())
 }
 
@@ -247,11 +273,15 @@ pub(crate) fn save_file_skill_in_scope(
     let layer = if skill.source == "global" {
         crate::harness_config::global_dir()
     } else {
-        let root = workspace_path.into_iter().chain(workspace["profiles"]
-            .as_array()
+        let root = workspace_path
             .into_iter()
-            .flatten()
-            .filter_map(|p| p["config"]["repoPath"].as_str()))
+            .chain(
+                workspace["profiles"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p["config"]["repoPath"].as_str()),
+            )
             .map(|p| Path::new(p).join(crate::harness_config::PROJECT_DIR))
             .find(|layer| {
                 std::fs::canonicalize(layer.join("skills"))
@@ -346,7 +376,7 @@ pub(crate) async fn start_task(
     if session.len() > 256 {
         return Err("会话 id 过长".into());
     }
-    let origin = serde_json::to_string(&(&req.profile_id, &session)).map_err(|e|e.to_string())?;
+    let origin = serde_json::to_string(&(&req.profile_id, &session)).map_err(|e| e.to_string())?;
     let run_id = crate::im_runtime::start_task(app.clone(), config, req.text, origin).await?;
     Ok(json!({"runId":run_id,"state":"running","text":"","profileId":req.profile_id}))
 }
@@ -427,12 +457,15 @@ mod tests {
     use super::*;
     #[test]
     fn desktop_catalog_uses_shared_custom_and_omits_disabled_builtins() {
-        let workspace=json!({"skills":[{"name":"document-research","source":"builtin","enabled":false,"body":"ignored"},{"name":"custom-doc","source":"custom","description":"shared","enabled":true,"body":"shared full body","allowedTools":["read_file"]}]});
-        let mut config=crate::harness_config::HarnessConfig::default();
-        apply_catalog_skills(Some(&workspace),None,&mut config);
+        let workspace = json!({"skills":[{"name":"document-research","source":"builtin","enabled":false,"body":"ignored"},{"name":"custom-doc","source":"custom","description":"shared","enabled":true,"body":"shared full body","allowedTools":["read_file"]}]});
+        let mut config = crate::harness_config::HarnessConfig::default();
+        apply_catalog_skills(Some(&workspace), None, &mut config);
         assert!(config.skill("document-research").is_none());
-        assert_eq!(config.skill("custom-doc").unwrap().body,"shared full body");
-        assert_eq!(config.skill("custom-doc").unwrap().allowed_tools,vec!["read_file"]);
+        assert_eq!(config.skill("custom-doc").unwrap().body, "shared full body");
+        assert_eq!(
+            config.skill("custom-doc").unwrap().allowed_tools,
+            vec!["read_file"]
+        );
     }
     #[test]
     fn enabled_skill_block_uses_workspace_toggles() {
@@ -446,14 +479,23 @@ mod tests {
 
     #[test]
     fn enabled_skill_layout_separates_sections_without_heading_body_gaps() {
-        let body="第一行\n\n技能正文内部空行保留";
-        let workspace=json!({"skills":[{"name":"layout-a","description":"a","body":body,"source":"custom","enabled":true},{"name":"layout-b","description":"b","body":"第二个技能正文","source":"custom","enabled":true}]});
-        let profile=json!({"skillNames":["layout-a","layout-b"]});
-        let block=enabled_skill_block(&workspace,&profile,"");
-        assert!(block.starts_with("\n\n【本能力方案启用的技能】\n### 技能 layout-a · custom\n第一行"),"{block}");
+        let body = "第一行\n\n技能正文内部空行保留";
+        let workspace = json!({"skills":[{"name":"layout-a","description":"a","body":body,"source":"custom","enabled":true},{"name":"layout-b","description":"b","body":"第二个技能正文","source":"custom","enabled":true}]});
+        let profile = json!({"skillNames":["layout-a","layout-b"]});
+        let block = enabled_skill_block(&workspace, &profile, "");
+        assert!(
+            block.starts_with("\n\n【本能力方案启用的技能】\n### 技能 layout-a · custom\n第一行"),
+            "{block}"
+        );
         assert!(block.contains(body));
-        assert!(block.contains("保留\n\n### 技能 layout-b · custom\n第二个技能正文"),"{block}");
-        assert!(!block.ends_with('\n'),"host block must not add a trailing empty paragraph");
+        assert!(
+            block.contains("保留\n\n### 技能 layout-b · custom\n第二个技能正文"),
+            "{block}"
+        );
+        assert!(
+            !block.ends_with('\n'),
+            "host block must not add a trailing empty paragraph"
+        );
     }
     #[test]
     fn file_skill_edits_are_canonical_scoped_and_preserve_metadata_and_full_body() {

@@ -22,8 +22,34 @@ const MAX_REDIRECTS: usize = 3;
 const RAW_TEXT: &[&str] = &["script", "style", "noscript", "template", "svg"];
 /// Elements that end a line of prose.
 const BLOCK: &[&str] = &[
-    "p", "div", "br", "li", "tr", "td", "th", "section", "article", "header", "footer", "main", "nav", "pre",
-    "blockquote", "table", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "ul", "ol", "dl", "dt", "dd",
+    "p",
+    "div",
+    "br",
+    "li",
+    "tr",
+    "td",
+    "th",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "main",
+    "nav",
+    "pre",
+    "blockquote",
+    "table",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "ul",
+    "ol",
+    "dl",
+    "dt",
+    "dd",
 ];
 
 /// Percent-free, structure-free text of an HTML document.
@@ -92,7 +118,11 @@ fn tidy(text: &str) -> String {
         let line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
         if line.is_empty() {
             // 最多留一个空行，防止代码块之间被压成一坨
-            if lines.last().map(|l: &String| !l.is_empty()).unwrap_or(false) {
+            if lines
+                .last()
+                .map(|l: &String| !l.is_empty())
+                .unwrap_or(false)
+            {
                 lines.push(String::new());
             }
             continue;
@@ -106,16 +136,28 @@ fn tidy(text: &str) -> String {
 }
 
 fn is_private_host(host: &str) -> bool {
-    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".internal")
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
     {
         return true;
     }
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     match bare.parse::<IpAddr>() {
         Ok(IpAddr::V4(v4)) => {
-            v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast()
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
         }
-        Ok(IpAddr::V6(v6)) => v6.is_loopback() || v6.is_unspecified() || v6.is_unique_local() || v6.is_unicast_link_local(),
+        Ok(IpAddr::V6(v6)) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+        }
         Err(_) => false,
     }
 }
@@ -156,14 +198,18 @@ pub(crate) fn url_allowed_tier(url: &str, allow: &[String], open: bool) -> Resul
         return Ok(());
     }
     if allow.is_empty() {
-        return Err("还没有允许任何域名：先到 设置 → 天玑 → 网页抓取白名单 里加上要访问的域名".into());
+        return Err(
+            "还没有允许任何域名：先到 设置 → 天玑 → 网页抓取白名单 里加上要访问的域名".into(),
+        );
     }
     let ok = allow.iter().any(|entry| {
         let entry = entry.trim().trim_start_matches("*.").to_ascii_lowercase();
         !entry.is_empty() && (host == entry || host.ends_with(&format!(".{entry}")))
     });
     if !ok {
-        return Err(format!("{host} 不在允许的域名列表里（设置 → 天玑 → 网页抓取白名单）"));
+        return Err(format!(
+            "{host} 不在允许的域名列表里（设置 → 天玑 → 网页抓取白名单）"
+        ));
     }
     Ok(())
 }
@@ -202,7 +248,11 @@ pub(crate) async fn web_fetch(url: &str, allow: &[String]) -> Result<String, Str
     web_fetch_tier(url, allow, false).await
 }
 
-pub(crate) async fn web_fetch_tier(url: &str, allow: &[String], open: bool) -> Result<String, String> {
+pub(crate) async fn web_fetch_tier(
+    url: &str,
+    allow: &[String],
+    open: bool,
+) -> Result<String, String> {
     url_allowed_tier(url, allow, open)?;
     let client = reqwest::Client::builder()
         .timeout(TIMEOUT)
@@ -214,7 +264,11 @@ pub(crate) async fn web_fetch_tier(url: &str, allow: &[String], open: bool) -> R
     let mut current = url.trim().to_string();
     let mut hops = 0usize;
     let resp = loop {
-        let resp = client.get(&current).send().await.map_err(|e| format!("请求失败: {e}"))?;
+        let resp = client
+            .get(&current)
+            .send()
+            .await
+            .map_err(|e| format!("请求失败: {e}"))?;
         if !resp.status().is_redirection() {
             break resp;
         }
@@ -229,7 +283,9 @@ pub(crate) async fn web_fetch_tier(url: &str, allow: &[String], open: bool) -> R
         url_allowed_tier(&next, allow, open)?;
         hops += 1;
         if hops > MAX_REDIRECTS {
-            return Err(format!("跳转超过 {MAX_REDIRECTS} 次，放弃（最后目标是 {next}）"));
+            return Err(format!(
+                "跳转超过 {MAX_REDIRECTS} 次，放弃（最后目标是 {next}）"
+            ));
         }
         current = next;
     };
@@ -263,12 +319,17 @@ pub(crate) async fn web_fetch_tier(url: &str, allow: &[String], open: bool) -> R
     let raw = String::from_utf8_lossy(&bytes).to_string();
     let text = if content_type.contains("html") || raw.trim_start().starts_with('<') {
         html_to_text(&raw)
-    } else if content_type.is_empty() || content_type.contains("text") || content_type.contains("json")
+    } else if content_type.is_empty()
+        || content_type.contains("text")
+        || content_type.contains("json")
         || content_type.contains("xml")
     {
         raw
     } else {
-        return Err(format!("这个类型不抓：{}（只抓 html / 纯文本 / json）", content_type));
+        return Err(format!(
+            "这个类型不抓：{}（只抓 html / 纯文本 / json）",
+            content_type
+        ));
     };
     let mut text = text.trim().to_string();
     if text.is_empty() {
@@ -395,7 +456,10 @@ mod tests {
 </body></html>"#;
         let text = html_to_text(html);
         assert!(!text.contains("do not read me"), "{text}");
-        assert!(!text.contains("color:red") && !text.contains("svg text"), "{text}");
+        assert!(
+            !text.contains("color:red") && !text.contains("svg text"),
+            "{text}"
+        );
         assert!(text.contains("标题"));
         assert!(text.contains("第一段 粗体"));
         assert!(text.contains("code <tag>"));
@@ -430,7 +494,14 @@ mod tests {
             "https://localhost:8443/x",
             "https://[::1]/x",
         ] {
-            assert!(url_allowed(blocked, &allow(&["localhost", "127.0.0.1", "10.0.0.5", "192.168.1.1"])).is_err(), "{blocked}");
+            assert!(
+                url_allowed(
+                    blocked,
+                    &allow(&["localhost", "127.0.0.1", "10.0.0.5", "192.168.1.1"])
+                )
+                .is_err(),
+                "{blocked}"
+            );
         }
     }
 
@@ -448,7 +519,10 @@ mod tests {
             Some("https://example.com/a")
         );
         // 根相对：只换路径，保留 authority（含端口）
-        assert_eq!(resolve_location(base, "/a/b").as_deref(), Some("https://docs.rs/a/b"));
+        assert_eq!(
+            resolve_location(base, "/a/b").as_deref(),
+            Some("https://docs.rs/a/b")
+        );
         assert_eq!(
             resolve_location("https://docs.rs:8443/x/y", "/a").as_deref(),
             Some("https://docs.rs:8443/a")

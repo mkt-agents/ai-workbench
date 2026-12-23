@@ -58,77 +58,401 @@ pub(crate) struct ToolDef {
 
 pub(crate) const TOOLS: &[ToolDef] = &[
     // —— 规划 / 子代理 / 界面 ——
-    ToolDef { name: "update_plan", group: ToolGroup::Meta, gate: GateKind::Plan, parallel: false, action: false },
+    ToolDef {
+        name: "update_plan",
+        group: ToolGroup::Meta,
+        gate: GateKind::Plan,
+        parallel: false,
+        action: false,
+    },
     // 计划闸门：plan_first 开启时先只读规划，用户批准后才升档执行。
-    ToolDef { name: "exit_plan_mode", group: ToolGroup::Meta, gate: GateKind::Plan, parallel: false, action: false },
+    ToolDef {
+        name: "exit_plan_mode",
+        group: ToolGroup::Meta,
+        gate: GateKind::Plan,
+        parallel: false,
+        action: false,
+    },
     // 结构化澄清：无副作用，全档放行，但执行时会等用户选答。
-    ToolDef { name: "ask_user", group: ToolGroup::Meta, gate: GateKind::Look, parallel: false, action: false },
-    ToolDef { name: "task", group: ToolGroup::Meta, gate: GateKind::Look, parallel: false, action: false },
-    ToolDef { name: "remember", group: ToolGroup::Meta, gate: GateKind::Change, parallel: false, action: true },
+    ToolDef {
+        name: "ask_user",
+        group: ToolGroup::Meta,
+        gate: GateKind::Look,
+        parallel: false,
+        action: false,
+    },
+    ToolDef {
+        name: "task",
+        group: ToolGroup::Meta,
+        gate: GateKind::Look,
+        parallel: false,
+        action: false,
+    },
+    ToolDef {
+        name: "remember",
+        group: ToolGroup::Meta,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
     // 代码智能（stdio LSP）：不可用时返回结构化错误，不下线工具。
-    ToolDef { name: "lsp", group: ToolGroup::Code, gate: GateKind::Look, parallel: true, action: false },
+    ToolDef {
+        name: "lsp",
+        group: ToolGroup::Code,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
     // —— 文档 / 表格：非代码任务的主力 ——
-    ToolDef { name: "read_document", group: ToolGroup::Doc, gate: GateKind::Look, parallel: true, action: false },
-    ToolDef { name: "read_table", group: ToolGroup::Data, gate: GateKind::Look, parallel: true, action: false },
-    ToolDef { name: "table_query", group: ToolGroup::Data, gate: GateKind::Look, parallel: true, action: false },
-    ToolDef { name: "open_page", group: ToolGroup::Meta, gate: GateKind::Look, parallel: false, action: true },
+    ToolDef {
+        name: "read_document",
+        group: ToolGroup::Doc,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
+    ToolDef {
+        name: "read_table",
+        group: ToolGroup::Data,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
+    ToolDef {
+        name: "table_query",
+        group: ToolGroup::Data,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
+    ToolDef {
+        name: "open_page",
+        group: ToolGroup::Meta,
+        gate: GateKind::Look,
+        parallel: false,
+        action: true,
+    },
     // —— 代码：读 ——
-    ToolDef { name: "read_file", group: ToolGroup::Code, gate: GateKind::Look, parallel: true, action: false },
-    ToolDef { name: "list_dir", group: ToolGroup::Code, gate: GateKind::Look, parallel: true, action: false },
-    ToolDef { name: "find_files", group: ToolGroup::Code, gate: GateKind::Look, parallel: true, action: false },
-    ToolDef { name: "grep", group: ToolGroup::Code, gate: GateKind::Look, parallel: true, action: false },
-    ToolDef { name: "symbols", group: ToolGroup::Code, gate: GateKind::Look, parallel: true, action: false },
+    ToolDef {
+        name: "read_file",
+        group: ToolGroup::Code,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
+    ToolDef {
+        name: "list_dir",
+        group: ToolGroup::Code,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
+    ToolDef {
+        name: "find_files",
+        group: ToolGroup::Code,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
+    ToolDef {
+        name: "grep",
+        group: ToolGroup::Code,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
+    ToolDef {
+        name: "symbols",
+        group: ToolGroup::Code,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
     // 只读 git 查询（log/show/diff/blame…）：文档任务靠它看完整变更。
-    ToolDef { name: "git_read", group: ToolGroup::Code, gate: GateKind::Look, parallel: true, action: false },
+    ToolDef {
+        name: "git_read",
+        group: ToolGroup::Code,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
     // —— 代码：写 ——
-    ToolDef { name: "write_file", group: ToolGroup::Code, gate: GateKind::Write, parallel: false, action: true },
-    ToolDef { name: "edit_file", group: ToolGroup::Code, gate: GateKind::Write, parallel: false, action: true },
-    ToolDef { name: "delete_path", group: ToolGroup::Code, gate: GateKind::Change, parallel: false, action: true },
-    ToolDef { name: "move_path", group: ToolGroup::Code, gate: GateKind::Change, parallel: false, action: true },
+    ToolDef {
+        name: "write_file",
+        group: ToolGroup::Code,
+        gate: GateKind::Write,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "edit_file",
+        group: ToolGroup::Code,
+        gate: GateKind::Write,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "delete_path",
+        group: ToolGroup::Code,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "move_path",
+        group: ToolGroup::Code,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
     // —— 命令 / 后台进程 ——
-    ToolDef { name: "run_command", group: ToolGroup::Code, gate: GateKind::Command, parallel: false, action: true },
-    ToolDef { name: "start_process", group: ToolGroup::Code, gate: GateKind::Command, parallel: false, action: true },
-    ToolDef { name: "process_output", group: ToolGroup::Code, gate: GateKind::Look, parallel: false, action: false },
-    ToolDef { name: "stop_process", group: ToolGroup::Code, gate: GateKind::Change, parallel: false, action: true },
+    ToolDef {
+        name: "run_command",
+        group: ToolGroup::Code,
+        gate: GateKind::Command,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "start_process",
+        group: ToolGroup::Code,
+        gate: GateKind::Command,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "process_output",
+        group: ToolGroup::Code,
+        gate: GateKind::Look,
+        parallel: false,
+        action: false,
+    },
+    ToolDef {
+        name: "stop_process",
+        group: ToolGroup::Code,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
     // —— 网页 ——
-    ToolDef { name: "web_fetch", group: ToolGroup::Web, gate: GateKind::Sensitive, parallel: false, action: true },
+    ToolDef {
+        name: "web_fetch",
+        group: ToolGroup::Web,
+        gate: GateKind::Sensitive,
+        parallel: false,
+        action: true,
+    },
     // 仅当用户配置了搜索 API 时才下发（见 agent_policy::offered_tools / AgentRunRequest）。
-    ToolDef { name: "web_search", group: ToolGroup::Web, gate: GateKind::Sensitive, parallel: false, action: true },
+    ToolDef {
+        name: "web_search",
+        group: ToolGroup::Web,
+        gate: GateKind::Sensitive,
+        parallel: false,
+        action: true,
+    },
     // MCP resources（有启用的 MCP 服务时才有意义；agent.rs 在 attach 后追加下发）
-    ToolDef { name: "list_mcp_resources", group: ToolGroup::Meta, gate: GateKind::Look, parallel: false, action: false },
-    ToolDef { name: "read_mcp_resource", group: ToolGroup::Meta, gate: GateKind::Look, parallel: false, action: false },
+    ToolDef {
+        name: "list_mcp_resources",
+        group: ToolGroup::Meta,
+        gate: GateKind::Look,
+        parallel: false,
+        action: false,
+    },
+    ToolDef {
+        name: "read_mcp_resource",
+        group: ToolGroup::Meta,
+        gate: GateKind::Look,
+        parallel: false,
+        action: false,
+    },
     // —— 系统 ——
-    ToolDef { name: "launch_app", group: ToolGroup::System, gate: GateKind::Change, parallel: false, action: true },
-    ToolDef { name: "open_target", group: ToolGroup::System, gate: GateKind::Change, parallel: false, action: true },
-    ToolDef { name: "clipboard_read", group: ToolGroup::System, gate: GateKind::Sensitive, parallel: false, action: true },
-    ToolDef { name: "clipboard_write", group: ToolGroup::System, gate: GateKind::Change, parallel: false, action: true },
-    ToolDef { name: "list_processes", group: ToolGroup::System, gate: GateKind::Look, parallel: false, action: false },
-    ToolDef { name: "kill_process", group: ToolGroup::System, gate: GateKind::Change, parallel: false, action: true },
-    ToolDef { name: "find_port", group: ToolGroup::System, gate: GateKind::Look, parallel: false, action: false },
-    ToolDef { name: "kill_port", group: ToolGroup::System, gate: GateKind::Change, parallel: false, action: true },
-    ToolDef { name: "hosts", group: ToolGroup::System, gate: GateKind::Workbench, parallel: false, action: true },
-    ToolDef { name: "tunnel", group: ToolGroup::System, gate: GateKind::Workbench, parallel: false, action: true },
-    ToolDef { name: "runtime", group: ToolGroup::System, gate: GateKind::Workbench, parallel: false, action: true },
+    ToolDef {
+        name: "launch_app",
+        group: ToolGroup::System,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "open_target",
+        group: ToolGroup::System,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "clipboard_read",
+        group: ToolGroup::System,
+        gate: GateKind::Sensitive,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "clipboard_write",
+        group: ToolGroup::System,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "list_processes",
+        group: ToolGroup::System,
+        gate: GateKind::Look,
+        parallel: false,
+        action: false,
+    },
+    ToolDef {
+        name: "kill_process",
+        group: ToolGroup::System,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "find_port",
+        group: ToolGroup::System,
+        gate: GateKind::Look,
+        parallel: false,
+        action: false,
+    },
+    ToolDef {
+        name: "kill_port",
+        group: ToolGroup::System,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "hosts",
+        group: ToolGroup::System,
+        gate: GateKind::Workbench,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "tunnel",
+        group: ToolGroup::System,
+        gate: GateKind::Workbench,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "runtime",
+        group: ToolGroup::System,
+        gate: GateKind::Workbench,
+        parallel: false,
+        action: true,
+    },
     // —— 操作电脑（完全权限 + 看图） ——
-    ToolDef { name: "screenshot", group: ToolGroup::System, gate: GateKind::Computer, parallel: false, action: false },
-    ToolDef { name: "mouse", group: ToolGroup::System, gate: GateKind::Computer, parallel: false, action: true },
-    ToolDef { name: "keyboard", group: ToolGroup::System, gate: GateKind::Computer, parallel: false, action: true },
-    ToolDef { name: "wait", group: ToolGroup::System, gate: GateKind::Computer, parallel: false, action: false },
+    ToolDef {
+        name: "screenshot",
+        group: ToolGroup::System,
+        gate: GateKind::Computer,
+        parallel: false,
+        action: false,
+    },
+    ToolDef {
+        name: "mouse",
+        group: ToolGroup::System,
+        gate: GateKind::Computer,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "keyboard",
+        group: ToolGroup::System,
+        gate: GateKind::Computer,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "wait",
+        group: ToolGroup::System,
+        gate: GateKind::Computer,
+        parallel: false,
+        action: false,
+    },
     // —— 企微业务（复用机器人 Bot ID/Secret，走 Open API；只读查询不占动作步）——
-    ToolDef { name: "wecom_doc_list", group: ToolGroup::Doc, gate: GateKind::Look, parallel: true, action: false },
-    ToolDef { name: "wecom_doc_read", group: ToolGroup::Doc, gate: GateKind::Look, parallel: true, action: false },
-    ToolDef { name: "wecom_doc_create", group: ToolGroup::Doc, gate: GateKind::Change, parallel: false, action: true },
-    ToolDef { name: "wecom_calendar_list", group: ToolGroup::Doc, gate: GateKind::Look, parallel: true, action: false },
-    ToolDef { name: "wecom_calendar_create", group: ToolGroup::Doc, gate: GateKind::Change, parallel: false, action: true },
-    ToolDef { name: "wecom_sheet_list", group: ToolGroup::Data, gate: GateKind::Look, parallel: true, action: false },
-    ToolDef { name: "wecom_sheet_create", group: ToolGroup::Data, gate: GateKind::Change, parallel: false, action: true },
-    ToolDef { name: "wecom_sheet_add_row", group: ToolGroup::Data, gate: GateKind::Change, parallel: false, action: true },
+    ToolDef {
+        name: "wecom_doc_list",
+        group: ToolGroup::Doc,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
+    ToolDef {
+        name: "wecom_doc_read",
+        group: ToolGroup::Doc,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
+    ToolDef {
+        name: "wecom_doc_create",
+        group: ToolGroup::Doc,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "wecom_calendar_list",
+        group: ToolGroup::Doc,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
+    ToolDef {
+        name: "wecom_calendar_create",
+        group: ToolGroup::Doc,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "wecom_sheet_list",
+        group: ToolGroup::Data,
+        gate: GateKind::Look,
+        parallel: true,
+        action: false,
+    },
+    ToolDef {
+        name: "wecom_sheet_create",
+        group: ToolGroup::Data,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "wecom_sheet_add_row",
+        group: ToolGroup::Data,
+        gate: GateKind::Change,
+        parallel: false,
+        action: true,
+    },
     // —— 企微出站富媒体：把本地生成的图片/文件发回当前企微对话 ——
     // 发出去就是数据外发（可能是任意本地文件），按 Sensitive 处理：只读 / 编辑档先问。
-    ToolDef { name: "wecom_send_image", group: ToolGroup::Doc, gate: GateKind::Sensitive, parallel: false, action: true },
-    ToolDef { name: "wecom_send_file", group: ToolGroup::Doc, gate: GateKind::Sensitive, parallel: false, action: true },
+    ToolDef {
+        name: "wecom_send_image",
+        group: ToolGroup::Doc,
+        gate: GateKind::Sensitive,
+        parallel: false,
+        action: true,
+    },
+    ToolDef {
+        name: "wecom_send_file",
+        group: ToolGroup::Doc,
+        gate: GateKind::Sensitive,
+        parallel: false,
+        action: true,
+    },
     // —— SkyWalking 只读查询：排查线上问题取日志/调用链（地址来自企微渠道配置，空则不下发）——
-    ToolDef { name: "skywalking_query", group: ToolGroup::Doc, gate: GateKind::Look, parallel: false, action: false },
+    ToolDef {
+        name: "skywalking_query",
+        group: ToolGroup::Doc,
+        gate: GateKind::Look,
+        parallel: false,
+        action: false,
+    },
 ];
 
 pub(crate) fn get(name: &str) -> Option<&'static ToolDef> {
@@ -159,7 +483,10 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
 }
 
 pub(crate) fn by_gate(kind: GateKind) -> impl Iterator<Item = &'static str> {
-    TOOLS.iter().filter(move |tool| tool.gate == kind).map(|tool| tool.name)
+    TOOLS
+        .iter()
+        .filter(move |tool| tool.gate == kind)
+        .map(|tool| tool.name)
 }
 
 /// `plan_first` 锁定阶段只保留只读 / 计划 / 提问；写、命令、MCP、系统变更一律等 `exit_plan_mode`。
@@ -198,8 +525,10 @@ pub(crate) fn mode_allows(mode: &str, tool: &str) -> bool {
         "chat" => def.gate == GateKind::Change && def.group == ToolGroup::Meta,
         // run_command 例外：文档/数据轨偶尔要 pandoc、python 一类只读管道，闸门仍走 Ask。
         "doc" | "data" => {
-            matches!(def.group, ToolGroup::Doc | ToolGroup::Data | ToolGroup::Meta | ToolGroup::Web)
-                || tool == "run_command"
+            matches!(
+                def.group,
+                ToolGroup::Doc | ToolGroup::Data | ToolGroup::Meta | ToolGroup::Web
+            ) || tool == "run_command"
         }
         "research" => matches!(def.group, ToolGroup::Web | ToolGroup::Meta),
         "ops" => matches!(def.group, ToolGroup::System | ToolGroup::Meta),
@@ -239,11 +568,19 @@ mod tests {
         for tool in TOOLS {
             if tool.parallel {
                 assert!(
-                    matches!(tool.group, ToolGroup::Code | ToolGroup::Doc | ToolGroup::Data),
+                    matches!(
+                        tool.group,
+                        ToolGroup::Code | ToolGroup::Doc | ToolGroup::Data
+                    ),
                     "{} 不是读取类工具",
                     tool.name
                 );
-                assert_eq!(tool.gate, GateKind::Look, "{} 会改东西，不能并发预取", tool.name);
+                assert_eq!(
+                    tool.gate,
+                    GateKind::Look,
+                    "{} 会改东西，不能并发预取",
+                    tool.name
+                );
             }
         }
     }

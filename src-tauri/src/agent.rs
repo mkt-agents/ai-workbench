@@ -13,8 +13,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent_fs::{arg_str, Protected, Scope};
 use crate::agent_policy::{
-    action_kind, deny_reason, filter_specs, offered_tools, parse_review_verdict, policy_text, tool_gate,
-    Gate, Permission, Reach, REVIEW_SYSTEM,
+    action_kind, deny_reason, filter_specs, offered_tools, parse_review_verdict, policy_text,
+    tool_gate, Gate, Permission, Reach, REVIEW_SYSTEM,
 };
 use crate::agent_stream::{
     chunk_cache_hit, chunk_usage, delta_content, retry_plan, AnthropicStream, SseLines, ThinkFilter,
@@ -183,7 +183,9 @@ static DECISIONS: Mutex<Option<HashMap<String, oneshot::Sender<DecisionMsg>>>> =
 #[allow(dead_code)]
 pub enum AgentBridgeEvent {
     Chunk(String),
-    Done { limited: bool },
+    Done {
+        limited: bool,
+    },
     Err(String),
     /// 工具闸门在等桌面端确认。`call_ids` 用于回灌答案（企微渠道据此在聊天里发审批码并解析回复）。
     ApprovalNeeded {
@@ -230,7 +232,8 @@ fn bridge_send(id: &str, ev: AgentBridgeEvent) {
     }
 }
 
-fn decisions() -> std::sync::MutexGuard<'static, Option<HashMap<String, oneshot::Sender<DecisionMsg>>>> {
+fn decisions(
+) -> std::sync::MutexGuard<'static, Option<HashMap<String, oneshot::Sender<DecisionMsg>>>> {
     let mut guard = DECISIONS.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         *guard = Some(HashMap::new());
@@ -659,11 +662,13 @@ fn emit_step_full(
 /// First meaningful argument of a call (path / command / pattern / …), numbers included.
 fn step_arg(args: &Value) -> String {
     for key in [
-        "path", "command", "pattern", "target", "name", "from", "tab", "action", "kind", "port", "id", "keys",
-        "text",
+        "path", "command", "pattern", "target", "name", "from", "tab", "action", "kind", "port",
+        "id", "keys", "text",
     ] {
         match args.get(key) {
-            Some(Value::String(s)) if !s.trim().is_empty() => return clip_chars(s.trim(), STEP_ARG_CAP),
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                return clip_chars(s.trim(), STEP_ARG_CAP)
+            }
             Some(Value::Number(n)) => return n.to_string(),
             _ => {}
         }
@@ -936,7 +941,13 @@ fn emit_err(app: &AppHandle, id: &str, msg: &str) {
 
 /// `Retry-After`（秒）。HTTP-date 形态忽略：实际遇到的都是秒数。
 fn retry_after_secs(resp: &reqwest::Response) -> Option<u64> {
-    resp.headers().get("retry-after")?.to_str().ok()?.trim().parse().ok()
+    resp.headers()
+        .get("retry-after")?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Structured retry context is preserved in the desktop transcript and translated by the UI.
@@ -961,29 +972,67 @@ struct RetryInfo<'a> {
 
 impl<'a> RetryInfo<'a> {
     fn new(kind: &'static str, model: &'a str) -> Self {
-        Self { kind, model, next_model: None, status: None, attempt: None, max_retries: None, wait_ms: None, output_tokens: None }
+        Self {
+            kind,
+            model,
+            next_model: None,
+            status: None,
+            attempt: None,
+            max_retries: None,
+            wait_ms: None,
+            output_tokens: None,
+        }
     }
 }
 
 fn emit_retry_step(app: &AppHandle, id: &str, summary: &str, detail: &str, retry: RetryInfo<'_>) {
-    let _ = app.emit("agent-step", json!({
-        "id": id, "tool": "retry", "status": "info", "summary": summary,
-        "detail": detail, "retry": retry,
-    }));
+    let _ = app.emit(
+        "agent-step",
+        json!({
+            "id": id, "tool": "retry", "status": "info", "summary": summary,
+            "detail": detail, "retry": retry,
+        }),
+    );
 }
 
 /// Name the model, real cause, next attempt and delay instead of a generic repeated notice.
-fn emit_retry(app: &Option<&AppHandle>, id: &str, model: &str, attempt: u32, max_retries: u32, wait: Duration, status: Option<u16>, detail: &str) {
+fn emit_retry(
+    app: &Option<&AppHandle>,
+    id: &str,
+    model: &str,
+    attempt: u32,
+    max_retries: u32,
+    wait: Duration,
+    status: Option<u16>,
+    detail: &str,
+) {
     if let Some(app) = app {
-        let why = status.map(|code| format!("模型服务返回 HTTP {code}")).unwrap_or_else(|| "连接模型服务失败".into());
-        let mut retry = RetryInfo::new(if status.is_some() { "http" } else { "connection" }, model);
+        let why = status
+            .map(|code| format!("模型服务返回 HTTP {code}"))
+            .unwrap_or_else(|| "连接模型服务失败".into());
+        let mut retry = RetryInfo::new(
+            if status.is_some() {
+                "http"
+            } else {
+                "connection"
+            },
+            model,
+        );
         retry.status = status;
         retry.attempt = Some(attempt + 1);
         retry.max_retries = Some(max_retries);
         retry.wait_ms = Some(wait.as_millis() as u64);
-        emit_retry_step(app, id,
-            &format!("{model}：{why}，{:.1} 秒后重试（{}/{max_retries}）", wait.as_secs_f64(), attempt + 1),
-            detail, retry);
+        emit_retry_step(
+            app,
+            id,
+            &format!(
+                "{model}：{why}，{:.1} 秒后重试（{}/{max_retries}）",
+                wait.as_secs_f64(),
+                attempt + 1
+            ),
+            detail,
+            retry,
+        );
     }
 }
 
@@ -1032,10 +1081,9 @@ fn command_blocked_depth(command: &str, depth: u8) -> bool {
     }
     let lower = command.to_lowercase();
     // `--force` 不管出现在哪一段都不放行（`git push -f` 由 git 规则兜住）
-    if lower
-        .split_whitespace()
-        .any(|t| t == "--force" || t == "--force-with-lease" || t.starts_with("--force-with-lease="))
-    {
+    if lower.split_whitespace().any(|t| {
+        t == "--force" || t == "--force-with-lease" || t.starts_with("--force-with-lease=")
+    }) {
         return true;
     }
     // git 规则按子命令和 token 判定（agent_policy::git_call_blocked）：
@@ -1107,7 +1155,10 @@ fn segment_blocked(words: &[String], depth: u8) -> bool {
     if DENY_PROGRAMS.contains(&prog.as_str()) {
         return true;
     }
-    let sub = args.first().map(|a| a.to_ascii_lowercase()).unwrap_or_default();
+    let sub = args
+        .first()
+        .map(|a| a.to_ascii_lowercase())
+        .unwrap_or_default();
     match prog.as_str() {
         // 注册表 / 服务：查询放行，其余（增删改、导入导出）一律拒
         "reg" => matches!(
@@ -1147,7 +1198,8 @@ fn segment_blocked(words: &[String], depth: u8) -> bool {
 fn encoded_payload(args: &[&str]) -> Option<String> {
     let strip_ci = |s: &str, prefix: &str| -> Option<String> {
         let head = s.get(..prefix.len())?;
-        head.eq_ignore_ascii_case(prefix).then(|| s[prefix.len()..].to_string())
+        head.eq_ignore_ascii_case(prefix)
+            .then(|| s[prefix.len()..].to_string())
     };
     for (i, a) in args.iter().enumerate() {
         let inline = strip_ci(a, "-encodedcommand=").or_else(|| strip_ci(a, "-enc="));
@@ -1182,7 +1234,10 @@ fn decode_powershell(b64: &str) -> Option<String> {
 /// `-Command` / `-c` 后面的内联脚本。
 fn command_payload(args: &[&str]) -> Option<String> {
     for (i, a) in args.iter().enumerate() {
-        if !matches!(a.to_ascii_lowercase().as_str(), "-command" | "-c" | "/command") {
+        if !matches!(
+            a.to_ascii_lowercase().as_str(),
+            "-command" | "-c" | "/command"
+        ) {
             continue;
         }
         let rest = args[i + 1..].join(" ");
@@ -1199,11 +1254,28 @@ fn command_payload(args: &[&str]) -> Option<String> {
 /// 裸的 `git branch <name>` 会新建分支。
 fn branch_is_readonly(rest: &[&str]) -> bool {
     const QUERY_FLAGS: &[&str] = &[
-        "-a", "-v", "-vv", "-r", "-av", "-avv", "-q", "-l", "--all", "--list", "--verbose",
-        "--show-current", "--no-color", "--quiet",
+        "-a",
+        "-v",
+        "-vv",
+        "-r",
+        "-av",
+        "-avv",
+        "-q",
+        "-l",
+        "--all",
+        "--list",
+        "--verbose",
+        "--show-current",
+        "--no-color",
+        "--quiet",
     ];
     const VALUE_FLAGS: &[&str] = &[
-        "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort",
+        "--contains",
+        "--no-contains",
+        "--merged",
+        "--no-merged",
+        "--points-at",
+        "--sort",
         "--format",
     ];
     let listing = rest.iter().any(|t| *t == "--list" || *t == "-l");
@@ -1213,9 +1285,7 @@ fn branch_is_readonly(rest: &[&str]) -> bool {
             expect_value = VALUE_FLAGS.contains(t);
             QUERY_FLAGS.contains(t)
                 || expect_value
-                || VALUE_FLAGS
-                    .iter()
-                    .any(|f| t.starts_with(&format!("{f}=")))
+                || VALUE_FLAGS.iter().any(|f| t.starts_with(&format!("{f}=")))
         } else if expect_value {
             expect_value = false;
             true
@@ -1252,7 +1322,8 @@ pub(crate) fn command_is_readonly(command: &str) -> bool {
                 return !tokens[2..].iter().any(|t| t.starts_with("--output"));
             }
             Some("config") => {
-                return tokens.len() >= 3 && (tokens[2] == "--get" || tokens[2] == "--get-all" || tokens[2] == "--list")
+                return tokens.len() >= 3
+                    && (tokens[2] == "--get" || tokens[2] == "--get-all" || tokens[2] == "--list")
             }
             Some("branch") => return tokens.len() >= 2 && branch_is_readonly(&tokens[2..]),
             Some("remote") => {
@@ -1281,7 +1352,10 @@ fn open_page(app: &AppHandle, args: &Value) -> Result<String, String> {
 }
 
 fn norm_app_name(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// How well a spoken name fits a program's display name (case and spaces ignored):
@@ -1322,7 +1396,11 @@ fn match_app_name(want: &str, names: &[&str]) -> Vec<usize> {
     let Some(best) = scored.iter().map(|(_, s)| *s).max() else {
         return Vec::new();
     };
-    let mut hits: Vec<usize> = scored.into_iter().filter(|(_, s)| *s == best).map(|(i, _)| i).collect();
+    let mut hits: Vec<usize> = scored
+        .into_iter()
+        .filter(|(_, s)| *s == best)
+        .map(|(i, _)| i)
+        .collect();
     hits.sort_by_key(|&i| names[i].chars().count());
     hits
 }
@@ -1331,7 +1409,9 @@ fn match_app_name(want: &str, names: &[&str]) -> Vec<usize> {
 fn unique_hit(hits: &[usize], names: &[&str]) -> Option<usize> {
     let first = *hits.first()?;
     let key = norm_app_name(names[first]);
-    hits.iter().all(|&i| norm_app_name(names[i]) == key).then_some(first)
+    hits.iter()
+        .all(|&i| norm_app_name(names[i]) == key)
+        .then_some(first)
 }
 
 fn candidates_error(hits: &[usize], names: &[&str]) -> String {
@@ -1379,7 +1459,7 @@ fn start_program(path: &str, args: Option<String>, label: &str) -> Result<String
 }
 
 /// Match programs found in the Start Menu / on the Desktop.
-fn launch_named(name: &str) -> Result<String, String> {
+pub(crate) fn launch_named(name: &str) -> Result<String, String> {
     #[cfg(windows)]
     {
         let installed = installed_apps();
@@ -1510,7 +1590,11 @@ fn parse_openai(body: &Value) -> Result<ModelTurn, String> {
             if name.is_empty() {
                 continue;
             }
-            let mut id = call.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let mut id = call
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if id.is_empty() {
                 id = format!("call-{}", calls.len());
                 call["id"] = json!(id);
@@ -1519,7 +1603,11 @@ fn parse_openai(body: &Value) -> Result<ModelTurn, String> {
             if let Some(function) = call.get_mut("function") {
                 function["arguments"] = json!(arguments.clone());
             }
-            calls.push(ToolCall { id, name, arguments });
+            calls.push(ToolCall {
+                id,
+                name,
+                arguments,
+            });
         }
     }
     if message.get("content").map(|c| c.is_null()).unwrap_or(false) {
@@ -1535,7 +1623,11 @@ fn parse_openai(body: &Value) -> Result<ModelTurn, String> {
             text = extra.to_string();
         }
     }
-    Ok(ModelTurn { text, calls, assistant: message })
+    Ok(ModelTurn {
+        text,
+        calls,
+        assistant: message,
+    })
 }
 
 fn parse_anthropic(body: &Value) -> Result<ModelTurn, String> {
@@ -1554,10 +1646,18 @@ fn parse_anthropic(body: &Value) -> Result<ModelTurn, String> {
                 }
             }
             Some("tool_use") => {
-                let name = block.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let name = block
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let input = block.get("input").cloned().unwrap_or(json!({}));
                 if !name.is_empty() {
-                    let mut id = block.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let mut id = block
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
                     if id.is_empty() {
                         id = format!("call-{}", calls.len());
                         block["id"] = json!(id);
@@ -1581,7 +1681,11 @@ fn parse_anthropic(body: &Value) -> Result<ModelTurn, String> {
 
 /// 回合结束时的 Stop hooks：异步跑、失败不影响答案（没有消费者读它的输出）。
 /// 只读权限不跑——hooks 等于执行用户脚本。
-fn run_stop_hooks(hooks: &[crate::harness_config::HookEntry], scope: &Scope, permission: Permission) {
+fn run_stop_hooks(
+    hooks: &[crate::harness_config::HookEntry],
+    scope: &Scope,
+    permission: Permission,
+) {
     if permission == Permission::Read {
         return;
     }
@@ -1590,7 +1694,9 @@ fn run_stop_hooks(hooks: &[crate::harness_config::HookEntry], scope: &Scope, per
         let hook = hook.clone();
         let cwd = cwd.clone();
         tokio::spawn(async move {
-            let _ = tokio::task::spawn_blocking(move || crate::agent_hooks::run(&hook, &cwd, "stop")).await;
+            let _ =
+                tokio::task::spawn_blocking(move || crate::agent_hooks::run(&hook, &cwd, "stop"))
+                    .await;
         });
     }
 }
@@ -1623,11 +1729,18 @@ async fn checkpoint_hook(
     cwd: std::path::PathBuf,
     payload: String,
 ) -> Result<crate::agent_hooks::HookOutcome, String> {
-    let entry = checkpoint.map(|task| task.begin("hook", &hook.event, &[], false)).transpose()?;
-    let result = tokio::task::spawn_blocking(move || crate::agent_hooks::run(&hook, &cwd, &payload))
-        .await.map_err(|err| format!("hook 线程失败：{err}"));
+    let entry = checkpoint
+        .map(|task| task.begin("hook", &hook.event, &[], false))
+        .transpose()?;
+    let result =
+        tokio::task::spawn_blocking(move || crate::agent_hooks::run(&hook, &cwd, &payload))
+            .await
+            .map_err(|err| format!("hook 线程失败：{err}"));
     if let (Some(task), Some(entry)) = (checkpoint, entry) {
-        let success = result.as_ref().ok().and_then(|outcome| outcome.ok.then_some(true));
+        let success = result
+            .as_ref()
+            .ok()
+            .and_then(|outcome| outcome.ok.then_some(true));
         task.result(entry, success, None, None)?;
     }
     result
@@ -1638,15 +1751,21 @@ async fn wait_with_task(
     waiter: Waiter,
     request_id: &str,
 ) -> Result<Decision, String> {
-    if let Some(task) = checkpoint { task.approval()?; }
+    if let Some(task) = checkpoint {
+        task.approval()?;
+    }
     let result = await_waiter(waiter, request_id).await;
-    if let Some(task) = checkpoint { task.state("running")?; }
+    if let Some(task) = checkpoint {
+        task.state("running")?;
+    }
     result
 }
 
 fn round_is_action(names: &[String]) -> bool {
     // 「算不算动作步」由 `agent_tools::TOOLS` 声明，别在这里再抄一份名字表。
-    names.iter().any(|name| crate::agent_tools::counts_as_action(name))
+    names
+        .iter()
+        .any(|name| crate::agent_tools::counts_as_action(name))
 }
 
 /// One-line label for the step log and approval card.
@@ -1654,13 +1773,31 @@ fn round_is_action(names: &[String]) -> bool {
 /// a bare "unknown tool" it will just retry.
 fn unknown_tool_reason(name: &str, offered: &[&str]) -> String {
     let lower = name.to_lowercase();
-    let shell_like = ["git", "shell", "bash", "cmd", "powershell", "exec", "terminal", "command"]
-        .iter()
-        .any(|k| lower.contains(k));
+    let shell_like = [
+        "git",
+        "shell",
+        "bash",
+        "cmd",
+        "powershell",
+        "exec",
+        "terminal",
+        "command",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
     let hint = if shell_like && offered.contains(&"run_command") {
         let example = if lower.starts_with("git") {
-            let sub = lower.trim_start_matches("git").trim_start_matches(['_', '-', ' ']);
-            format!("git {}", if sub.is_empty() { "status".to_string() } else { sub.replace('_', " ") })
+            let sub = lower
+                .trim_start_matches("git")
+                .trim_start_matches(['_', '-', ' ']);
+            format!(
+                "git {}",
+                if sub.is_empty() {
+                    "status".to_string()
+                } else {
+                    sub.replace('_', " ")
+                }
+            )
         } else {
             "git status".to_string()
         };
@@ -1695,21 +1832,58 @@ fn call_summary(name: &str, args: &Value) -> String {
         "move_path" => format!("移动 {} → {}", a("from"), a("to")),
         "run_command" => format!("运行 {}", a("command")),
         "start_process" => format!("后台运行 {}", a("command")),
-        "process_output" => format!("查看后台进程 #{}", args.get("id").map(|v| v.to_string()).unwrap_or_default()),
-        "stop_process" => format!("停止后台进程 #{}", args.get("id").map(|v| v.to_string()).unwrap_or_default()),
+        "process_output" => format!(
+            "查看后台进程 #{}",
+            args.get("id").map(|v| v.to_string()).unwrap_or_default()
+        ),
+        "stop_process" => format!(
+            "停止后台进程 #{}",
+            args.get("id").map(|v| v.to_string()).unwrap_or_default()
+        ),
         "open_page" => format!("打开页面 {}", a("tab")),
         "launch_app" => format!("启动 {}", a("name")),
         "open_target" => format!("打开 {}", a("target")),
         "clipboard_read" => "读取剪贴板".into(),
         "clipboard_write" => "写入剪贴板".into(),
         "list_processes" => format!("查看进程 {}", a("name")),
-        "kill_process" => format!("结束进程 {}{}", a("name"), args.get("pid").map(|v| v.to_string()).unwrap_or_default()),
-        "find_port" => format!("查看端口 {}", args.get("port").map(|v| v.to_string()).unwrap_or_default()),
-        "kill_port" => format!("释放端口 {}", args.get("port").map(|v| v.to_string()).unwrap_or_default()),
-        "hosts" | "tunnel" | "runtime" => format!("{name} {} {}", a("action"), a("kind")).trim_end().to_string(),
+        "kill_process" => format!(
+            "结束进程 {}{}",
+            a("name"),
+            args.get("pid").map(|v| v.to_string()).unwrap_or_default()
+        ),
+        "find_port" => format!(
+            "查看端口 {}",
+            args.get("port").map(|v| v.to_string()).unwrap_or_default()
+        ),
+        "kill_port" => format!(
+            "释放端口 {}",
+            args.get("port").map(|v| v.to_string()).unwrap_or_default()
+        ),
+        "hosts" | "tunnel" | "runtime" => format!("{name} {} {}", a("action"), a("kind"))
+            .trim_end()
+            .to_string(),
         "screenshot" => "截屏".into(),
-        "mouse" => format!("鼠标 {} {}", a("action"), args.get("x").map(|x| format!("({x}, {})", args.get("y").map(|y| y.to_string()).unwrap_or_default())).unwrap_or_default()).trim_end().to_string(),
-        "keyboard" => format!("键盘 {} {}", a("action"), if a("action") == "type" { clip(&a("text"), 30) } else { a("keys") }),
+        "mouse" => format!(
+            "鼠标 {} {}",
+            a("action"),
+            args.get("x")
+                .map(|x| format!(
+                    "({x}, {})",
+                    args.get("y").map(|y| y.to_string()).unwrap_or_default()
+                ))
+                .unwrap_or_default()
+        )
+        .trim_end()
+        .to_string(),
+        "keyboard" => format!(
+            "键盘 {} {}",
+            a("action"),
+            if a("action") == "type" {
+                clip(&a("text"), 30)
+            } else {
+                a("keys")
+            }
+        ),
         "wait" => "等待".into(),
         "update_plan" => format!("更新计划（{} 步）", plan_steps(args).len()),
         "exit_plan_mode" => {
@@ -1731,7 +1905,7 @@ fn call_summary(name: &str, args: &Value) -> String {
 
 /// Steps the model sent to `update_plan`, as `{ title, status }` with a known status.
 /// Empty titles are dropped; more than `MAX_PLAN_STEPS` are cut (weak models send essays).
-fn plan_steps(args: &Value) -> Vec<Value> {
+pub(crate) fn plan_steps(args: &Value) -> Vec<Value> {
     let Some(arr) = args.get("steps").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
@@ -1759,12 +1933,19 @@ fn plan_steps(args: &Value) -> Vec<Value> {
 }
 
 /// `update_plan`: broadcast the model's checklist, and tell it what the user now sees.
-fn update_plan(app: &AppHandle, request_id: &str, args: &Value, task: Option<&crate::agent_task::TaskRun>) -> Result<String, String> {
+fn update_plan(
+    app: &AppHandle,
+    request_id: &str,
+    args: &Value,
+    task: Option<&crate::agent_task::TaskRun>,
+) -> Result<String, String> {
     let steps = plan_steps(args);
     if steps.is_empty() {
         return Err("计划里没有有效步骤：steps 要是 [{ \"title\": …, \"status\": … }]。".into());
     }
-    if let Some(task) = task { task.plan(&steps)?; }
+    if let Some(task) = task {
+        task.plan(&steps)?;
+    }
     let done = steps.iter().filter(|s| s["status"] == "done").count();
     let current = steps
         .iter()
@@ -1775,7 +1956,10 @@ fn update_plan(app: &AppHandle, request_id: &str, args: &Value, task: Option<&cr
     Ok(if current.is_empty() {
         format!("计划已更新：共 {} 步，已完成 {done} 步。", steps.len())
     } else {
-        format!("计划已更新：共 {} 步，已完成 {done} 步，进行中：{current}。", steps.len())
+        format!(
+            "计划已更新：共 {} 步，已完成 {done} 步，进行中：{current}。",
+            steps.len()
+        )
     })
 }
 
@@ -1797,7 +1981,11 @@ struct ToolOutput {
 
 impl From<String> for ToolOutput {
     fn from(text: String) -> Self {
-        Self { text, image: None, exit_code: None }
+        Self {
+            text,
+            image: None,
+            exit_code: None,
+        }
     }
 }
 
@@ -1806,6 +1994,7 @@ struct ToolCtx<'a> {
     scope: &'a Scope,
     protected: &'a Protected,
     request_id: &'a str,
+    desktop_lease: Option<crate::agent_computer::DesktopLease>,
     checkpoint: Option<&'a crate::agent_task::TaskRun>,
     /// `web_fetch` 只认这些域名（空 + open 档 = 放行公网）。
     web_allow: &'a [String],
@@ -1860,7 +2049,10 @@ fn ask_user_question_ui(args: &Value) -> QuestionUi {
             .get("allow_free_text")
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
-            || args.get("allowFreeText").and_then(|v| v.as_bool()).unwrap_or(false),
+            || args
+                .get("allowFreeText")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
         multi: args.get("multi").and_then(|v| v.as_bool()).unwrap_or(false),
     }
 }
@@ -1879,13 +2071,23 @@ async fn attach_mcp_tools(
 ) -> Result<Vec<(crate::mcp::McpServerSpec, Vec<crate::mcp::McpTool>)>, String> {
     let mut out = Vec::new();
     for spec in servers {
-        let intent = checkpoint.map(|task| task.begin("mcp_connect", &spec.name, &[], false)).transpose()?;
+        let intent = checkpoint
+            .map(|task| task.begin("mcp_connect", &spec.name, &[], false))
+            .transpose()?;
         let probe = spec.clone();
         let listed = tokio::task::spawn_blocking(move || {
-            if docgen { crate::mcp::docgen_tools(&probe) } else { crate::mcp::list_tools(&probe) }
-        }).await;
+            if docgen {
+                crate::mcp::docgen_tools(&probe)
+            } else {
+                crate::mcp::list_tools(&probe)
+            }
+        })
+        .await;
         if let (Some(task), Some(intent)) = (checkpoint, intent) {
-            let success = listed.as_ref().ok().and_then(|result| result.is_ok().then_some(true));
+            let success = listed
+                .as_ref()
+                .ok()
+                .and_then(|result| result.is_ok().then_some(true));
             task.result(intent, success, None, None)?;
         }
         match listed {
@@ -1909,7 +2111,14 @@ async fn attach_mcp_tools(
             }
             Ok(Err(e)) => {
                 if announce {
-                    emit_step(app, request_id, "mcp", "error", &format!("MCP 服务 {} 不可用", spec.name), &e);
+                    emit_step(
+                        app,
+                        request_id,
+                        "mcp",
+                        "error",
+                        &format!("MCP 服务 {} 不可用", spec.name),
+                        &e,
+                    );
                 }
             }
             Err(e) => {
@@ -1960,22 +2169,38 @@ const TASK_REPORT_CAP: usize = 3000;
 /// `web_fetch` is in the list but only *offered* when this permission level would not ask
 /// (see [`subagent_tools`]) — a sub-agent has no approval card to show.
 const TASK_TOOLS: &[&str] = &[
-    "read_file", "list_dir", "find_files", "grep", "symbols", "process_output", "list_processes", "find_port",
+    "read_file",
+    "list_dir",
+    "find_files",
+    "grep",
+    "symbols",
+    "process_output",
+    "list_processes",
+    "find_port",
     "web_fetch",
 ];
 
 /// 可写子代理额外获得的工具（用户显式开启 + 编辑档及以上才追加）。
 /// 含删除 / 移动：删除一律进回收站并留字节快照、move 反向改名撤销（与主回合同一套 `execute_tool`）；
 /// 仍然永远拿不到 `task`（禁嵌套）。
-const TASK_TOOLS_WRITE: &[&str] =
-    &["write_file", "edit_file", "run_command", "delete_path", "move_path"];
+const TASK_TOOLS_WRITE: &[&str] = &[
+    "write_file",
+    "edit_file",
+    "run_command",
+    "delete_path",
+    "move_path",
+];
 
 /// What a sub-agent gets in this permission level.
 ///
 /// Every [`TASK_TOOLS`] entry is Allow-gated except `web_fetch`, which asks the user in
 /// 只读 / 编辑 / 审查档. A sub-agent has no channel to ask, so it simply does not get that
 /// tool there; an empty whitelist also means "no web" (same rule as `offered_tools`).
-fn subagent_tools(permission: Permission, write_enabled: bool, web_allow: &[String]) -> Vec<&'static str> {
+fn subagent_tools(
+    permission: Permission,
+    write_enabled: bool,
+    web_allow: &[String],
+) -> Vec<&'static str> {
     let may_fetch = !web_allow.is_empty() && tool_gate(permission, "web_fetch", "") == Gate::Allow;
     let mut tools: Vec<&'static str> = TASK_TOOLS
         .iter()
@@ -2000,7 +2225,11 @@ async fn run_subagent(
     path: &str,
 ) -> Result<String, String> {
     let anthropic = config.provider.to_lowercase() == "anthropic";
-    let start = if path.trim().is_empty() { ctx.scope.base.display().to_string() } else { path.trim().to_string() };
+    let start = if path.trim().is_empty() {
+        ctx.scope.base.display().to_string()
+    } else {
+        path.trim().to_string()
+    };
     let system = format!("{TASK_SYSTEM}\nStart from: {start}");
     let allowed = if ctx.docgen_mcp {
         let mut tools = vec!["read_file", "list_dir", "find_files", "grep", "symbols"];
@@ -2063,7 +2292,10 @@ async fn run_subagent(
         let mut results: Vec<(String, ToolOutput)> = Vec::new();
         for (index, call) in turn.calls.iter().enumerate() {
             if index >= MAX_CALLS_PER_ROUND {
-                results.push((call.id.clone(), "子代理本轮调用过多，这个没有执行。".to_string().into()));
+                results.push((
+                    call.id.clone(),
+                    "子代理本轮调用过多，这个没有执行。".to_string().into(),
+                ));
                 continue;
             }
             // 白名单之外（包括 task 自己）不执行：子代理不能再派子代理
@@ -2075,8 +2307,13 @@ async fn run_subagent(
                 continue;
             }
             let args = parse_args(&call.arguments).unwrap_or_else(|_| json!({}));
-            if ctx.docgen_mcp && !document_tool_allowed(ctx.scope, "", &call.name, &args, ctx.document_git) {
-                results.push((call.id.clone(), "文档子代理仅允许读取工作区证据".to_owned().into()));
+            if ctx.docgen_mcp
+                && !document_tool_allowed(ctx.scope, "", &call.name, &args, ctx.document_git)
+            {
+                results.push((
+                    call.id.clone(),
+                    "文档子代理仅允许读取工作区证据".to_owned().into(),
+                ));
                 continue;
             }
             // read_file / list_dir 的 path 记下来：结论旁附一份「引用文件」
@@ -2106,8 +2343,14 @@ async fn run_subagent(
                     Err(cancelled) => return Err(cancelled),
                 }
             } else if is_readonly_tool(&call.name) {
-                execute_readonly(ctx.scope, ctx.request_id, &call.name, &args, ctx.grep_ignore)
-                    .unwrap_or_else(|e| ToolOutput::from(format!("错误：{e}")))
+                execute_readonly(
+                    ctx.scope,
+                    ctx.request_id,
+                    &call.name,
+                    &args,
+                    ctx.grep_ignore,
+                )
+                .unwrap_or_else(|e| ToolOutput::from(format!("错误：{e}")))
             } else if matches!(
                 call.name.as_str(),
                 "write_file" | "edit_file" | "run_command" | "delete_path" | "move_path"
@@ -2121,9 +2364,15 @@ async fn run_subagent(
                 }
             } else {
                 match call.name.as_str() {
-                    "process_output" => crate::agent_proc::process_output(&args).map(ToolOutput::from),
-                    "list_processes" => crate::agent_sys::list_processes(&args).map(ToolOutput::from),
-                    "find_port" => crate::agent_sys::find_port(&args).await.map(ToolOutput::from),
+                    "process_output" => {
+                        crate::agent_proc::process_output(&args).map(ToolOutput::from)
+                    }
+                    "list_processes" => {
+                        crate::agent_sys::list_processes(&args).map(ToolOutput::from)
+                    }
+                    "find_port" => crate::agent_sys::find_port(&args)
+                        .await
+                        .map(ToolOutput::from),
                     other => Err(format!("子代理不能调用 {other}")),
                 }
                 .unwrap_or_else(|e| ToolOutput::from(format!("错误：{e}")))
@@ -2158,7 +2407,15 @@ async fn subagent_write_call(
 
     // 冲突仓库：看得改不得，任何档位都拦。
     if let Some(reason) = conflict_block(ctx.scope, name, &gate_arg_str, args) {
-        emit_step_full(ctx.app, ctx.request_id, name, "denied", &summary, &reason, Some(&arg_text));
+        emit_step_full(
+            ctx.app,
+            ctx.request_id,
+            name,
+            "denied",
+            &summary,
+            &reason,
+            Some(&arg_text),
+        );
         return Ok(ToolOutput::from(reason));
     }
 
@@ -2166,7 +2423,15 @@ async fn subagent_write_call(
     match gate {
         Gate::Allow => {
             // 完全权限：不询问，直接执行。
-            emit_step_full(ctx.app, ctx.request_id, name, "running", &summary, "子代理", Some(&arg_text));
+            emit_step_full(
+                ctx.app,
+                ctx.request_id,
+                name,
+                "running",
+                &summary,
+                "子代理",
+                Some(&arg_text),
+            );
         }
         Gate::Ask => {
             // 编辑权限：走父回合审批卡等人。子代理 action_kind 前缀隔离记忆。
@@ -2196,16 +2461,40 @@ async fn subagent_write_call(
             set_attention(ctx.app, false);
             match decision {
                 Decision::Allow { .. } => {
-                    emit_step_full(ctx.app, ctx.request_id, name, "running", &summary, "子代理（已确认）", Some(&arg_text));
+                    emit_step_full(
+                        ctx.app,
+                        ctx.request_id,
+                        name,
+                        "running",
+                        &summary,
+                        "子代理（已确认）",
+                        Some(&arg_text),
+                    );
                 }
                 Decision::Deny => {
                     let msg = "用户拒绝了子代理的这次写操作".to_string();
-                    emit_step_full(ctx.app, ctx.request_id, name, "denied", &summary, &msg, Some(&arg_text));
+                    emit_step_full(
+                        ctx.app,
+                        ctx.request_id,
+                        name,
+                        "denied",
+                        &summary,
+                        &msg,
+                        Some(&arg_text),
+                    );
                     return Ok(ToolOutput::from(msg));
                 }
                 Decision::TimedOut => {
                     let msg = "等待确认超时，子代理的这次写操作未执行".to_string();
-                    emit_step_full(ctx.app, ctx.request_id, name, "denied", &summary, &msg, Some(&arg_text));
+                    emit_step_full(
+                        ctx.app,
+                        ctx.request_id,
+                        name,
+                        "denied",
+                        &summary,
+                        &msg,
+                        Some(&arg_text),
+                    );
                     return Ok(ToolOutput::from(msg));
                 }
             }
@@ -2213,7 +2502,15 @@ async fn subagent_write_call(
         Gate::Deny | Gate::Review => {
             // 只读 / 审查档不该走到这里（subagent_tools 已挡），兜底再拒一次。
             let msg = format!("子代理在当前权限档位下不能执行 {name}");
-            emit_step_full(ctx.app, ctx.request_id, name, "denied", &summary, &msg, Some(&arg_text));
+            emit_step_full(
+                ctx.app,
+                ctx.request_id,
+                name,
+                "denied",
+                &summary,
+                &msg,
+                Some(&arg_text),
+            );
             return Ok(ToolOutput::from(msg));
         }
     }
@@ -2221,14 +2518,26 @@ async fn subagent_write_call(
     // Box::pin 打断 async 递归环：run_subagent → subagent_write_call → dispatch_tool
     // → execute_tool → (task 分支) run_subagent。写工具不触发 task，但编译器只看类型图。
     let out = Box::pin(dispatch_tool(ctx, config, permission, name, args)).await?;
-    emit_step_full(ctx.app, ctx.request_id, name, "done", &summary, &out.text, Some(&arg_text));
+    emit_step_full(
+        ctx.app,
+        ctx.request_id,
+        name,
+        "done",
+        &summary,
+        &out.text,
+        Some(&arg_text),
+    );
     Ok(out)
 }
 
 /// Working directory for command tools: `cwd` inside the scope, else the base.
 fn command_cwd(scope: &Scope, args: &Value) -> Result<std::path::PathBuf, String> {
     let cwd = arg_str(args, "cwd");
-    let dir = if cwd.is_empty() { scope.base.clone() } else { scope.resolve(&cwd)? };
+    let dir = if cwd.is_empty() {
+        scope.base.clone()
+    } else {
+        scope.resolve(&cwd)?
+    };
     if !dir.is_dir() {
         return Err(format!("工作目录不存在：{}", dir.display()));
     }
@@ -2237,7 +2546,11 @@ fn command_cwd(scope: &Scope, args: &Value) -> Result<std::path::PathBuf, String
 
 /// Repository containing `path`: the nearest folder upwards with a `.git`.
 fn repo_root_of(path: &std::path::Path) -> Option<std::path::PathBuf> {
-    let mut cur = if path.is_dir() { Some(path) } else { path.parent() };
+    let mut cur = if path.is_dir() {
+        Some(path)
+    } else {
+        path.parent()
+    };
     while let Some(dir) = cur {
         if dir.join(".git").exists() {
             return Some(dir.to_path_buf());
@@ -2249,7 +2562,12 @@ fn repo_root_of(path: &std::path::Path) -> Option<std::path::PathBuf> {
 
 /// The repository a call changes: git writes (honouring `-C`) and file writes.
 /// Read-only git and other programs return None.
-fn changed_repo(scope: &Scope, tool: &str, command: &str, args: &Value) -> Option<std::path::PathBuf> {
+fn changed_repo(
+    scope: &Scope,
+    tool: &str,
+    command: &str,
+    args: &Value,
+) -> Option<std::path::PathBuf> {
     let target = match tool {
         "run_command" | "start_process" => {
             let calls = crate::agent_policy::git_calls(command);
@@ -2283,6 +2601,16 @@ fn conflict_block(scope: &Scope, tool: &str, command: &str, args: &Value) -> Opt
     conflict_reason(&crate::git_merge::conflict_state(&root.to_string_lossy()))
 }
 
+/// Host adapters which execute a single change outside the full agent turn
+/// still need the same repository-conflict guard as dispatch_tool.
+pub(crate) fn host_change_guard(scope: &Scope, tool: &str, args: &Value) -> Result<(), String> {
+    let command = crate::agent_fs::arg_str(args, "command");
+    if let Some(reason) = conflict_block(scope, tool, &command, args) {
+        return Err(reason);
+    }
+    Ok(())
+}
+
 /// 完整工具管道：pre(hooks) → execute → post_hooks → finalize（结果预算）。
 /// 调度循环只认这一层，方便加观测；prefetched 只读路径事后也走 post + finalize。
 async fn dispatch_tool(
@@ -2296,8 +2624,21 @@ async fn dispatch_tool(
 }
 
 fn review_tool(name: &str) -> bool {
-    matches!(name, "read_file" | "list_dir" | "find_files" | "grep" | "symbols" | "git_read" | "read_document"
-        | "read_table" | "table_query" | "update_plan" | "ask_user" | "exit_plan_mode")
+    matches!(
+        name,
+        "read_file"
+            | "list_dir"
+            | "find_files"
+            | "grep"
+            | "symbols"
+            | "git_read"
+            | "read_document"
+            | "read_table"
+            | "table_query"
+            | "update_plan"
+            | "ask_user"
+            | "exit_plan_mode"
+    )
 }
 
 async fn dispatch_tool_result(
@@ -2310,31 +2651,49 @@ async fn dispatch_tool_result(
 ) -> Result<ToolOutput, String> {
     let entry = if let Some(task) = ctx.checkpoint {
         task.check()?;
-        let verification = name == "run_command" && args.get("verification").and_then(Value::as_bool) == Some(true);
-        let readonly_command = name == "run_command" && !verification && command_is_readonly(&arg_str(args, "command"));
+        let verification = name == "run_command"
+            && args.get("verification").and_then(Value::as_bool) == Some(true);
+        let readonly_command = name == "run_command"
+            && !verification
+            && command_is_readonly(&arg_str(args, "command"));
         // Read-only subagents may use journaled hooks. Writable children dispatch their own actions.
         if !review_tool(name) && name != "task" && !is_readonly_tool(name) && !readonly_command {
             let paths = match name {
                 "write_file" | "edit_file" | "delete_path" => &["path"][..],
                 "move_path" => &["from", "to"][..],
                 _ => &[],
-            }.iter().filter_map(|key| {
+            }
+            .iter()
+            .filter_map(|key| {
                 let arg = arg_str(args, key);
-                (!arg.is_empty()).then(|| ctx.scope.resolve(&arg).ok()).flatten()
-            }).map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>();
+                (!arg.is_empty())
+                    .then(|| ctx.scope.resolve(&arg).ok())
+                    .flatten()
+            })
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
             let summary = if name == "run_command" {
                 arg_str(args, "command").chars().take(4000).collect()
-            } else { call_summary(name, args) };
+            } else {
+                call_summary(name, args)
+            };
             Some(task.begin(name, &summary, &paths, verification)?)
-        } else { None }
-    } else { None };
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let result = match prefetched {
         Some(result) => result,
         None => execute_tool(ctx, config, permission, name, args).await,
     };
     if let (Some(task), Some(entry)) = (ctx.checkpoint, entry) {
         let code = result.as_ref().ok().and_then(|out| out.exit_code);
-        let success = result.as_ref().ok().map(|_| code.map_or(true, |code| code == 0));
+        let success = result
+            .as_ref()
+            .ok()
+            .map(|_| code.map_or(true, |code| code == 0));
         let detail = result.as_ref().err().map(|e| clip(e, DETAIL_CAP));
         task.result(entry, success, code, detail.as_deref())?;
     }
@@ -2357,10 +2716,22 @@ async fn finalize_tool_result(
             .collect();
         if !post.is_empty() {
             let payload = match &result {
-                Ok(out) => format!("{} {}", name, out.text.chars().take(500).collect::<String>()),
-                Err(err) => format!("{} error={}", name, err.chars().take(300).collect::<String>()),
+                Ok(out) => format!(
+                    "{} {}",
+                    name,
+                    out.text.chars().take(500).collect::<String>()
+                ),
+                Err(err) => format!(
+                    "{} error={}",
+                    name,
+                    err.chars().take(300).collect::<String>()
+                ),
             };
-            let cwd = ctx.scope.root.clone().unwrap_or_else(|| ctx.scope.base.clone());
+            let cwd = ctx
+                .scope
+                .root
+                .clone()
+                .unwrap_or_else(|| ctx.scope.base.clone());
             let mut extra = String::new();
             for hook in post {
                 let cwd = cwd.clone();
@@ -2397,7 +2768,11 @@ async fn execute_tool(
     // 项目 hooks：只读权限不跑（hooks 等于执行任意用户脚本）。
     // PreToolUse 非零退出 = 拒绝这次调用，把 hook 的输出回灌给模型。
     if permission != Permission::Read && !ctx.hooks.is_empty() {
-        let hook_cwd = ctx.scope.root.clone().unwrap_or_else(|| ctx.scope.base.clone());
+        let hook_cwd = ctx
+            .scope
+            .root
+            .clone()
+            .unwrap_or_else(|| ctx.scope.base.clone());
         let payload = format!("{name} {}", args);
         for hook in ctx
             .hooks
@@ -2415,8 +2790,19 @@ async fn execute_tool(
     }
     let needs_files = matches!(
         name,
-        "read_file" | "list_dir" | "find_files" | "grep" | "write_file" | "edit_file" | "delete_path" | "move_path"
-            | "run_command" | "start_process" | "read_document" | "read_table" | "table_query"
+        "read_file"
+            | "list_dir"
+            | "find_files"
+            | "grep"
+            | "write_file"
+            | "edit_file"
+            | "delete_path"
+            | "move_path"
+            | "run_command"
+            | "start_process"
+            | "read_document"
+            | "read_table"
+            | "table_query"
     );
     if needs_files && !ctx.scope.has_files() {
         return Err("没有选择工作区，不能读写文件或执行命令。".into());
@@ -2425,7 +2811,10 @@ async fn execute_tool(
         // 长期记忆：写项目或全局的 memory.md（闸门是 Change，编辑档先问一次）
         "remember" => {
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("project");
+            let scope = args
+                .get("scope")
+                .and_then(|v| v.as_str())
+                .unwrap_or("project");
             let path = crate::agent_memory::append(ctx.scope.root.as_deref(), text, scope)?;
             format!("已记住（{}）：{}", path, text.trim())
         }
@@ -2470,18 +2859,29 @@ async fn execute_tool(
             let cwd = command_cwd(ctx.scope, args)?;
             // shell 以前完全不受 `Protected` 约束：全权限下 `copy a C:\Windows\x` 是通的。
             // 受保护目录 / 凭证目录 / 网络共享在这里统一挡掉。
-            if let Some(reason) = ctx.protected.command_write_guard(&fs::arg_str(args, "command"), &cwd) {
+            if let Some(reason) = ctx
+                .protected
+                .command_write_guard(&fs::arg_str(args, "command"), &cwd)
+            {
                 return Err(reason);
             }
             let (args, rid) = (args.clone(), ctx.request_id.to_string());
-            let output = tokio::task::spawn_blocking(move || proc::run_command_result(&cwd, &args, &rid))
-                .await
-                .map_err(|e| e.to_string())??;
-            return Ok(ToolOutput { text: output.text, image: None, exit_code: Some(output.exit_code) });
+            let output =
+                tokio::task::spawn_blocking(move || proc::run_command_result(&cwd, &args, &rid))
+                    .await
+                    .map_err(|e| e.to_string())??;
+            return Ok(ToolOutput {
+                text: output.text,
+                image: None,
+                exit_code: Some(output.exit_code),
+            });
         }
         "start_process" => {
             let cwd = command_cwd(ctx.scope, args)?;
-            if let Some(reason) = ctx.protected.command_write_guard(&fs::arg_str(args, "command"), &cwd) {
+            if let Some(reason) = ctx
+                .protected
+                .command_write_guard(&fs::arg_str(args, "command"), &cwd)
+            {
                 return Err(reason);
             }
             let args = args.clone();
@@ -2552,10 +2952,21 @@ async fn execute_tool(
             let spec = ctx
                 .mcp
                 .iter()
-                .find(|(s, _)| s.name.eq_ignore_ascii_case(&server) || crate::mcp::sanitize_name(&s.name) == crate::mcp::sanitize_name(&server))
+                .find(|(s, _)| {
+                    s.name.eq_ignore_ascii_case(&server)
+                        || crate::mcp::sanitize_name(&s.name) == crate::mcp::sanitize_name(&server)
+                })
                 .map(|(s, _)| s.clone())
-                .ok_or_else(|| format!("没有叫 {server} 的 MCP 服务（本轮已连接的：{}）",
-                    ctx.mcp.iter().map(|(s, _)| s.name.as_str()).collect::<Vec<_>>().join(", ")))?;
+                .ok_or_else(|| {
+                    format!(
+                        "没有叫 {server} 的 MCP 服务（本轮已连接的：{}）",
+                        ctx.mcp
+                            .iter()
+                            .map(|(s, _)| s.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })?;
             let probe = spec.clone();
             await_cancellable(
                 tokio::task::spawn_blocking(move || crate::mcp::list_resources(&probe)),
@@ -2570,7 +2981,10 @@ async fn execute_tool(
             let spec = ctx
                 .mcp
                 .iter()
-                .find(|(s, _)| s.name.eq_ignore_ascii_case(&server) || crate::mcp::sanitize_name(&s.name) == crate::mcp::sanitize_name(&server))
+                .find(|(s, _)| {
+                    s.name.eq_ignore_ascii_case(&server)
+                        || crate::mcp::sanitize_name(&s.name) == crate::mcp::sanitize_name(&server)
+                })
                 .map(|(s, _)| s.clone())
                 .ok_or_else(|| format!("没有叫 {server} 的 MCP 服务"))?;
             let probe = spec.clone();
@@ -2595,10 +3009,15 @@ async fn execute_tool(
             // MCP 调用是阻塞的整段会话：放到阻塞线程里，停止键照样能收住
             let docgen = ctx.docgen_mcp;
             let fut = tokio::task::spawn_blocking(move || {
-                if docgen { crate::mcp::call_docgen_tool(&server, &tool, &args) }
-                else { crate::mcp::call_tool(&server, &tool, &args) }
+                if docgen {
+                    crate::mcp::call_docgen_tool(&server, &tool, &args)
+                } else {
+                    crate::mcp::call_tool(&server, &tool, &args)
+                }
             });
-            await_cancellable(fut, ctx.request_id).await?.map_err(|e| e.to_string())??
+            await_cancellable(fut, ctx.request_id)
+                .await?
+                .map_err(|e| e.to_string())??
         }
         "clipboard_write" => sys::clipboard_write(args)?,
         "list_processes" => sys::list_processes(args)?,
@@ -2606,9 +3025,14 @@ async fn execute_tool(
         "find_port" => sys::find_port(args).await?,
         "kill_port" => sys::kill_port(args).await?,
         // 企微业务：文档 / 日程 / 智能表格，复用机器人通道凭证，走 Open API
-        "wecom_doc_list" | "wecom_doc_read" | "wecom_doc_create"
-        | "wecom_calendar_list" | "wecom_calendar_create"
-        |         "wecom_sheet_list" | "wecom_sheet_create" | "wecom_sheet_add_row" => {
+        "wecom_doc_list"
+        | "wecom_doc_read"
+        | "wecom_doc_create"
+        | "wecom_calendar_list"
+        | "wecom_calendar_create"
+        | "wecom_sheet_list"
+        | "wecom_sheet_create"
+        | "wecom_sheet_add_row" => {
             crate::wecom_biz::run(ctx.app.clone(), ctx.request_id, name, args).await?
         }
         // 企微出站富媒体：把本地文件发回当前对话
@@ -2644,9 +3068,7 @@ async fn execute_tool(
         "skywalking_query" => {
             use tauri::Manager;
             let st = ctx.app.state::<crate::wecom_channel::WecomState>();
-            let bot = st
-                .resolve_bot_for_request(ctx.request_id)
-                .await;
+            let bot = st.resolve_bot_for_request(ctx.request_id).await;
             let (addr, header, offset) = if let Some(b) = bot {
                 let g = b.skywalking.lock().await;
                 let off = *b.skywalking_timezone.lock().await;
@@ -2667,30 +3089,48 @@ async fn execute_tool(
         "tunnel" => sys::tunnel(ctx.app, args).await?,
         "runtime" => sys::runtime(args).await?,
         "screenshot" => {
-            let (text, png) = await_cancellable(tokio::task::spawn_blocking(pc::screenshot), ctx.request_id)
-                .await?
-                .map_err(|e| e.to_string())??;
-            return Ok(ToolOutput { text, image: Some(png), exit_code: None });
+            let lease = ctx.desktop_lease.clone().ok_or("电脑操作当前不可用")?;
+            let (text, png) =
+                await_cancellable(tokio::task::spawn_blocking(move || {
+                    let _lease = lease;
+                    pc::screenshot()
+                }), ctx.request_id)
+                    .await?
+                    .map_err(|e| e.to_string())??;
+            return Ok(ToolOutput {
+                text,
+                image: Some(png),
+                exit_code: None,
+            });
         }
         // 鼠标 / 键盘带 150-200ms 的等待和拖动：留在 tokio worker 上会卡住流式输出，
         // 也让停止键在这段时间里失灵。和 screenshot / wait 一样搬进后台线程。
         "mouse" => {
             let args = args.clone();
-            await_cancellable(tokio::task::spawn_blocking(move || pc::mouse(&args)), ctx.request_id)
-                .await?
-                .map_err(|e| e.to_string())??
+            let lease = ctx.desktop_lease.clone().ok_or("电脑操作当前不可用")?;
+            await_cancellable(
+                tokio::task::spawn_blocking(move || { let _lease = lease; pc::mouse(&args) }),
+                ctx.request_id,
+            )
+            .await?
+            .map_err(|e| e.to_string())??
         }
         "keyboard" => {
             let args = args.clone();
-            await_cancellable(tokio::task::spawn_blocking(move || pc::keyboard(&args)), ctx.request_id)
-                .await?
-                .map_err(|e| e.to_string())??
+            let lease = ctx.desktop_lease.clone().ok_or("电脑操作当前不可用")?;
+            await_cancellable(
+                tokio::task::spawn_blocking(move || { let _lease = lease; pc::keyboard(&args) }),
+                ctx.request_id,
+            )
+            .await?
+            .map_err(|e| e.to_string())??
         }
         "wait" => {
             let args = args.clone();
+            let lease = ctx.desktop_lease.clone().ok_or("电脑操作当前不可用")?;
             // 等到一半被停止：不再返回「等完了」，直接让这一轮收尾
             await_cancellable(
-                tokio::task::spawn_blocking(move || pc::wait(&args)),
+                tokio::task::spawn_blocking(move || { let _lease = lease; pc::wait(&args) }),
                 ctx.request_id,
             )
             .await?
@@ -2707,7 +3147,13 @@ fn approval_preview(scope: &Scope, name: &str, args: &Value, summary: &str) -> (
     match name {
         "write_file" | "edit_file" => match crate::agent_fs::change_preview(scope, name, args) {
             Some(diff) => (diff, true),
-            None => (clip(args.get("content").and_then(|v| v.as_str()).unwrap_or(""), PREVIEW_CAP), false),
+            None => (
+                clip(
+                    args.get("content").and_then(|v| v.as_str()).unwrap_or(""),
+                    PREVIEW_CAP,
+                ),
+                false,
+            ),
         },
         "hosts" => match crate::agent_sys::hosts_preview(args) {
             Some(diff) => (diff, true),
@@ -2753,7 +3199,9 @@ fn strip_images(content: &mut Value) {
     if let Value::Array(parts) = content {
         for p in parts.iter_mut() {
             match p.get("type").and_then(|t| t.as_str()) {
-                Some("image_url") | Some("image") => *p = json!({ "type": "text", "text": SHOT_PLACEHOLDER }),
+                Some("image_url") | Some("image") => {
+                    *p = json!({ "type": "text", "text": SHOT_PLACEHOLDER })
+                }
                 Some("tool_result") => {
                     if let Some(inner) = p.get_mut("content") {
                         strip_images(inner);
@@ -2769,7 +3217,9 @@ fn strip_images(content: &mut Value) {
 fn prune_images(messages: &mut [Value], keep: usize) {
     let mut seen = 0usize;
     for msg in messages.iter_mut().rev() {
-        let Some(content) = msg.get_mut("content") else { continue };
+        let Some(content) = msg.get_mut("content") else {
+            continue;
+        };
         let n = count_images(content);
         if n == 0 {
             continue;
@@ -2804,7 +3254,11 @@ fn tool_result_messages(anthropic: bool, results: Vec<(String, ToolOutput)>) -> 
     let mut msgs = Vec::new();
     let mut images = Vec::new();
     for (id, out) in results {
-        let text = if out.image.is_some() { format!("{}\n（截图在下一条消息里）", out.text) } else { out.text };
+        let text = if out.image.is_some() {
+            format!("{}\n（截图在下一条消息里）", out.text)
+        } else {
+            out.text
+        };
         msgs.push(json!({ "role": "tool", "tool_call_id": id, "content": text }));
         if let Some(png) = out.image {
             images.push(json!({ "type": "image_url", "image_url": { "url": data_url(&png) } }));
@@ -2974,13 +3428,20 @@ fn decode_sse(text: &str) -> Result<Value, String> {
                 }
             }
         }
-        if let Some(fr) = chunk.pointer("/choices/0/finish_reason").and_then(|v| v.as_str()) {
+        if let Some(fr) = chunk
+            .pointer("/choices/0/finish_reason")
+            .and_then(|v| v.as_str())
+        {
             if !fr.is_empty() {
                 finish_reason = Some(fr.to_string());
             }
         }
     }
-    if !saw || (content.trim().is_empty() && calls.iter().all(|c| c.as_object().map(|o| o.is_empty()).unwrap_or(true)))
+    if !saw
+        || (content.trim().is_empty()
+            && calls
+                .iter()
+                .all(|c| c.as_object().map(|o| o.is_empty()).unwrap_or(true)))
     {
         if !reasoning.trim().is_empty() {
             return Err(
@@ -3026,7 +3487,10 @@ fn sse_error_text(err: &Value) -> String {
     if let Some(code) = err.get("code").and_then(|v| v.as_u64()) {
         parts.push(format!("(code {code})"));
     }
-    if let Some(provider) = err.pointer("/metadata/provider_name").and_then(|v| v.as_str()) {
+    if let Some(provider) = err
+        .pointer("/metadata/provider_name")
+        .and_then(|v| v.as_str())
+    {
         parts.push(format!("由 {provider} 提供"));
     }
     if parts.is_empty() {
@@ -3053,7 +3517,10 @@ fn merge_tool_delta(slot: &mut Value, delta: &Value) {
             slot["function"]["name"] = json!(name);
         }
     }
-    if let Some(args) = delta.pointer("/function/arguments").and_then(|v| v.as_str()) {
+    if let Some(args) = delta
+        .pointer("/function/arguments")
+        .and_then(|v| v.as_str())
+    {
         let prev = slot
             .pointer("/function/arguments")
             .and_then(|v| v.as_str())
@@ -3095,8 +3562,6 @@ fn with_prompt_cache(mut body: Value, system: &str, tools: &[Value]) -> Value {
     body
 }
 
-
-
 struct RoundOutput {
     turn: ModelTurn,
     /// Visible text already sent to the frontend while streaming (empty = not streamed).
@@ -3116,12 +3581,20 @@ struct RoundError {
 
 impl RoundError {
     fn fatal(message: impl Into<String>) -> Self {
-        Self { message: message.into(), switchable: false, context_overflow: false }
+        Self {
+            message: message.into(),
+            switchable: false,
+            context_overflow: false,
+        }
     }
 
     /// 网络 / 服务端 / 空回答：这个模型这条路走不通了，调用点可以换备用模型重来。
     fn retryable(message: impl Into<String>) -> Self {
-        Self { message: message.into(), switchable: true, context_overflow: false }
+        Self {
+            message: message.into(),
+            switchable: true,
+            context_overflow: false,
+        }
     }
 }
 
@@ -3142,7 +3615,12 @@ impl From<RoundError> for String {
 /// 还有下一次尝试时才安排等待。`max_retries` 是设置项（关掉 = 0），必须连同它一起判：
 /// `retry_plan` 只认自己那 3 次上限，光靠它会在最后一次失败上也返回等待，
 /// 于是真正的失败原因被「模型返回了空内容」盖掉。
-fn retry_wait(attempt: u32, max_retries: u32, status: Option<u16>, retry_after: Option<u64>) -> Option<Duration> {
+fn retry_wait(
+    attempt: u32,
+    max_retries: u32,
+    status: Option<u16>,
+    retry_after: Option<u64>,
+) -> Option<Duration> {
     if attempt >= max_retries {
         return None;
     }
@@ -3152,7 +3630,11 @@ fn retry_wait(attempt: u32, max_retries: u32, status: Option<u16>, retry_after: 
 /// With a usable backup, try the primary once more before switching. Without one,
 /// retain the configured retry budget; a disabled retry setting must stay disabled.
 fn primary_model_retries(configured: u32, has_fallback: bool) -> u32 {
-    if has_fallback { configured.min(1) } else { configured }
+    if has_fallback {
+        configured.min(1)
+    } else {
+        configured
+    }
 }
 
 /// One model round. With `stream` set the answer text is emitted as it arrives, for
@@ -3160,14 +3642,25 @@ fn primary_model_retries(configured: u32, has_fallback: bool) -> u32 {
 /// Anthropic SSE is reassembled by `AnthropicStream` into a normal `message` body.
 /// A router that ignores `stream: true` and answers with plain JSON works the same.
 #[allow(clippy::too_many_arguments)] // 一轮请求的输入本身就是这些，调用点只有一处
-fn model_output_budget(config: &AIModelConfig, thinking: Option<&str>, output_ceiling: Option<i64>) -> (i64, Option<u32>) {
+fn model_output_budget(
+    config: &AIModelConfig,
+    thinking: Option<&str>,
+    output_ceiling: Option<i64>,
+) -> (i64, Option<u32>) {
     let ceiling = output_ceiling.unwrap_or(MAX_OUTPUT_TOKENS);
     let mut max_tokens = {
-        let m = if config.max_tokens > 0 { config.max_tokens } else { 1536 };
+        let m = if config.max_tokens > 0 {
+            config.max_tokens
+        } else {
+            1536
+        };
         // 4096 会把长回答 / 长工具参数直接截断（Anthropic 还要求必填）
         // A desktop request already has a resolved reserve, including small provider caps.
         // The legacy channels keep their existing minimum and fixed ceiling.
-        m.clamp(if output_ceiling.is_some() { 1 } else { 256 }, ceiling.max(1))
+        m.clamp(
+            if output_ceiling.is_some() { 1 } else { 256 },
+            ceiling.max(1),
+        )
     };
     let thinking_kind = crate::model_capability::thinking_kind(&config.provider, &config.model);
     // Anthropic：budget 必须严格小于 max_tokens，抬不上去就不开（宁可不思考，也别被 400）。
@@ -3301,7 +3794,16 @@ async fn model_turn(
             Err(e) => {
                 let msg = friendly_send_error(&e.to_string());
                 if let Some(wait) = retry_wait(attempt, max_retries, None, None) {
-                    emit_retry(&stream, request_id, &config.name, attempt, max_retries, wait, None, &msg);
+                    emit_retry(
+                        &stream,
+                        request_id,
+                        &config.name,
+                        attempt,
+                        max_retries,
+                        wait,
+                        None,
+                        &msg,
+                    );
                     await_cancellable(tokio::time::sleep(wait), request_id).await?;
                     continue;
                 }
@@ -3312,7 +3814,9 @@ async fn model_turn(
         let status = resp.status();
         if !status.is_success() {
             let retry_after = retry_after_secs(&resp);
-            let text = await_cancellable(resp.text(), request_id).await?.unwrap_or_default();
+            let text = await_cancellable(resp.text(), request_id)
+                .await?
+                .unwrap_or_default();
             let snippet: String = text.chars().take(240).collect();
             // 有些兼容网关会直接 400 掉 cache_control：去掉断点重发，缓存是加分项不是前提
             if !cache_dropped && snippet.to_lowercase().contains("cache_control") {
@@ -3334,8 +3838,18 @@ async fn model_turn(
             if retry_plan(Some(status.as_u16()), 0, None).is_none() {
                 return Err(RoundError::fatal(msg));
             }
-            if let Some(wait) = retry_wait(attempt, max_retries, Some(status.as_u16()), retry_after) {
-                emit_retry(&stream, request_id, &config.name, attempt, max_retries, wait, Some(status.as_u16()), &msg);
+            if let Some(wait) = retry_wait(attempt, max_retries, Some(status.as_u16()), retry_after)
+            {
+                emit_retry(
+                    &stream,
+                    request_id,
+                    &config.name,
+                    attempt,
+                    max_retries,
+                    wait,
+                    Some(status.as_u16()),
+                    &msg,
+                );
                 await_cancellable(tokio::time::sleep(wait), request_id).await?;
                 continue;
             }
@@ -3391,7 +3905,10 @@ async fn model_turn(
                         cache_hit = acc.cache_read();
                         let body = acc.into_body();
                         // Nothing at all came back: fall through to the empty-answer retry.
-                        let empty = body["content"].as_array().map(|a| a.is_empty()).unwrap_or(true);
+                        let empty = body["content"]
+                            .as_array()
+                            .map(|a| a.is_empty())
+                            .unwrap_or(true);
                         folded = (!empty).then_some(body);
                     } else {
                         let tail = filter.finish();
@@ -3411,14 +3928,22 @@ async fn model_turn(
                         stream_fallback_used = true;
                         body_stream = false;
                         body["stream"] = json!(false);
-                        emit_retry_step(app, request_id, "流式读取中断，改用非流式重试一次", &error, RetryInfo::new("stream", &config.name));
+                        emit_retry_step(
+                            app,
+                            request_id,
+                            "流式读取中断，改用非流式重试一次",
+                            &error,
+                            RetryInfo::new("stream", &config.name),
+                        );
                         continue;
                     }
                     // 已经吐过字了：换模型重来会让用户看到两遍，只能报错
                     Err(e) => return Err(RoundError::fatal(e)),
                 }
             }
-            None => await_cancellable(resp.text(), request_id).await?.unwrap_or_default(),
+            None => await_cancellable(resp.text(), request_id)
+                .await?
+                .unwrap_or_default(),
         };
         // A folded Anthropic stream already is the body; everything else is decoded as-is.
         let decoded = match folded {
@@ -3433,26 +3958,45 @@ async fn model_turn(
                 if cache_hit == 0 {
                     // 非流式 / 兼容网关：命中数在顶层 usage 里（Anthropic 用 cache_read_input_tokens）
                     cache_hit = if anthropic {
-                        json.pointer("/usage/cache_read_input_tokens").and_then(|v| v.as_u64()).unwrap_or(0)
+                        json.pointer("/usage/cache_read_input_tokens")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0)
                     } else {
                         chunk_cache_hit(&json)
                     };
                 }
-                let turn = if anthropic { parse_anthropic(&json)? } else { parse_openai(&json)? };
-                return Ok(RoundOutput { turn, streamed, usage, cache_hit });
+                let turn = if anthropic {
+                    parse_anthropic(&json)?
+                } else {
+                    parse_openai(&json)?
+                };
+                return Ok(RoundOutput {
+                    turn,
+                    streamed,
+                    usage,
+                    cache_hit,
+                });
             }
             // 只有思考、没有正文：多半是输出上限被 reasoning 吃光（免费线路常见）。
             // 抬一档自己重试一次——成功就完全不用打扰用户；仍然失败才把原话报出去。
-            Err(e) if !tokens_boost_used && is_reasoning_only(&e) && output_ceiling.is_none() && max_tokens < MAX_OUTPUT_TOKENS => {
+            Err(e)
+                if !tokens_boost_used
+                    && is_reasoning_only(&e)
+                    && output_ceiling.is_none()
+                    && max_tokens < MAX_OUTPUT_TOKENS =>
+            {
                 tokens_boost_used = true;
                 let boosted = (max_tokens * 2).max(4_096).min(MAX_OUTPUT_TOKENS);
                 body["max_tokens"] = json!(boosted);
                 if let Some(app) = stream {
                     let mut retry = RetryInfo::new("reasoning", &config.name);
                     retry.output_tokens = Some(boosted);
-                    emit_retry_step(app, request_id,
+                    emit_retry_step(
+                        app,
+                        request_id,
                         &format!("输出被思考过程耗尽，已把输出上限提高到 {boosted} 重试一次"),
-                        &e, retry,
+                        &e,
+                        retry,
                     );
                 }
                 // 这次已经是最后一次尝试时，循环会直接结束：把原因留下，
@@ -3467,7 +4011,13 @@ async fn model_turn(
                 }
                 if attempt < max_retries {
                     if let Some(app) = stream {
-                        emit_retry_step(app, request_id, "模型返回空响应，正在重试", "", RetryInfo::new("empty", &config.name));
+                        emit_retry_step(
+                            app,
+                            request_id,
+                            "模型返回空响应，正在重试",
+                            "",
+                            RetryInfo::new("empty", &config.name),
+                        );
                     }
                 }
             }
@@ -3475,7 +4025,8 @@ async fn model_turn(
         }
     }
     if last_error.is_empty() {
-        last_error = "模型返回了空内容。免费线路经常会中途断开，请再试一次，或换一个模型。".to_string();
+        last_error =
+            "模型返回了空内容。免费线路经常会中途断开，请再试一次，或换一个模型。".to_string();
     }
     // 取消是用户按的停止，不是「模型这条路不通」，别拿去换备用模型
     if is_cancelled(request_id) {
@@ -3537,8 +4088,12 @@ pub(crate) fn workspace_services(root: &std::path::Path, services: &[String]) ->
     }
     let mut out = Vec::new();
     for s in services {
-        let Ok(p) = std::path::Path::new(s.trim()).canonicalize() else { continue };
-        let Ok(rel) = p.strip_prefix(root) else { continue };
+        let Ok(p) = std::path::Path::new(s.trim()).canonicalize() else {
+            continue;
+        };
+        let Ok(rel) = p.strip_prefix(root) else {
+            continue;
+        };
         let rel = rel.display().to_string().replace('\\', "/");
         if !rel.is_empty() && !out.contains(&rel) {
             out.push(rel);
@@ -3578,7 +4133,13 @@ fn arg_hint(tool: &str) -> String {
     };
     let list: Vec<String> = props
         .keys()
-        .map(|k| if required.contains(&k.as_str()) { format!("{k}*") } else { k.to_string() })
+        .map(|k| {
+            if required.contains(&k.as_str()) {
+                format!("{k}*")
+            } else {
+                k.to_string()
+            }
+        })
         .collect();
     if list.is_empty() {
         return String::new();
@@ -3662,14 +4223,26 @@ fn execute_readonly(
         // 不在这里实现的话并发预取会拿到「不是只读文件工具」。
         "read_document" => {
             let path = scope.resolve(&crate::agent_fs::arg_str(args, "path"))?;
-            let cap = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(12_000).min(60_000) as usize;
+            let cap = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(12_000)
+                .min(60_000) as usize;
             crate::agent_docs::read_document(&path, cap)?
         }
         "read_table" => {
             let path = scope.resolve(&crate::agent_fs::arg_str(args, "path"))?;
-            let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(30).clamp(1, 200) as usize;
+            let rows = args
+                .get("rows")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(30)
+                .clamp(1, 200) as usize;
             let (header, data) = crate::agent_docs::read_rows(&path, rows)?;
-            let preview = data.iter().map(|r| r.join("\t")).collect::<Vec<_>>().join("\n");
+            let preview = data
+                .iter()
+                .map(|r| r.join("\t"))
+                .collect::<Vec<_>>()
+                .join("\n");
             format!("列：{}\n\n{}", header.join(" | "), preview)
         }
         "table_query" => {
@@ -3680,6 +4253,22 @@ fn execute_readonly(
         other => return Err(format!("{other} 不是只读工具")),
     };
     Ok(out.into())
+}
+
+/// Narrow host-facing adapter for integrations that need the existing,
+/// path-checked read-only tools without entering the AI Hub turn loop.
+///
+/// Keep the full ToolCtx and ToolOutput private. Callers still provide a
+/// Workbench Scope, so the same protected-path and workspace checks apply,
+/// while the wrapper exposes only the textual result needed by IM adapters.
+pub(crate) fn execute_readonly_host(
+    scope: &Scope,
+    request_id: &str,
+    name: &str,
+    args: &Value,
+    grep_ignore: bool,
+) -> Result<String, String> {
+    execute_readonly(scope, request_id, name, args, grep_ignore).map(|output| output.text)
 }
 
 /// 预执行结果：`started` 里的下标已经发过 `running` 步，主循环不要重复发。
@@ -3712,7 +4301,11 @@ async fn prefetch_readonly(
             .as_ref()
             .map(|a| tool_gate(permission, &call.name, &gate_arg(&call.name, a)) == Gate::Allow)
             .unwrap_or(false);
-        steps.push(BatchStep { readonly: true, allowed, ready: args.is_some() });
+        steps.push(BatchStep {
+            readonly: true,
+            allowed,
+            ready: args.is_some(),
+        });
         parsed.push(args);
     }
     let picks = plan_batches(&steps, ctx.max_parallel);
@@ -3720,34 +4313,49 @@ async fn prefetch_readonly(
         return Ok(prefetched);
     }
     for &i in &picks {
-        let Some(args) = parsed[i].clone() else { continue };
+        let Some(args) = parsed[i].clone() else {
+            continue;
+        };
         prefetched.started.insert(i);
         let summary = call_summary(&calls[i].name, &args);
         let arg_text = step_arg(&args);
-        emit_step_full(ctx.app, ctx.request_id, &calls[i].name, "running", &summary, "", Some(&arg_text));
+        emit_step_full(
+            ctx.app,
+            ctx.request_id,
+            &calls[i].name,
+            "running",
+            &summary,
+            "",
+            Some(&arg_text),
+        );
     }
     // 真并发：每个调用一个后台线程（`Scope` 很小，克隆一份即可）
     let mut handles = Vec::new();
     for &i in &picks {
-        let Some(args) = parsed[i].clone() else { continue };
+        let Some(args) = parsed[i].clone() else {
+            continue;
+        };
         let scope = ctx.scope.clone();
         let request_id = ctx.request_id.to_string();
         let name = calls[i].name.clone();
         let grep_ignore = ctx.grep_ignore;
         handles.push((
             i,
-            tokio::task::spawn_blocking(move || execute_readonly(&scope, &request_id, &name, &args, grep_ignore)),
+            tokio::task::spawn_blocking(move || {
+                execute_readonly(&scope, &request_id, &name, &args, grep_ignore)
+            }),
         ));
     }
     // 大仓库的 grep / 遍历可能跑很久：外层套 `await_cancellable`，点停止立刻返回。
     // 已经起来的 `spawn_blocking` 停不下来，但它们是只读的，结果丢掉即可。
-    let futures = futures_util::future::join_all(handles.into_iter().map(|(i, handle)| async move {
-        let result = match handle.await {
-            Ok(result) => result,
-            Err(e) => Err(format!("并发执行失败: {e}")),
-        };
-        (i, result)
-    }));
+    let futures =
+        futures_util::future::join_all(handles.into_iter().map(|(i, handle)| async move {
+            let result = match handle.await {
+                Ok(result) => result,
+                Err(e) => Err(format!("并发执行失败: {e}")),
+            };
+            (i, result)
+        }));
     for (i, result) in await_cancellable(futures, ctx.request_id).await? {
         prefetched.done.insert(i, result);
     }
@@ -3769,7 +4377,9 @@ async fn prefetch_tasks(
         if call.name != "task" || picks.len() >= ctx.max_parallel {
             continue;
         }
-        let Ok(args) = parse_args(&call.arguments) else { continue };
+        let Ok(args) = parse_args(&call.arguments) else {
+            continue;
+        };
         let goal = crate::agent_fs::arg_str(&args, "goal");
         if goal.trim().is_empty() {
             continue;
@@ -3779,7 +4389,15 @@ async fn prefetch_tasks(
         }
         let summary = call_summary("task", &args);
         let arg_text = step_arg(&args);
-        emit_step_full(ctx.app, ctx.request_id, "task", "running", &summary, "", Some(&arg_text));
+        emit_step_full(
+            ctx.app,
+            ctx.request_id,
+            "task",
+            "running",
+            &summary,
+            "",
+            Some(&arg_text),
+        );
         prefetched.started.insert(index);
         picks.push((index, goal, crate::agent_fs::arg_str(&args, "path")));
     }
@@ -3790,7 +4408,8 @@ async fn prefetch_tasks(
         .iter()
         .map(|(_, goal, path)| run_subagent(ctx, config, permission, goal, path));
     // 子代理一轮最多 16 次模型调用：等它们跑完再响应停止会显得卡死，所以同样可取消
-    let results = await_cancellable(futures_util::future::join_all(futures), ctx.request_id).await?;
+    let results =
+        await_cancellable(futures_util::future::join_all(futures), ctx.request_id).await?;
     for ((index, ..), result) in picks.iter().zip(results) {
         // 子代理结论是一条文本，和别的工具结果一样装进 ToolOutput 再回灌
         prefetched.done.insert(*index, result.map(ToolOutput::from));
@@ -3807,12 +4426,29 @@ pub(crate) async fn summarize_context(
 ) -> Result<String, String> {
     let anthropic = config.provider.eq_ignore_ascii_case("anthropic");
     let messages = crate::agent_protocol::provider_messages(
-        &[crate::agent_protocol::Message::text("user", prompt)], anthropic, system,
+        &[crate::agent_protocol::Message::text("user", prompt)],
+        anthropic,
+        system,
     );
     let (request_config, budget) = desktop_request_budget(config, 0, 0, None, None)?;
-    let output = model_turn(client, &request_config, anthropic, &Value::Array(messages), system, &[], None, request_id, 0, None, Some(budget.output_reserve as i64)).await?;
+    let output = model_turn(
+        client,
+        &request_config,
+        anthropic,
+        &Value::Array(messages),
+        system,
+        &[],
+        None,
+        request_id,
+        0,
+        None,
+        Some(budget.output_reserve as i64),
+    )
+    .await?;
     let text = strip_think_tags(&output.turn.text).trim().to_owned();
-    if !output.turn.calls.is_empty() || text.is_empty() { return Err("CONTEXT_SUMMARY_EMPTY".into()); }
+    if !output.turn.calls.is_empty() || text.is_empty() {
+        return Err("CONTEXT_SUMMARY_EMPTY".into());
+    }
     Ok(text)
 }
 
@@ -3838,15 +4474,23 @@ pub(crate) async fn agent_session_compact(
     focus: String,
 ) -> Result<crate::agent_transcript::ContextInfo, String> {
     crate::agent_transcript::desktop(&window)?;
-    if crate::cancellation::is_active(&request_id) { return Err("TASK_ALREADY_RUNNING".into()); }
+    if crate::cancellation::is_active(&request_id) {
+        return Err("TASK_ALREADY_RUNNING".into());
+    }
     let _guard = CancelGuard::new(&request_id);
     let snapshot = crate::agent_transcript::snapshot(&app, &context, false).await?;
     let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(crate::config::GENERATE_CONNECT_TIMEOUT_SECS))
-        .read_timeout(Duration::from_secs(crate::config::GENERATE_STREAM_IDLE_SECS))
-        .build().map_err(|error| error.to_string())?;
+        .connect_timeout(Duration::from_secs(
+            crate::config::GENERATE_CONNECT_TIMEOUT_SECS,
+        ))
+        .read_timeout(Duration::from_secs(
+            crate::config::GENERATE_STREAM_IDLE_SECS,
+        ))
+        .build()
+        .map_err(|error| error.to_string())?;
     crate::agent_compaction::Conversation::new(context, snapshot)
-        .manual(&app, &client, &config, context_tokens, &request_id, &focus).await
+        .manual(&app, &client, &config, context_tokens, &request_id, &focus)
+        .await
 }
 
 #[tauri::command]
@@ -3862,19 +4506,29 @@ pub(crate) async fn agent_run_task(
     task: crate::agent_task::TaskRequest,
     context: Option<crate::agent_transcript::ContextRef>,
 ) -> Result<(), String> {
-    if window.label() != "ai-hub" { return Err("TASK_DESKTOP_ONLY".into()); }
-    if context.as_ref().is_some_and(|context| context.session_id != task.session_id) {
+    if window.label() != "ai-hub" {
+        return Err("TASK_DESKTOP_ONLY".into());
+    }
+    if context
+        .as_ref()
+        .is_some_and(|context| context.session_id != task.session_id)
+    {
         return Err("TRANSCRIPT_SESSION_MISMATCH".into());
     }
     let request_id = req.request_id.clone();
-    if crate::cancellation::is_active(&request_id) { return Err("TASK_ALREADY_RUNNING".into()); }
+    if crate::cancellation::is_active(&request_id) {
+        return Err("TASK_ALREADY_RUNNING".into());
+    }
     let _cancel = CancelGuard::new(&request_id);
     let startup_app = app.clone();
     let (req, checkpoint, review) = tokio::task::spawn_blocking(move || {
         let mut req = req;
-        let (checkpoint, review) = crate::agent_task::TaskRun::start(&startup_app, &task, &mut req)?;
+        let (checkpoint, review) =
+            crate::agent_task::TaskRun::start(&startup_app, &task, &mut req)?;
         Ok::<_, String>((req, checkpoint, review))
-    }).await.map_err(|err| err.to_string())??;
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     let result = agent_run_inner(app.clone(), req, None, Some(&checkpoint), review, context).await;
     let reason = match &result {
         Err(error) if error.contains("AI_REQUEST_CANCELLED") => "cancelled",
@@ -3885,15 +4539,20 @@ pub(crate) async fn agent_run_task(
         Ok(()) => checkpoint.stop_reason(),
     };
     let saved = tokio::task::spawn_blocking(move || checkpoint.finish(reason))
-        .await.map_err(|e| e.to_string())?;
-    if let Err(ref error) = saved { emit_err(&app, &request_id, error); }
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Err(ref error) = saved {
+        emit_err(&app, &request_id, error);
+    }
     saved.and(result)
 }
 
 /// Kept in the writing job only. Replay provider-neutral messages through the existing
 /// budget fitter, with complete tool pairs and bounded older outputs.
 #[derive(Clone, Default)]
-pub(crate) struct DocumentHistory(std::sync::Arc<std::sync::Mutex<Vec<crate::agent_protocol::Message>>>);
+pub(crate) struct DocumentHistory(
+    std::sync::Arc<std::sync::Mutex<Vec<crate::agent_protocol::Message>>>,
+);
 
 impl DocumentHistory {
     pub fn messages(&self) -> Vec<crate::agent_protocol::Message> {
@@ -3912,34 +4571,62 @@ fn remember_document_tools(
     results: &[(String, ToolOutput)],
 ) {
     use crate::agent_protocol::{Block, Message};
-    if calls.is_empty() || calls.len() != results.len() { return; }
+    if calls.is_empty() || calls.len() != results.len() {
+        return;
+    }
     let mut requests = Vec::new();
     let mut replies = Vec::new();
     for call in calls {
-        let Some((_, output)) = results.iter().find(|(id, _)| *id == call.id) else { return; };
-        let Ok(input) = serde_json::from_str(&call.arguments) else { return; };
-        requests.push(Block::ToolUse { id: call.id.clone(), name: call.name.clone(), input });
+        let Some((_, output)) = results.iter().find(|(id, _)| *id == call.id) else {
+            return;
+        };
+        let Ok(input) = serde_json::from_str(&call.arguments) else {
+            return;
+        };
+        requests.push(Block::ToolUse {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            input,
+        });
         replies.push(Block::ToolResult {
             tool_use_id: call.id.clone(),
             output: output.text.chars().take(2048).collect(),
             is_error: false,
         });
     }
-    history.push(Message { role: "assistant".into(), blocks: requests, meta: None });
-    history.push(Message { role: "user".into(), blocks: replies, meta: None });
+    history.push(Message {
+        role: "assistant".into(),
+        blocks: requests,
+        meta: None,
+    });
+    history.push(Message {
+        role: "user".into(),
+        blocks: replies,
+        meta: None,
+    });
     // Retain all user goals and final answers. Evict old tool exchanges as pairs.
     if history.len() > 48 {
-        if let Some(i) = history.iter().position(|m| matches!(m.blocks.first(), Some(Block::ToolUse { .. }))) {
-            history.drain(i..i+2);
+        if let Some(i) = history
+            .iter()
+            .position(|m| matches!(m.blocks.first(), Some(Block::ToolUse { .. })))
+        {
+            history.drain(i..i + 2);
         }
     }
 }
 
 /// 内部文档任务入口；范围由宿主传入，不接受前端的权限扩展字段。
 pub(crate) async fn agent_run_document(
-    app: AppHandle, req: AgentRunRequest, doc_dir: String, history: Option<DocumentHistory>,
+    app: AppHandle,
+    req: AgentRunRequest,
+    doc_dir: String,
+    history: Option<DocumentHistory>,
 ) -> Result<(), String> {
-    let scope = DocumentScope { dir: doc_dir, evidence: None, history };
+    let scope = DocumentScope {
+        dir: doc_dir,
+        evidence: None,
+        history,
+    };
     agent_run_inner(app, req, Some(scope), None, false, None).await
 }
 
@@ -3949,7 +4636,19 @@ pub(crate) async fn agent_run_document_evidence(
     doc_dir: String,
     evidence_dir: String,
 ) -> Result<(), String> {
-    agent_run_inner(app, req, Some(DocumentScope { dir: doc_dir, evidence: Some(evidence_dir), history: None }), None, false, None).await
+    agent_run_inner(
+        app,
+        req,
+        Some(DocumentScope {
+            dir: doc_dir,
+            evidence: Some(evidence_dir),
+            history: None,
+        }),
+        None,
+        false,
+        None,
+    )
+    .await
 }
 
 struct DocumentScope {
@@ -3963,18 +4662,30 @@ impl DocumentScope {
         if !document_tool_allowed(scope, &self.dir, name, args, allow_git) {
             return false;
         }
-        let Some(evidence) = &self.evidence else { return true; };
+        let Some(evidence) = &self.evidence else {
+            return true;
+        };
         if name == "update_plan" {
             return true;
         }
-        let Some(root) = scope.root.as_ref() else { return false; };
+        let Some(root) = scope.root.as_ref() else {
+            return false;
+        };
         let raw = arg_str(args, "path").replace('\\', "/");
-        let Ok(path) = crate::reverse_doc_model::workspace_target(root, &raw) else { return false; };
+        let Ok(path) = crate::reverse_doc_model::workspace_target(root, &raw) else {
+            return false;
+        };
         let doc = root.join(&self.dir);
         let within = |dir: &std::path::Path| path.starts_with(dir);
         match name {
-            "write_file" | "edit_file" => path != doc && within(&doc)
-                && path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("md")),
+            "write_file" | "edit_file" => {
+                path != doc
+                    && within(&doc)
+                    && path
+                        .extension()
+                        .and_then(|x| x.to_str())
+                        .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+            }
             "read_file" | "list_dir" | "find_files" => within(&doc) || within(&root.join(evidence)),
             _ => false,
         }
@@ -3989,15 +4700,30 @@ fn document_tool_allowed(
     allow_git: bool,
 ) -> bool {
     let raw = arg_str(args, "path");
-    if raw.replace('\\', "/").split('/').any(|p| p == ".." || p.eq_ignore_ascii_case(".git")) { return false; }
+    if raw
+        .replace('\\', "/")
+        .split('/')
+        .any(|p| p == ".." || p.eq_ignore_ascii_case(".git"))
+    {
+        return false;
+    }
     match name {
-        "read_file" | "list_dir" | "find_files" | "grep" | "symbols" | "update_plan" | "task" => true,
+        "read_file" | "list_dir" | "find_files" | "grep" | "symbols" | "update_plan" | "task" => {
+            true
+        }
         // 只读 git / LSP：让文档任务能看完整 diff、历史与调用链；开关关掉即回到旧工具集。
         "git_read" | "lsp" => allow_git,
         "write_file" | "edit_file" => {
-            let Some(root) = scope.root.as_ref() else { return false; };
-            let Ok(doc) = crate::agent_fs::resolve_in_repo(root, doc_dir) else { return false; };
-            scope.resolve(&arg_str(args, "path")).map(|p| p.starts_with(doc)).unwrap_or(false)
+            let Some(root) = scope.root.as_ref() else {
+                return false;
+            };
+            let Ok(doc) = crate::agent_fs::resolve_in_repo(root, doc_dir) else {
+                return false;
+            };
+            scope
+                .resolve(&arg_str(args, "path"))
+                .map(|p| p.starts_with(doc))
+                .unwrap_or(false)
         }
         // MCP：工具名是运行时的；只有「逆向工程」页显式开启且勾选的服务才会被 attach，
         // 真正派发前由 resolve_mcp 查本轮 (server, tool) 表，未列出的名字会直接失败。
@@ -4016,15 +4742,21 @@ async fn agent_run_inner(
 ) -> Result<(), String> {
     let request_id = req.request_id.clone();
     let _guard = checkpoint.is_none().then(|| CancelGuard::new(&request_id));
-    if is_cancelled(&request_id) { return Err(cancelled_message()); }
+    if is_cancelled(&request_id) {
+        return Err(cancelled_message());
+    }
     let mut conversation = if let Some(context) = context {
         let checkpoint_only = checkpoint.is_some_and(|task| task.is_resuming());
         let snapshot = crate::agent_transcript::snapshot(&app, &context, checkpoint_only).await?;
-        Some(crate::agent_compaction::Conversation::new(context, snapshot))
+        Some(crate::agent_compaction::Conversation::new(
+            context, snapshot,
+        ))
     } else {
         None
     };
-    let _approvals = ApprovalCleanup { request_id: request_id.clone() };
+    let _approvals = ApprovalCleanup {
+        request_id: request_id.clone(),
+    };
     let started = Instant::now();
     if req.config.base_url.trim().is_empty() || req.config.model.trim().is_empty() {
         let msg = "模型 Base URL 或模型名未配置";
@@ -4067,37 +4799,58 @@ async fn agent_run_inner(
     let review_scope = Scope::new(root.clone(), false);
     let protected = Protected::from_env();
     let web_tier = normalize_web_tier(&req.web_tier);
+    let desktop_lease = if permission == Permission::Full && req.tools && req.vision {
+        crate::agent_computer::try_desktop_lease()
+    } else {
+        None
+    };
     let reach = Reach {
         files: scope.has_files(),
         tools: req.tools,
-        vision: req.vision,
+        vision: desktop_lease.is_some(),
         // off = 不下发；allowlist 需要非空白名单；open = 放开（仍禁私网）
         web: web_tier != "off" && (web_tier == "open" || !req.web_allow.is_empty()),
     };
     let mut tools_enabled = req.tools;
-    let services = root.as_deref().map(|r| workspace_services(r, &req.services)).unwrap_or_default();
+    let services = root
+        .as_deref()
+        .map(|r| workspace_services(r, &req.services))
+        .unwrap_or_default();
     // 项目/全局 harness 配置：上下文注入、技能正文与 hooks 都从这里来。
-    let evidence_only = document_dir.as_ref().is_some_and(|doc| doc.evidence.is_some());
+    let evidence_only = document_dir
+        .as_ref()
+        .is_some_and(|doc| doc.evidence.is_some());
     let mut harness_config = if evidence_only {
         crate::harness_config::HarnessConfig::default()
     } else {
         crate::harness_config::load(root.as_deref())
     };
-    if !evidence_only { crate::im_services::apply_shared_skills(&app,root.as_deref(),&mut harness_config)?; }
+    if !evidence_only {
+        crate::im_services::apply_shared_skills(&app, root.as_deref(), &mut harness_config)?;
+    }
     if document_dir.is_some() {
         // 无人值守文档任务不能通过项目 hooks 执行任意脚本。
         harness_config.hooks.clear();
     }
     let hide_abs = req.request_id.starts_with("wecom-");
-    let mut system = format!("{}{}", req.system, policy_text(permission, root.as_deref(), &services, reach, hide_abs));
+    let mut system = format!(
+        "{}{}",
+        req.system,
+        policy_text(permission, root.as_deref(), &services, reach, hide_abs)
+    );
     if checkpoint.is_some() {
         system.push_str("\n完成代码修改后运行合适的测试、构建或检查，并在 run_command 标注 verification=true。未运行验证或验证失败时明确说明。");
     }
     // 上下文管道：项目文档 / 长期记忆 / 技能索引 / `@` 引用，全部只读且不越出工作区。
     // The reverse-document scene already carries the selected skill and offers on-demand context.
-    let project_tools = document_dir.is_some() && req.mcp.iter().any(|s| crate::reverse_doc::research::key(s).is_some());
+    let project_tools = document_dir.is_some()
+        && req
+            .mcp
+            .iter()
+            .any(|s| crate::reverse_doc::research::key(s).is_some());
     if !evidence_only && !project_tools {
-        let context_bundle = crate::agent_context::collect(&harness_config, root.as_deref(), &last_ask);
+        let context_bundle =
+            crate::agent_context::collect(&harness_config, root.as_deref(), &last_ask);
         if !context_bundle.text.is_empty() {
             system.push_str(&context_bundle.text);
         }
@@ -4116,16 +4869,30 @@ async fn agent_run_inner(
     }
     let tool_names = offered_tools(permission, reach);
     // Tools that exist at some level: those not offered here get the permission denial instead.
-    let known_tools =
-        offered_tools(Permission::Full, Reach { files: true, tools: true, vision: true, web: true });
-    if tool_names.iter().any(|n| crate::agent_tools::is_computer(n)) {
+    let known_tools = offered_tools(
+        Permission::Full,
+        Reach {
+            files: true,
+            tools: true,
+            vision: true,
+            web: true,
+        },
+    );
+    if tool_names
+        .iter()
+        .any(|n| crate::agent_tools::is_computer(n))
+    {
         // The model must never see (or click) the AI hub window itself.
         crate::agent_computer::exclude_from_capture(&app);
     }
     // 两个协议都走流式，按「多久没收到数据」计时；审查那一路不带流式，靠外面的超时兜底
     let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(crate::config::GENERATE_CONNECT_TIMEOUT_SECS))
-        .read_timeout(Duration::from_secs(crate::config::GENERATE_STREAM_IDLE_SECS))
+        .connect_timeout(Duration::from_secs(
+            crate::config::GENERATE_CONNECT_TIMEOUT_SECS,
+        ))
+        .read_timeout(Duration::from_secs(
+            crate::config::GENERATE_STREAM_IDLE_SECS,
+        ))
         .build()
         .map_err(|e| e.to_string())?;
     // 子代理是设置项（默认关）：没开就不下发 task，省得模型反复试一个不存在的工具
@@ -4147,7 +4914,8 @@ async fn agent_run_inner(
     // 技能 frontmatter 的 allowed-tools ∩ 已下发集合（空白名单 = 不额外收窄）。
     crate::agent_context::intersect_skill_tools(&harness_config, &last_ask, &mut tool_names);
     // web_search：必须同时有 provider + key；offered_tools 只按 reach.web 给 web_fetch。
-    let search_ready = !req.web_search_provider.trim().is_empty() && !req.web_search_key.trim().is_empty();
+    let search_ready =
+        !req.web_search_provider.trim().is_empty() && !req.web_search_key.trim().is_empty();
     if search_ready && reach.web {
         if !tool_names.iter().any(|n| *n == "web_search") {
             tool_names.push("web_search");
@@ -4160,19 +4928,28 @@ async fn agent_run_inner(
         use tauri::Manager;
         let bound_bot = if let Some(st) = app.try_state::<crate::wecom_channel::WecomState>() {
             st.resolve_bot_for_request(&req.request_id).await
-        } else { None };
+        } else {
+            None
+        };
         let sky_ready = if let Some(bot) = &bound_bot {
             !bot.skywalking.lock().await.0.trim().is_empty()
-        } else { false };
+        } else {
+            false
+        };
         if !sky_ready {
             tool_names.retain(|n| *n != "skywalking_query");
         }
         let media_ready = bound_bot.as_ref().is_some_and(|b| b.sock.supports_media());
         let biz_ready = if let Some(bot) = &bound_bot {
-            bot.applied.lock().await.as_ref().is_some_and(|c|
+            bot.applied.lock().await.as_ref().is_some_and(|c| {
                 c.corp_id.as_deref().is_some_and(|s| !s.trim().is_empty())
-                && c.corp_secret.as_deref().is_some_and(|s| !s.trim().is_empty()))
-        } else { false };
+                    && c.corp_secret
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+            })
+        } else {
+            false
+        };
         tool_names.retain(|name| match *name {
             "wecom_send_image" | "wecom_send_file" => media_ready,
             n if n.starts_with("wecom_") => biz_ready,
@@ -4189,25 +4966,56 @@ async fn agent_run_inner(
     // 计划闸门解锁后要恢复的完整名单（含模式 / 技能 / 搜索过滤）。
     let full_tool_names = tool_names.clone();
     if plan_locked {
-        tool_names.retain(|name| if review_locked { review_tool(name) } else { crate::agent_tools::is_plan_phase_tool(name) });
+        tool_names.retain(|name| {
+            if review_locked {
+                review_tool(name)
+            } else {
+                crate::agent_tools::is_plan_phase_tool(name)
+            }
+        });
     }
     let mut tools = provider_tools(&tool_names, anthropic);
     // MCP：工具名是运行时的，不在这张静态表里；列一次、追加进 tools，然后按名字查找
     // 总开关关掉时连进程都不起：这一轮就是没有 mcp_* 工具
     // 计划锁定期间仍列服务（ctx 要能解析），但不把 mcp_* 塞进模型可见的 tools。
     // 文档任务（逆向工程）同样受总开关控制：只有用户显式开启并勾选服务才会列工具。
-    let mut mcp_deferred = checkpoint.is_some() && plan_locked && req.mcp_enabled && !req.mcp.is_empty();
+    let mut mcp_deferred =
+        checkpoint.is_some() && plan_locked && req.mcp_enabled && !req.mcp.is_empty();
     let mcp_servers = if !evidence_only && req.mcp_enabled && !req.mcp.is_empty() && !mcp_deferred {
         if plan_locked {
             let mut hidden = Vec::new();
-            attach_mcp_tools(&app, &request_id, &req.mcp, &mut hidden, anthropic, false, document_dir.is_some(), None).await?
+            attach_mcp_tools(
+                &app,
+                &request_id,
+                &req.mcp,
+                &mut hidden,
+                anthropic,
+                false,
+                document_dir.is_some(),
+                None,
+            )
+            .await?
         } else {
-            attach_mcp_tools(&app, &request_id, &req.mcp, &mut tools, anthropic, true, document_dir.is_some(), checkpoint).await?
+            attach_mcp_tools(
+                &app,
+                &request_id,
+                &req.mcp,
+                &mut tools,
+                anthropic,
+                true,
+                document_dir.is_some(),
+                checkpoint,
+            )
+            .await?
         }
     } else {
         Vec::new()
     };
-    if project_tools && !mcp_servers.iter().any(|(s, _)| crate::reverse_doc::research::key(s).is_some()) {
+    if project_tools
+        && !mcp_servers
+            .iter()
+            .any(|(s, _)| crate::reverse_doc::research::key(s).is_some())
+    {
         return Err("本轮项目工具连接失败，请重试".into());
     }
     // 两个数值项：0 / 缺省 = 保持改动前的常量，给了值就夹在安全区间里
@@ -4226,6 +5034,7 @@ async fn agent_run_inner(
         scope: if review_locked { &review_scope } else { &scope },
         protected: &protected,
         request_id: &request_id,
+        desktop_lease,
         checkpoint,
         web_allow: &req.web_allow,
         web_tier,
@@ -4237,7 +5046,13 @@ async fn agent_run_inner(
         document_git: req.document_git,
         hooks: &harness_config.hooks,
         result_cap,
-        max_parallel: if !req.parallel_reads { 1 } else if document_dir.is_some() { 3 } else { MAX_PARALLEL },
+        max_parallel: if !req.parallel_reads {
+            1
+        } else if document_dir.is_some() {
+            3
+        } else {
+            MAX_PARALLEL
+        },
         max_retries: if req.retries { MAX_RETRIES } else { 0 },
         grep_ignore: req.grep_ignore,
         subagent_write: req.subagent_write,
@@ -4255,8 +5070,11 @@ async fn agent_run_inner(
     } else {
         req.messages.clone()
     };
-    let mut messages = crate::agent_protocol::provider_messages(&protocol_messages, anthropic, &system);
-    let document_history = document_dir.as_ref().and_then(|scope| scope.history.as_ref());
+    let mut messages =
+        crate::agent_protocol::provider_messages(&protocol_messages, anthropic, &system);
+    let document_history = document_dir
+        .as_ref()
+        .and_then(|scope| scope.history.as_ref());
     let mut remembered = protocol_messages;
 
     let mut final_text = String::new();
@@ -4288,12 +5106,17 @@ async fn agent_run_inner(
         // 协议不同就不能中途换：messages / tools 已经按主模型的协议拼好了
         .filter(|c| (c.provider.to_lowercase() == "anthropic") == anthropic)
         .filter(|c| !c.model.trim().is_empty() && !c.base_url.trim().is_empty())
-        .filter(|c| c.model.trim() != config.model.trim() || trim_trailing_slash(&c.base_url) != trim_trailing_slash(&config.base_url));
+        .filter(|c| {
+            c.model.trim() != config.model.trim()
+                || trim_trailing_slash(&c.base_url) != trim_trailing_slash(&config.base_url)
+        });
     let mut fell_back = false;
     let mut overflow_retry_from: Option<usize> = None;
     let mut degraded_noticed = false;
     loop {
-        if let Some(task) = checkpoint { task.check()?; }
+        if let Some(task) = checkpoint {
+            task.check()?;
+        }
         if rounds >= MAX_ROUNDS || action_steps >= MAX_ACTION_STEPS {
             break;
         }
@@ -4306,29 +5129,68 @@ async fn agent_run_inner(
         prune_images(&mut messages, KEEP_SHOTS);
         // Resolve the actual model, tool schema and output reserve together on every attempt.
         // This includes fallback models and the tool-free retry after tool degradation.
-        let schema_tokens =
-            if tools.is_empty() { 0 } else { crate::agent_budget::estimate_tokens(&serde_json::to_string(&tools).unwrap_or_default()) };
-        let desktop_budget = (conversation.is_some() || document_dir.is_some()).then(|| {
-            desktop_request_budget(&config, req.context_tokens, schema_tokens, req.thinking.as_deref(), overflow_retry_from)
-        }).transpose().map_err(|message| {
-            emit_err(&app, &request_id, &message);
-            message
-        })?;
-        let output_ceiling = desktop_budget.as_ref().map(|(_, budget)| budget.output_reserve as i64);
-        let request_config = desktop_budget.as_ref().map_or(&config, |(request_config, _)| request_config);
-        let request_thinking = if desktop_budget.as_ref().is_some_and(|(_, budget)| budget.limitations.iter().any(|reason| reason == "thinking_disabled")) {
+        let schema_tokens = if tools.is_empty() {
+            0
+        } else {
+            crate::agent_budget::estimate_tokens(&serde_json::to_string(&tools).unwrap_or_default())
+        };
+        let desktop_budget = (conversation.is_some() || document_dir.is_some())
+            .then(|| {
+                desktop_request_budget(
+                    &config,
+                    req.context_tokens,
+                    schema_tokens,
+                    req.thinking.as_deref(),
+                    overflow_retry_from,
+                )
+            })
+            .transpose()
+            .map_err(|message| {
+                emit_err(&app, &request_id, &message);
+                message
+            })?;
+        let output_ceiling = desktop_budget
+            .as_ref()
+            .map(|(_, budget)| budget.output_reserve as i64);
+        let request_config = desktop_budget
+            .as_ref()
+            .map_or(&config, |(request_config, _)| request_config);
+        let request_thinking = if desktop_budget.as_ref().is_some_and(|(_, budget)| {
+            budget
+                .limitations
+                .iter()
+                .any(|reason| reason == "thinking_disabled")
+        }) {
             None
         } else {
             req.thinking.as_deref()
         };
         let (projected_messages, submitted_tokens) = if let Some(history) = &mut conversation {
-            let resolved = &desktop_budget.as_ref().expect("conversation budget resolved").1;
+            let resolved = &desktop_budget
+                .as_ref()
+                .expect("conversation budget resolved")
+                .1;
             let budget = resolved.input_budget;
-            let mut projected = history.prepare(&app, &client, &config, &request_id, req.context_tokens, anthropic, &system, &messages, budget, overflow_retry_from.is_some()).await?;
+            let mut projected = history
+                .prepare(
+                    &app,
+                    &client,
+                    &config,
+                    &request_id,
+                    req.context_tokens,
+                    anthropic,
+                    &system,
+                    &messages,
+                    budget,
+                    overflow_retry_from.is_some(),
+                )
+                .await?;
             projected.info = projected.info.with_budget(resolved.clone());
             let submitted = projected.info.estimated_tokens.unwrap_or_default();
             if overflow_retry_from.is_some_and(|prior| submitted >= prior) {
-                return Err("CONTEXT_REQUIRED_TOO_LARGE: 请减少当前输入、附件或项目上下文后重试。".into());
+                return Err(
+                    "CONTEXT_REQUIRED_TOO_LARGE: 请减少当前输入、附件或项目上下文后重试。".into(),
+                );
             }
             stats.context_chars = crate::agent_budget::context_chars(&system, &projected.messages);
             stats.budget_ratio = (submitted as f32 / budget.max(1) as f32).clamp(0.0, 1.0);
@@ -4340,15 +5202,24 @@ async fn agent_run_inner(
             let _ = app.emit("agent-context-state", payload);
             if projected.degraded && !degraded_noticed {
                 degraded_noticed = true;
-                emit_step(&app, &request_id, "notice", "info", "上下文已使用本地裁剪，原始对话仍可查看", "");
+                emit_step(
+                    &app,
+                    &request_id,
+                    "notice",
+                    "info",
+                    "上下文已使用本地裁剪，原始对话仍可查看",
+                    "",
+                );
             }
             (projected.messages, submitted)
         } else {
             // fit_context subtracts a fixed answer reserve. For document turns use
             // the resolved input allowance, already net of schema and output tokens.
-            let (schema, context_tokens) = desktop_budget.as_ref().map_or((schema_tokens, context_tokens), |(_, budget)| {
-                (0, budget.input_budget + crate::agent_budget::ANSWER_RESERVE)
-            });
+            let (schema, context_tokens) = desktop_budget
+                .as_ref()
+                .map_or((schema_tokens, context_tokens), |(_, budget)| {
+                    (0, budget.input_budget + crate::agent_budget::ANSWER_RESERVE)
+                });
             let trim = crate::agent_budget::fit_context(
                 &mut system,
                 &mut messages,
@@ -4391,7 +5262,11 @@ async fn agent_run_inner(
             &system,
             &tools,
             // 设置项「Anthropic 流式」关掉时按普通请求发：有些网关的 SSE 会中途断
-            if anthropic && !req.anthropic_stream { None } else { Some(&app) },
+            if anthropic && !req.anthropic_stream {
+                None
+            } else {
+                Some(&app)
+            },
             &request_id,
             primary_model_retries(ctx.max_retries, !fell_back && fallback.is_some()),
             request_thinking,
@@ -4399,7 +5274,11 @@ async fn agent_run_inner(
         )
         .await;
         let round = match round {
-            Err(error) if error.context_overflow && conversation.is_some() && overflow_retry_from.is_none() => {
+            Err(error)
+                if error.context_overflow
+                    && conversation.is_some()
+                    && overflow_retry_from.is_none() =>
+            {
                 overflow_retry_from = Some(submitted_tokens);
                 rounds -= 1;
                 continue;
@@ -4413,8 +5292,17 @@ async fn agent_run_inner(
                 // 模型不支持工具调用：去掉 tools 重发，这一轮只回答
                 tools_enabled = false;
                 tools.clear();
-                if let Some(task) = checkpoint { task.set_stop_reason("tools_unavailable"); }
-                emit_step(&app, &request_id, "notice", "info", "当前模型不支持工具调用，本轮只回答", "");
+                if let Some(task) = checkpoint {
+                    task.set_stop_reason("tools_unavailable");
+                }
+                emit_step(
+                    &app,
+                    &request_id,
+                    "notice",
+                    "info",
+                    "当前模型不支持工具调用，本轮只回答",
+                    "",
+                );
                 rounds -= 1;
                 continue;
             }
@@ -4423,9 +5311,12 @@ async fn agent_run_inner(
                 Some(next) => {
                     let mut retry = RetryInfo::new("fallback", &config.name);
                     retry.next_model = Some(&next.name);
-                    emit_retry_step(&app, &request_id,
+                    emit_retry_step(
+                        &app,
+                        &request_id,
                         &format!("{} 没能回答，改用备用模型 {} 重试", config.name, next.name),
-                        &e.message, retry,
+                        &e.message,
+                        retry,
                     );
                     config = next;
                     overflow_retry_from = None;
@@ -4434,14 +5325,21 @@ async fn agent_run_inner(
                     continue;
                 }
                 None => {
-                    if let Some(task) = checkpoint { task.set_stop_reason("model_error"); }
+                    if let Some(task) = checkpoint {
+                        task.set_stop_reason("model_error");
+                    }
                     emit_err(&app, &request_id, &e.message);
                     return Err(e.message);
                 }
             },
-            Ok(r) => { overflow_retry_from = None; r },
+            Ok(r) => {
+                overflow_retry_from = None;
+                r
+            }
             Err(e) => {
-                if let Some(task) = checkpoint { task.set_stop_reason("model_error"); }
+                if let Some(task) = checkpoint {
+                    task.set_stop_reason("model_error");
+                }
                 let msg = if e.message == TOOLS_UNSUPPORTED {
                     "模型拒绝了这次请求（工具调用）。".to_string()
                 } else {
@@ -4456,9 +5354,17 @@ async fn agent_run_inner(
             usage_total = Some((tp + p, tc + c));
             // 用真实 usage 校准字符→token 的估算系数：这轮发出去的（system + 对话 + 工具表）
             // 加上模型的回答都按字符估，provider 报的总量是分母。裁剪决策从此越用越准。
-            let answer = if round.turn.text.is_empty() { round.streamed.as_str() } else { round.turn.text.as_str() };
-            let estimated = if conversation.is_some() { submitted_tokens + schema_tokens } else {
-                crate::agent_budget::estimate_tokens(&system) + crate::agent_budget::messages_tokens(&messages) + schema_tokens
+            let answer = if round.turn.text.is_empty() {
+                round.streamed.as_str()
+            } else {
+                round.turn.text.as_str()
+            };
+            let estimated = if conversation.is_some() {
+                submitted_tokens + schema_tokens
+            } else {
+                crate::agent_budget::estimate_tokens(&system)
+                    + crate::agent_budget::messages_tokens(&messages)
+                    + schema_tokens
             } + crate::agent_budget::estimate_tokens(answer);
             crate::agent_budget::calibrate_from_usage(estimated, (p + c) as usize);
         }
@@ -4476,7 +5382,9 @@ async fn agent_run_inner(
         }
         if turn.calls.is_empty() {
             if final_text.trim().is_empty() {
-                if let Some(task) = checkpoint { task.set_stop_reason("model_error"); }
+                if let Some(task) = checkpoint {
+                    task.set_stop_reason("model_error");
+                }
                 let msg = "这个模型没有返回文本，也没有调用工具。";
                 emit_err(&app, &request_id, msg);
                 return Err(msg.into());
@@ -4485,7 +5393,14 @@ async fn agent_run_inner(
                 history.save(remembered, &final_text);
             }
             crate::agent_session_log::log_assistant(&request_id, &final_text);
-            finish_hooks(&harness_config.hooks, &scope, permission, checkpoint, plan_locked).await?;
+            finish_hooks(
+                &harness_config.hooks,
+                &scope,
+                permission,
+                checkpoint,
+                plan_locked,
+            )
+            .await?;
             emit_done(
                 &app,
                 &request_id,
@@ -4493,7 +5408,11 @@ async fn agent_run_inner(
                 usage_total,
                 false,
                 stats,
-                if fell_back { Some(config.name.as_str()) } else { None },
+                if fell_back {
+                    Some(config.name.as_str())
+                } else {
+                    None
+                },
             );
             return Ok(());
         }
@@ -4511,7 +5430,10 @@ async fn agent_run_inner(
                 let listed = tool_names.contains(&call.name.as_str())
                     || (req.mcp_enabled && resolve_mcp(&ctx.mcp, &call.name).is_some());
                 if !listed || !dir.allows(&scope, &call.name, &args, req.document_git) {
-                    let error = format!("文档任务拒绝越界或非文档操作：{}；未继续生成或发布", call.name);
+                    let error = format!(
+                        "文档任务拒绝越界或非文档操作：{}；未继续生成或发布",
+                        call.name
+                    );
                     emit_err(&app, &request_id, &error);
                     return Err(error);
                 }
@@ -4519,8 +5441,11 @@ async fn agent_run_inner(
         }
         let mut tool_results: Vec<(String, ToolOutput)> = Vec::new();
         // 只读调用先并发跑掉（`plan_batches` 只取开头连续的合格调用）；写类与要审批的仍串行
-        let reads = if review_locked { Ok(Prefetched::default()) }
-            else { prefetch_readonly(&ctx, &turn.calls, permission).await };
+        let reads = if review_locked {
+            Ok(Prefetched::default())
+        } else {
+            prefetch_readonly(&ctx, &turn.calls, permission).await
+        };
         let mut prefetched = match reads {
             Ok(v) => v,
             Err(cancelled) => {
@@ -4530,7 +5455,10 @@ async fn agent_run_inner(
         };
         // 只读子代理 `task` 也并发：结论仍按 tool_use 顺序回灌
         // Writable tasks and any hooks need to enter the journaled dispatch before they can run.
-        let tasks = if (checkpoint.is_some() && (plan_locked || ctx.subagent_write || !ctx.hooks.is_empty())) || review_locked {
+        let tasks = if (checkpoint.is_some()
+            && (plan_locked || ctx.subagent_write || !ctx.hooks.is_empty()))
+            || review_locked
+        {
             Ok(Prefetched::default())
         } else {
             prefetch_tasks(&ctx, &config, &turn.calls, permission).await
@@ -4580,8 +5508,13 @@ async fn agent_run_inner(
                 let reason = unknown_tool_reason(&call.name, &tool_names);
                 if unknown_shown.insert(call.name.clone()) {
                     emit_step_full(
-                        &app, &request_id, "unknown", "error",
-                        &format!("模型调用了不存在的工具 {}", call.name), &reason, Some(&call.name),
+                        &app,
+                        &request_id,
+                        "unknown",
+                        "error",
+                        &format!("模型调用了不存在的工具 {}", call.name),
+                        &reason,
+                        Some(&call.name),
                     );
                 }
                 p.skip = Some(reason);
@@ -4597,8 +5530,13 @@ async fn agent_run_inner(
                         if hint.is_empty() { String::new() } else { format!("参数：{hint}。") }
                     );
                     emit_step_full(
-                        &app, &request_id, &call.name, "error",
-                        &format!("{} 参数解析失败", call.name), &reason, Some(&call.name),
+                        &app,
+                        &request_id,
+                        &call.name,
+                        "error",
+                        &format!("{} 参数解析失败", call.name),
+                        &reason,
+                        Some(&call.name),
                     );
                     notes.push(format!("{}（参数错误）", call.name));
                     p.skip = Some(reason);
@@ -4611,37 +5549,71 @@ async fn agent_run_inner(
             p.args = args;
             if let Some(dir) = document_dir.as_ref() {
                 if !dir.allows(&scope, &call.name, &p.args, req.document_git) {
-                    p.skip = Some("文档任务只允许读文件、搜索与文档目录内的写入；命令及其它副作用均不执行".into());
+                    p.skip = Some(
+                        "文档任务只允许读文件、搜索与文档目录内的写入；命令及其它副作用均不执行"
+                            .into(),
+                    );
                     prepared.push(p);
                     continue;
                 }
             }
             p.arg = gate_arg(&call.name, &p.args);
-            p.command = if call.name == "run_command" { p.arg.clone() } else { String::new() };
+            p.command = if call.name == "run_command" {
+                p.arg.clone()
+            } else {
+                String::new()
+            };
             let mut gate = tool_gate(permission, &call.name, &p.arg);
             // 文档 MCP 已按本轮只读表逐个匹配，实际派发时还会在同一连接重查声明。
             if document_dir.is_some() && is_mcp && gate == Gate::Ask {
                 gate = Gate::Allow;
             }
             // 改前确认：编辑档的写入从「直接落地」降为「先看 diff」
-            p.diff_confirming =
-                crate::agent_policy::needs_diff_confirm(permission, &call.name, gate, req.diff_confirm);
+            p.diff_confirming = crate::agent_policy::needs_diff_confirm(
+                permission,
+                &call.name,
+                gate,
+                req.diff_confirm,
+            );
             if p.diff_confirming {
                 gate = Gate::Ask;
             }
             if gate == Gate::Deny {
                 let reason = deny_reason(permission, &call.name, &p.arg);
-                emit_step_full(&app, &request_id, &call.name, "denied", &p.summary, &reason, Some(&p.arg_text));
+                emit_step_full(
+                    &app,
+                    &request_id,
+                    &call.name,
+                    "denied",
+                    &p.summary,
+                    &reason,
+                    Some(&p.arg_text),
+                );
                 notes.push(format!("{}（未执行）", p.summary));
                 p.skip = Some(reason);
                 prepared.push(p);
                 continue;
             }
             if let Some(reason) = conflict_block(&scope, &call.name, &p.arg, &p.args) {
-                emit_step_full(&app, &request_id, &call.name, "denied", &p.summary, &reason, Some(&p.arg_text));
+                emit_step_full(
+                    &app,
+                    &request_id,
+                    &call.name,
+                    "denied",
+                    &p.summary,
+                    &reason,
+                    Some(&p.arg_text),
+                );
                 if !conflict_noticed {
                     conflict_noticed = true;
-                    emit_step(&app, &request_id, "conflict", "info", CONFLICT_NOTICE, &reason);
+                    emit_step(
+                        &app,
+                        &request_id,
+                        "conflict",
+                        "info",
+                        CONFLICT_NOTICE,
+                        &reason,
+                    );
                 }
                 notes.push(format!("{}（有冲突，未执行）", p.summary));
                 p.skip = Some(reason);
@@ -4653,9 +5625,18 @@ async fn agent_run_inner(
             // 「正在执行」只在真会执行时发：Deny 已发过 denied，Ask 是在等用户（审批卡就是信号），
             // Review 之后自己会发一条带审查结论的 running。
             if gate == Gate::Allow && !prefetched.started.contains(&index) {
-                emit_step_full(&app, &request_id, &call.name, "running", &p.summary, "", Some(&p.arg_text));
+                emit_step_full(
+                    &app,
+                    &request_id,
+                    &call.name,
+                    "running",
+                    &p.summary,
+                    "",
+                    Some(&p.arg_text),
+                );
             }
-            let (preview, preview_is_diff) = approval_preview(&scope, &call.name, &p.args, &p.summary);
+            let (preview, preview_is_diff) =
+                approval_preview(&scope, &call.name, &p.args, &p.summary);
             p.preview = preview;
             p.preview_is_diff = preview_is_diff;
             // 「以后都允许」的两个例外：只读档永远问（Sensitive / MCP 可能是外发），
@@ -4666,19 +5647,43 @@ async fn agent_run_inner(
             p.needs_confirm = gate == Gate::Ask && !granted.contains(&p.kind) && !remembered;
             // 审查托管：先让 AI 审一遍，只有明确放行才不打扰用户
             if gate == Gate::Review {
-                let (allow, reason) =
-                    review_action(&client, &config, anthropic, &req.user, &p.summary, &p.preview, &request_id).await;
+                let (allow, reason) = review_action(
+                    &client,
+                    &config,
+                    anthropic,
+                    &req.user,
+                    &p.summary,
+                    &p.preview,
+                    &request_id,
+                )
+                .await;
                 if is_cancelled(&request_id) {
                     let msg = cancelled_message();
                     emit_err(&app, &request_id, &msg);
                     return Err(msg);
                 }
                 if allow {
-                    let detail = if reason.is_empty() { "AI 审查通过".to_string() } else { format!("AI 审查通过：{reason}") };
-                    emit_step_full(&app, &request_id, &call.name, "running", &p.summary, &detail, Some(&p.arg_text));
+                    let detail = if reason.is_empty() {
+                        "AI 审查通过".to_string()
+                    } else {
+                        format!("AI 审查通过：{reason}")
+                    };
+                    emit_step_full(
+                        &app,
+                        &request_id,
+                        &call.name,
+                        "running",
+                        &p.summary,
+                        &detail,
+                        Some(&p.arg_text),
+                    );
                 } else {
                     p.needs_confirm = true;
-                    p.review_note = if reason.is_empty() { "AI 审查：需要你确认".into() } else { format!("AI 审查：{reason}") };
+                    p.review_note = if reason.is_empty() {
+                        "AI 审查：需要你确认".into()
+                    } else {
+                        format!("AI 审查：{reason}")
+                    };
                 }
             }
             // 「以后都允许」只对 Ask 档提供：审查托管每次都要过 AI 审、完全权限本来不问；
@@ -4699,7 +5704,9 @@ async fn agent_run_inner(
                 // 刚发的 running 会被审批卡盖住；提问本身不算「正在执行」
             } else if call.name == "exit_plan_mode" {
                 if review_locked && !review_plan_ready {
-                    p.skip = Some("续跑审批前请先调用 update_plan 保存核对后的新计划，再请求批准。".into());
+                    p.skip = Some(
+                        "续跑审批前请先调用 update_plan 保存核对后的新计划，再请求批准。".into(),
+                    );
                     prepared.push(p);
                     continue;
                 }
@@ -4793,7 +5800,9 @@ async fn agent_run_inner(
                             .unwrap_or(true);
                         if approved {
                             if review_locked {
-                                if let Some(task) = checkpoint { task.approve_review()?; }
+                                if let Some(task) = checkpoint {
+                                    task.approve_review()?;
+                                }
                                 review_locked = false;
                                 ctx.scope = &scope;
                             }
@@ -4802,12 +5811,24 @@ async fn agent_run_inner(
                             tools = provider_tools(&tool_names, anthropic);
                             // 把本轮已列好的 MCP 工具补进可见表（进程池仍热着）。
                             if mcp_deferred {
-                                ctx.mcp = attach_mcp_tools(&app, &request_id, &req.mcp, &mut tools, anthropic, true, document_dir.is_some(), checkpoint).await?;
+                                ctx.mcp = attach_mcp_tools(
+                                    &app,
+                                    &request_id,
+                                    &req.mcp,
+                                    &mut tools,
+                                    anthropic,
+                                    true,
+                                    document_dir.is_some(),
+                                    checkpoint,
+                                )
+                                .await?;
                                 mcp_deferred = false;
                             } else {
                                 for (spec, list) in &ctx.mcp {
                                     for tool in list {
-                                        tools.push(crate::mcp::provider_spec(&spec.name, tool, anthropic));
+                                        tools.push(crate::mcp::provider_spec(
+                                            &spec.name, tool, anthropic,
+                                        ));
                                     }
                                 }
                             }
@@ -4892,8 +5913,15 @@ async fn agent_run_inner(
                     format!("{}（{}）", first.summary, first.review_note)
                 };
                 emit_approval(
-                    &app, &request_id, &first.call_id, &first.name, &title, &first.preview,
-                    first.preview_is_diff, &first.kind, first.can_remember,
+                    &app,
+                    &request_id,
+                    &first.call_id,
+                    &first.name,
+                    &title,
+                    &first.preview,
+                    first.preview_is_diff,
+                    &first.kind,
+                    first.can_remember,
                 );
             } else {
                 let patches: Vec<ApprovalPatch> = confirming
@@ -4928,7 +5956,11 @@ async fn agent_run_inner(
             for &i in &confirming {
                 let p = &mut prepared[i];
                 match decision {
-                    Decision::Allow { for_turn, always, answer: _ } => {
+                    Decision::Allow {
+                        for_turn,
+                        always,
+                        answer: _,
+                    } => {
                         // 审查转人工时不记「同类」：每条都要过审查
                         if for_turn && p.gate == Some(Gate::Ask) {
                             granted.insert(p.kind.clone());
@@ -4938,15 +5970,28 @@ async fn agent_run_inner(
                         }
                     }
                     Decision::Deny => {
-                        emit_step_full(&app, &request_id, &p.name, "denied", &p.summary, "用户拒绝", Some(&p.arg_text));
+                        emit_step_full(
+                            &app,
+                            &request_id,
+                            &p.name,
+                            "denied",
+                            &p.summary,
+                            "用户拒绝",
+                            Some(&p.arg_text),
+                        );
                         notes.push(format!("{}（已拒绝）", p.summary));
                         p.skip = Some("用户拒绝了这个操作".to_string());
                     }
                     Decision::TimedOut => {
                         let mins = APPROVAL_WAIT.as_secs() / 60;
                         emit_step_full(
-                            &app, &request_id, &p.name, "denied", &p.summary,
-                            &format!("等待确认超过 {mins} 分钟，已自动拒绝"), Some(&p.arg_text),
+                            &app,
+                            &request_id,
+                            &p.name,
+                            "denied",
+                            &p.summary,
+                            &format!("等待确认超过 {mins} 分钟，已自动拒绝"),
+                            Some(&p.arg_text),
                         );
                         notes.push(format!("{}（确认超时）", p.summary));
                         p.skip = Some(format!(
@@ -4970,40 +6015,88 @@ async fn agent_run_inner(
                 continue;
             }
             // 并发预取只跑了 execute；仍要补 post_hooks + 结果预算。
-            let tool_permission = if checkpoint.is_some() && plan_locked { Permission::Read } else { permission };
+            let tool_permission = if checkpoint.is_some() && plan_locked {
+                Permission::Read
+            } else {
+                permission
+            };
             let result = dispatch_tool_result(
-                &ctx, &config, tool_permission, &p.name, &p.args, prefetched.done.remove(&p.index),
-            ).await;
-            if let Some(task) = checkpoint { task.check()?; }
+                &ctx,
+                &config,
+                tool_permission,
+                &p.name,
+                &p.args,
+                prefetched.done.remove(&p.index),
+            )
+            .await;
+            if let Some(task) = checkpoint {
+                task.check()?;
+            }
             if review_locked && p.name == "update_plan" && result.is_ok() {
                 review_plan_ready = true;
             }
             let failed = match &result {
-                Ok(out) => out.exit_code.map(|code| code != 0).unwrap_or_else(|| command_output_failed(&out.text)),
+                Ok(out) => out
+                    .exit_code
+                    .map(|code| code != 0)
+                    .unwrap_or_else(|| command_output_failed(&out.text)),
                 Err(_) => true,
             };
             match result {
                 Ok(mut out) => {
-                    out.text = repeated_command_result(&last_shell_command, last_shell_failed, &p.command, &out.text);
+                    out.text = repeated_command_result(
+                        &last_shell_command,
+                        last_shell_failed,
+                        &p.command,
+                        &out.text,
+                    );
                     // A pull / merge / stash pop the AI ran left conflicts: hand over, don't resolve.
                     if let Some(root) = changed_repo(&scope, &p.name, &p.arg, &p.args) {
-                        if let Some(reason) = conflict_reason(&crate::git_merge::conflict_state(&root.to_string_lossy())) {
-                            out.text = format!("{}\n\n[Agent 提示] 出现冲突，已停止，不要自行解决。{reason}", out.text);
+                        if let Some(reason) = conflict_reason(&crate::git_merge::conflict_state(
+                            &root.to_string_lossy(),
+                        )) {
+                            out.text = format!(
+                                "{}\n\n[Agent 提示] 出现冲突，已停止，不要自行解决。{reason}",
+                                out.text
+                            );
                             if !conflict_noticed {
                                 conflict_noticed = true;
-                                emit_step(&app, &request_id, "conflict", "info", CONFLICT_NOTICE, &reason);
+                                emit_step(
+                                    &app,
+                                    &request_id,
+                                    "conflict",
+                                    "info",
+                                    CONFLICT_NOTICE,
+                                    &reason,
+                                );
                             }
                         }
                     }
                     // 写入的步骤详情带上 diff，用户能在步骤里看到改了什么
-                    let detail = if p.preview_is_diff && matches!(p.name.as_str(), "write_file" | "edit_file" | "hosts") {
+                    let detail = if p.preview_is_diff
+                        && matches!(p.name.as_str(), "write_file" | "edit_file" | "hosts")
+                    {
                         format!("{}\n\n{}", out.text, clip(&p.preview, DETAIL_CAP))
                     } else {
                         clip(&out.text, DETAIL_CAP)
                     };
-                    emit_step_full(&app, &request_id, &p.name, "done", &p.summary, &detail, Some(&p.arg_text));
+                    emit_step_full(
+                        &app,
+                        &request_id,
+                        &p.name,
+                        "done",
+                        &p.summary,
+                        &detail,
+                        Some(&p.arg_text),
+                    );
                     notes.push(p.summary);
-                    crate::agent_session_log::log_tool(&request_id, &p.call_id, &p.name, &out.text, false);
+                    crate::agent_session_log::log_tool(
+                        &request_id,
+                        &p.call_id,
+                        &p.name,
+                        &out.text,
+                        false,
+                    );
                     tool_results.push((p.call_id, out));
                 }
                 Err(err) if err.contains("AI_REQUEST_CANCELLED") => {
@@ -5012,8 +6105,18 @@ async fn agent_run_inner(
                 }
                 Err(err) if err == crate::agent_computer::FAILSAFE_MESSAGE => {
                     // 紧急停止：不再给模型机会继续动鼠标键盘
-                    if let Some(task) = checkpoint { task.set_stop_reason("emergency_stop"); }
-                    emit_step_full(&app, &request_id, &p.name, "denied", &p.summary, &err, Some(&p.arg_text));
+                    if let Some(task) = checkpoint {
+                        task.set_stop_reason("emergency_stop");
+                    }
+                    emit_step_full(
+                        &app,
+                        &request_id,
+                        &p.name,
+                        "denied",
+                        &p.summary,
+                        &err,
+                        Some(&p.arg_text),
+                    );
                     emit_text(&app, &request_id, &format!("\n\n{err}"));
                     emit_done(
                         &app,
@@ -5022,19 +6125,38 @@ async fn agent_run_inner(
                         usage_total,
                         false,
                         stats,
-                        if fell_back { Some(config.name.as_str()) } else { None },
+                        if fell_back {
+                            Some(config.name.as_str())
+                        } else {
+                            None
+                        },
                     );
                     return Ok(());
                 }
                 Err(err) => {
                     emit_step_full(
-                        &app, &request_id, &p.name, "error", &p.summary, &clip(&err, DETAIL_CAP), Some(&p.arg_text),
+                        &app,
+                        &request_id,
+                        &p.name,
+                        "error",
+                        &p.summary,
+                        &clip(&err, DETAIL_CAP),
+                        Some(&p.arg_text),
                     );
                     notes.push(format!("{}（失败）", p.summary));
                     let text = repeated_command_result(
-                        &last_shell_command, last_shell_failed, &p.command, &format!("错误: {err}"),
+                        &last_shell_command,
+                        last_shell_failed,
+                        &p.command,
+                        &format!("错误: {err}"),
                     );
-                    crate::agent_session_log::log_tool(&request_id, &p.call_id, &p.name, &text, true);
+                    crate::agent_session_log::log_tool(
+                        &request_id,
+                        &p.call_id,
+                        &p.name,
+                        &text,
+                        true,
+                    );
                     tool_results.push((p.call_id, text.into()));
                 }
             }
@@ -5043,7 +6165,13 @@ async fn agent_run_inner(
                 last_shell_failed = failed;
             }
         }
-        if round_is_action(&turn.calls.iter().map(|c| c.name.clone()).collect::<Vec<_>>()) {
+        if round_is_action(
+            &turn
+                .calls
+                .iter()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>(),
+        ) {
             action_steps += 1;
         }
         if document_history.is_some() {
@@ -5056,9 +6184,20 @@ async fn agent_run_inner(
     }
     let msg = limit_message(action_steps >= MAX_ACTION_STEPS, &notes);
     emit_text(&app, &request_id, &msg);
-    finish_hooks(&harness_config.hooks, &scope, permission, checkpoint, plan_locked).await?;
+    finish_hooks(
+        &harness_config.hooks,
+        &scope,
+        permission,
+        checkpoint,
+        plan_locked,
+    )
+    .await?;
     if let Some(task) = checkpoint {
-        task.set_stop_reason(if action_steps >= MAX_ACTION_STEPS { "action_limit" } else { "round_limit" });
+        task.set_stop_reason(if action_steps >= MAX_ACTION_STEPS {
+            "action_limit"
+        } else {
+            "round_limit"
+        });
     }
     emit_done(
         &app,
@@ -5067,7 +6206,11 @@ async fn agent_run_inner(
         usage_total,
         true,
         stats,
-        if fell_back { Some(config.name.as_str()) } else { None },
+        if fell_back {
+            Some(config.name.as_str())
+        } else {
+            None
+        },
     );
     Ok(())
 }
@@ -5075,14 +6218,14 @@ async fn agent_run_inner(
 #[cfg(test)]
 mod tests {
     use super::{
-        arg_hint, await_cancellable, call_summary, candidates_error, unknown_tool_reason, clip_tool_result,
-        command_blocked, command_is_readonly, command_output_failed, conflict_block, count_images, decode_model_body,
-        friendly_model_error, friendly_send_error, gate_arg, is_readonly_tool, is_reasoning_only, limit_message,
-        match_app_name, parse_args,
-        retry_wait, with_grep_ignore, cache_worth_marking,
-        plan_batches, plan_steps, prune_images, repeated_command_result, round_is_action, step_arg, subagent_tools,
-        tool_result_messages, unique_hit, with_prompt_cache, workspace_services, BatchStep, ToolOutput, MAX_PARALLEL,
-        MAX_PLAN_STEPS, SHOT_PLACEHOLDER, TASK_TOOLS, TOOL_RESULT_CAP,
+        arg_hint, await_cancellable, cache_worth_marking, call_summary, candidates_error,
+        clip_tool_result, command_blocked, command_is_readonly, command_output_failed,
+        conflict_block, count_images, decode_model_body, friendly_model_error, friendly_send_error,
+        gate_arg, is_readonly_tool, is_reasoning_only, limit_message, match_app_name, parse_args,
+        plan_batches, plan_steps, prune_images, repeated_command_result, retry_wait,
+        round_is_action, step_arg, subagent_tools, tool_result_messages, unique_hit,
+        unknown_tool_reason, with_grep_ignore, with_prompt_cache, workspace_services, BatchStep,
+        ToolOutput, MAX_PARALLEL, MAX_PLAN_STEPS, SHOT_PLACEHOLDER, TASK_TOOLS, TOOL_RESULT_CAP,
     };
     use crate::agent_proc::run_command;
     use serde_json::json;
@@ -5101,11 +6244,15 @@ mod tests {
     #[test]
     fn desktop_budget_recomputes_for_model_tools_and_overflow() {
         let config = budget_test_config();
-        let (request, budget) = super::desktop_request_budget(&config, 0, 1000, None, None).unwrap();
+        let (request, budget) =
+            super::desktop_request_budget(&config, 0, 1000, None, None).unwrap();
         assert_eq!(budget.output_reserve, 8192);
         assert_eq!(request.max_tokens, 8192);
         assert_eq!(budget.input_budget, 48000 - 1000 - 8192);
-        assert_eq!(super::model_output_budget(&request, None, Some(budget.output_reserve as i64)).0, budget.output_reserve as i64);
+        assert_eq!(
+            super::model_output_budget(&request, None, Some(budget.output_reserve as i64)).0,
+            budget.output_reserve as i64
+        );
         // A retry after the provider rejects tools must free the actual schema allocation.
         let (_, without_tools) = super::desktop_request_budget(&config, 0, 0, None, None).unwrap();
         assert_eq!(without_tools.input_budget, budget.input_budget + 1000);
@@ -5113,14 +6260,19 @@ mod tests {
         let mut fallback = config.clone();
         fallback.model = "small-fallback".into();
         fallback.context_window_tokens = Some(4096);
-        let (fallback_request, fallback_budget) = super::desktop_request_budget(&fallback, 0, 200, None, None).unwrap();
+        let (fallback_request, fallback_budget) =
+            super::desktop_request_budget(&fallback, 0, 200, None, None).unwrap();
         assert_eq!(fallback_budget.effective_window, 4096);
         assert_eq!(fallback_budget.output_reserve, 4096 / 3);
         assert_eq!(fallback_request.max_tokens, (4096 / 3) as i64);
-        let (_, retry) = super::desktop_request_budget(&fallback, 0, 200, None, Some(2000)).unwrap();
+        let (_, retry) =
+            super::desktop_request_budget(&fallback, 0, 200, None, Some(2000)).unwrap();
         assert_eq!(retry.input_budget, 1500);
         assert_eq!(retry.compact_trigger, 1200);
-        assert!(retry.limitations.iter().any(|reason| reason == "overflow_retry"));
+        assert!(retry
+            .limitations
+            .iter()
+            .any(|reason| reason == "overflow_retry"));
         // Non-desktop channels retain their current output policy.
         let mut legacy = config.clone();
         legacy.max_tokens = 32000;
@@ -5130,7 +6282,11 @@ mod tests {
     #[tokio::test]
     async fn desktop_model_request_sends_the_displayed_output_reserve() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        for (mode, requested, window, expected) in [("auto", 4096, 48000, 8192), ("manual", 32768, 1000000, 32768), ("auto", 4096, 4096, 1365)] {
+        for (mode, requested, window, expected) in [
+            ("auto", 4096, 48000, 8192),
+            ("manual", 32768, 1000000, 32768),
+            ("auto", 4096, 4096, 1365),
+        ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
@@ -5141,16 +6297,26 @@ mod tests {
                     let n = socket.read(&mut buffer).await.unwrap();
                     assert_ne!(n, 0);
                     received.extend_from_slice(&buffer[..n]);
-                    if let Some(at) = received.windows(4).position(|part| part == b"\r\n\r\n") { break at + 4; }
+                    if let Some(at) = received.windows(4).position(|part| part == b"\r\n\r\n") {
+                        break at + 4;
+                    }
                 };
                 let headers = String::from_utf8_lossy(&received[..header_end]);
-                let length: usize = headers.lines().find_map(|line| line.split_once(':').filter(|(key, _)| key.eq_ignore_ascii_case("content-length")).map(|(_, value)| value.trim().parse().unwrap())).unwrap();
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.split_once(':')
+                            .filter(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                            .map(|(_, value)| value.trim().parse().unwrap())
+                    })
+                    .unwrap();
                 while received.len() < header_end + length {
                     let n = socket.read(&mut buffer).await.unwrap();
                     assert_ne!(n, 0);
                     received.extend_from_slice(&buffer[..n]);
                 }
-                let body: serde_json::Value = serde_json::from_slice(&received[header_end..header_end + length]).unwrap();
+                let body: serde_json::Value =
+                    serde_json::from_slice(&received[header_end..header_end + length]).unwrap();
                 let reply = json!({"choices":[{"message":{"role":"assistant","content":"fixture response"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}).to_string();
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
                 body
@@ -5160,11 +6326,33 @@ mod tests {
             config.max_tokens = requested;
             config.context_window_tokens = Some(window);
             config.output_budget_mode = Some(mode.into());
-            let (request, budget) = super::desktop_request_budget(&config, 0, 0, None, None).unwrap();
-            let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
-            let response = super::model_turn(&client, &request, false, &json!([{"role":"user","content":"hello"}]), "", &[], None, "budget-model-fixture", 0, None, Some(budget.output_reserve as i64)).await.unwrap_or_else(|error| panic!("{}", error.message));
+            let (request, budget) =
+                super::desktop_request_budget(&config, 0, 0, None, None).unwrap();
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+            let response = super::model_turn(
+                &client,
+                &request,
+                false,
+                &json!([{"role":"user","content":"hello"}]),
+                "",
+                &[],
+                None,
+                "budget-model-fixture",
+                0,
+                None,
+                Some(budget.output_reserve as i64),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.message));
             assert_eq!(response.turn.text, "fixture response");
-            let sent = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+            let sent = tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(sent["max_tokens"], expected);
             assert_eq!(sent["max_tokens"], budget.output_reserve);
             assert_eq!(sent["stream"], false);
@@ -5175,20 +6363,86 @@ mod tests {
     fn document_tasks_reject_commands_and_outside_writes() {
         let root = std::env::temp_dir().canonicalize().unwrap();
         let scope = crate::agent_fs::Scope::new(Some(root.clone()), false);
-        assert!(super::document_tool_allowed(&scope, "doc", "write_file", &json!({"path": "doc/a.md"}), true));
-        assert!(!super::document_tool_allowed(&scope, "doc", "write_file", &json!({"path": "code.rs"}), true));
-        assert!(!super::document_tool_allowed(&scope, "doc", "write_file", &json!({"path": "doc/../code.rs"}), true));
-        assert!(!super::document_tool_allowed(&scope, "doc", "run_command", &json!({"command": "git status"}), true));
-        assert!(!super::document_tool_allowed(&scope, "doc", "remember", &json!({}), true));
-        assert!(super::document_tool_allowed(&scope, "doc", "read_file", &json!({"path": "code.rs"}), true));
+        assert!(super::document_tool_allowed(
+            &scope,
+            "doc",
+            "write_file",
+            &json!({"path": "doc/a.md"}),
+            true
+        ));
+        assert!(!super::document_tool_allowed(
+            &scope,
+            "doc",
+            "write_file",
+            &json!({"path": "code.rs"}),
+            true
+        ));
+        assert!(!super::document_tool_allowed(
+            &scope,
+            "doc",
+            "write_file",
+            &json!({"path": "doc/../code.rs"}),
+            true
+        ));
+        assert!(!super::document_tool_allowed(
+            &scope,
+            "doc",
+            "run_command",
+            &json!({"command": "git status"}),
+            true
+        ));
+        assert!(!super::document_tool_allowed(
+            &scope,
+            "doc",
+            "remember",
+            &json!({}),
+            true
+        ));
+        assert!(super::document_tool_allowed(
+            &scope,
+            "doc",
+            "read_file",
+            &json!({"path": "code.rs"}),
+            true
+        ));
         // 只读 git / LSP：开关开着才放行（关掉回到旧工具集），run_command 永远不在文档任务里。
-        assert!(super::document_tool_allowed(&scope, "doc", "git_read", &json!({"sub": "log"}), true));
-        assert!(super::document_tool_allowed(&scope, "doc", "lsp", &json!({}), true));
-        assert!(!super::document_tool_allowed(&scope, "doc", "git_read", &json!({"sub": "log"}), false));
-        assert!(!super::document_tool_allowed(&scope, "doc", "lsp", &json!({}), false));
+        assert!(super::document_tool_allowed(
+            &scope,
+            "doc",
+            "git_read",
+            &json!({"sub": "log"}),
+            true
+        ));
+        assert!(super::document_tool_allowed(
+            &scope,
+            "doc",
+            "lsp",
+            &json!({}),
+            true
+        ));
+        assert!(!super::document_tool_allowed(
+            &scope,
+            "doc",
+            "git_read",
+            &json!({"sub": "log"}),
+            false
+        ));
+        assert!(!super::document_tool_allowed(
+            &scope,
+            "doc",
+            "lsp",
+            &json!({}),
+            false
+        ));
         // MCP：名字是运行时的。这里放行 mcp_ 前缀，但「哪些服务存在」由本轮 attach 的
         // (server, tool) 表决定——未 attach 的名字在派发时 resolve_mcp 查不到，直接失败。
-        assert!(super::document_tool_allowed(&scope, "doc", "mcp_docs_search", &json!({}), true));
+        assert!(super::document_tool_allowed(
+            &scope,
+            "doc",
+            "mcp_docs_search",
+            &json!({}),
+            true
+        ));
     }
 
     #[test]
@@ -5196,7 +6450,14 @@ mod tests {
         assert!(!TASK_TOOLS.contains(&"task"));
         // 子代理只读：写入、命令、系统设置都不在它的工具表里
         for denied in [
-            "write_file", "edit_file", "delete_path", "move_path", "run_command", "start_process", "hosts", "kill_process",
+            "write_file",
+            "edit_file",
+            "delete_path",
+            "move_path",
+            "run_command",
+            "start_process",
+            "hosts",
+            "kill_process",
             "screenshot",
         ] {
             assert!(!TASK_TOOLS.contains(&denied), "{denied}");
@@ -5262,7 +6523,10 @@ mod tests {
     /// 唯一一次尝试上返回等待，于是真正的失败原因被一句「模型返回了空内容」盖掉。
     #[test]
     fn retry_waits_only_while_attempts_remain() {
-        assert!(retry_wait(0, 0, Some(503), None).is_none(), "关掉重试就不能再等");
+        assert!(
+            retry_wait(0, 0, Some(503), None).is_none(),
+            "关掉重试就不能再等"
+        );
         assert!(retry_wait(0, 0, None, None).is_none());
         // 最后一次尝试：已经没得重试了
         assert!(retry_wait(3, 3, Some(503), None).is_none());
@@ -5275,7 +6539,10 @@ mod tests {
         assert!(retry_wait(0, 3, Some(401), None).is_none());
         assert!(retry_wait(0, 3, Some(400), None).is_none());
         // 服务商给了 Retry-After 就听它的
-        assert_eq!(retry_wait(0, 3, Some(429), Some(7)), Some(Duration::from_secs(7)));
+        assert_eq!(
+            retry_wait(0, 3, Some(429), Some(7)),
+            Some(Duration::from_secs(7))
+        );
     }
 
     #[test]
@@ -5287,7 +6554,13 @@ mod tests {
         assert_eq!(super::primary_model_retries(1, true), 1);
     }
 
-    async fn model_retry_http_fixture(status: u16) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
+    async fn model_retry_http_fixture(
+        status: u16,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -5301,11 +6574,18 @@ mod tests {
                     let n = socket.read(&mut buffer).await.unwrap();
                     assert_ne!(n, 0);
                     raw.extend_from_slice(&buffer[..n]);
-                    if let Some(at) = raw.windows(4).position(|part| part == b"\r\n\r\n") { break at + 4; }
+                    if let Some(at) = raw.windows(4).position(|part| part == b"\r\n\r\n") {
+                        break at + 4;
+                    }
                 };
-                let length: usize = String::from_utf8_lossy(&raw[..header_end]).lines()
-                    .find_map(|line| line.split_once(':').filter(|(key, _)| key.eq_ignore_ascii_case("content-length"))
-                        .map(|(_, value)| value.trim().parse().unwrap())).unwrap();
+                let length: usize = String::from_utf8_lossy(&raw[..header_end])
+                    .lines()
+                    .find_map(|line| {
+                        line.split_once(':')
+                            .filter(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                            .map(|(_, value)| value.trim().parse().unwrap())
+                    })
+                    .unwrap();
                 while raw.len() < header_end + length {
                     let n = socket.read(&mut buffer).await.unwrap();
                     assert_ne!(n, 0);
@@ -5329,18 +6609,49 @@ mod tests {
         let (url, primary_count, primary_server) = model_retry_http_fixture(503).await;
         let mut config = budget_test_config();
         config.base_url = url;
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
         let messages = json!([{"role":"user","content":"hello"}]);
-        let error = super::model_turn(&client, &config, false, &messages, "", &[], None, "retry-primary-fixture",
-            super::primary_model_retries(3, true), None, None).await.err().expect("503 must fail");
+        let error = super::model_turn(
+            &client,
+            &config,
+            false,
+            &messages,
+            "",
+            &[],
+            None,
+            "retry-primary-fixture",
+            super::primary_model_retries(3, true),
+            None,
+            None,
+        )
+        .await
+        .err()
+        .expect("503 must fail");
         primary_server.abort();
         assert_eq!(primary_count.load(Ordering::SeqCst), 2);
         assert!(error.switchable);
         assert!(error.message.contains("503"));
         let (url, backup_count, backup_server) = model_retry_http_fixture(200).await;
         config.base_url = url;
-        let result = super::model_turn(&client, &config, false, &messages, "", &[], None, "retry-backup-fixture", 3, None, None)
-            .await.unwrap_or_else(|error| panic!("{}", error.message));
+        let result = super::model_turn(
+            &client,
+            &config,
+            false,
+            &messages,
+            "",
+            &[],
+            None,
+            "retry-backup-fixture",
+            3,
+            None,
+            None,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
         backup_server.abort();
         assert_eq!(backup_count.load(Ordering::SeqCst), 1);
         assert_eq!(result.turn.text, "backup answered");
@@ -5349,16 +6660,43 @@ mod tests {
     #[tokio::test]
     async fn model_retry_disabled_and_permanent_errors_do_not_repeat() {
         use std::sync::atomic::Ordering;
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
         let messages = json!([{"role":"user","content":"hello"}]);
-        for (status, retries, expected_count, switchable) in [(503, 0, 1, true), (503, 3, 4, true), (401, 3, 1, false), (400, 3, 1, false)] {
+        for (status, retries, expected_count, switchable) in [
+            (503, 0, 1, true),
+            (503, 3, 4, true),
+            (401, 3, 1, false),
+            (400, 3, 1, false),
+        ] {
             let (url, count, server) = model_retry_http_fixture(status).await;
             let mut config = budget_test_config();
             config.base_url = url;
-            let error = super::model_turn(&client, &config, false, &messages, "", &[], None, "retry-status-fixture",
-                retries, None, None).await.err().expect("HTTP failure expected");
+            let error = super::model_turn(
+                &client,
+                &config,
+                false,
+                &messages,
+                "",
+                &[],
+                None,
+                "retry-status-fixture",
+                retries,
+                None,
+                None,
+            )
+            .await
+            .err()
+            .expect("HTTP failure expected");
             server.abort();
-            assert_eq!(count.load(Ordering::SeqCst), expected_count, "status {status}");
+            assert_eq!(
+                count.load(Ordering::SeqCst),
+                expected_count,
+                "status {status}"
+            );
             assert_eq!(error.switchable, switchable, "status {status}");
             assert!(error.message.contains(&status.to_string()));
         }
@@ -5373,9 +6711,27 @@ mod tests {
         let id = format!("retry-cancel-fixture-{}", std::process::id());
         let _guard = crate::cancellation::CancelGuard::new(&id);
         crate::cancellation::cancel_request(&id);
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
-        let error = super::model_turn(&client, &config, false, &json!([{"role":"user","content":"hello"}]), "", &[], None,
-            &id, 3, None, None).await.err().expect("cancelled request must fail");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let error = super::model_turn(
+            &client,
+            &config,
+            false,
+            &json!([{"role":"user","content":"hello"}]),
+            "",
+            &[],
+            None,
+            &id,
+            3,
+            None,
+            None,
+        )
+        .await
+        .err()
+        .expect("cancelled request must fail");
         server.abort();
         assert!(!error.switchable);
         assert!(error.message.contains("AI_REQUEST_CANCELLED"));
@@ -5389,9 +6745,12 @@ mod tests {
         retry.attempt = Some(1);
         retry.max_retries = Some(1);
         retry.wait_ms = Some(400);
-        assert_eq!(serde_json::to_value(&retry).unwrap(), json!({
-            "kind":"http", "model":"Primary", "status":503, "attempt":1, "maxRetries":1, "waitMs":400
-        }));
+        assert_eq!(
+            serde_json::to_value(&retry).unwrap(),
+            json!({
+                "kind":"http", "model":"Primary", "status":503, "attempt":1, "maxRetries":1, "waitMs":400
+            })
+        );
     }
 
     /// Anthropic 1k token 起才缓存：短前缀不打标记（打了也永远命不中）。
@@ -5400,8 +6759,14 @@ mod tests {
         assert!(!cache_worth_marking("hi", &[]));
         assert!(!cache_worth_marking("", &[]));
         let tools = vec![json!({ "name": "read_file", "description": "x".repeat(6_000) })];
-        assert!(cache_worth_marking("你是助手", &tools), "光工具表就够 1k token");
-        assert!(cache_worth_marking(&"规则".repeat(1_200), &[]), "长 system 也够");
+        assert!(
+            cache_worth_marking("你是助手", &tools),
+            "光工具表就够 1k token"
+        );
+        assert!(
+            cache_worth_marking(&"规则".repeat(1_200), &[]),
+            "长 system 也够"
+        );
     }
 
     #[test]
@@ -5410,10 +6775,16 @@ mod tests {
         let body = with_prompt_cache(json!({ "model": "claude" }), "你是助手", &tools);
         // system 变成带断点的 block 数组
         assert_eq!(body["system"][0]["text"], json!("你是助手"));
-        assert_eq!(body["system"][0]["cache_control"]["type"], json!("ephemeral"));
+        assert_eq!(
+            body["system"][0]["cache_control"]["type"],
+            json!("ephemeral")
+        );
         // 断点只打最后一个工具：一个标记覆盖整个 tools 前缀
         assert!(body["tools"][0].get("cache_control").is_none());
-        assert_eq!(body["tools"][1]["cache_control"]["type"], json!("ephemeral"));
+        assert_eq!(
+            body["tools"][1]["cache_control"]["type"],
+            json!("ephemeral")
+        );
         // 没有工具时不该塞一个空 tools 字段
         let bare = with_prompt_cache(json!({ "model": "m" }), "s", &[]);
         assert!(bare.get("tools").is_none());
@@ -5435,7 +6806,11 @@ mod tests {
         let out = await_cancellable(tokio::time::sleep(Duration::from_secs(10)), &id).await;
         let err = out.expect_err("取消应让等待提前返回");
         assert!(err.contains("AI_REQUEST_CANCELLED"), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -5473,11 +6848,17 @@ mod tests {
         );
         assert!(requoted.contains("Agent 提示"));
         // 命令不同 / 首条命令 / 非命令调用（空串）：原样透传
-        assert_eq!(repeated_command_result("git add a", true, "git add a b", out), out);
+        assert_eq!(
+            repeated_command_result("git add a", true, "git add a b", out),
+            out
+        );
         assert_eq!(repeated_command_result("", true, "git add a b", out), out);
         assert_eq!(repeated_command_result("git add a b", true, "", out), out);
         // 上一条成功：改完文件再查一次状态是正常复查，不提示
-        assert_eq!(repeated_command_result("git status", false, "git status", "ok"), "ok");
+        assert_eq!(
+            repeated_command_result("git status", false, "git status", "ok"),
+            "ok"
+        );
     }
 
     #[test]
@@ -5485,7 +6866,9 @@ mod tests {
         assert!(command_output_failed("exit 1\nfatal: x"));
         assert!(command_output_failed("exit 128"));
         assert!(!command_output_failed("exit 0"));
-        assert!(!command_output_failed("On branch master\nnothing to commit"));
+        assert!(!command_output_failed(
+            "On branch master\nnothing to commit"
+        ));
         // 正文里出现 exit 不算
         assert!(!command_output_failed("done\nexit 1"));
     }
@@ -5507,7 +6890,8 @@ mod tests {
         );
         let body = decode_model_body(raw).unwrap();
         assert_eq!(
-            body.pointer("/choices/0/message/content").and_then(|v| v.as_str()),
+            body.pointer("/choices/0/message/content")
+                .and_then(|v| v.as_str()),
             Some("已提交")
         );
         let only_ping = decode_model_body(": OPENROUTER PROCESSING\n\n").unwrap_err();
@@ -5523,7 +6907,8 @@ mod tests {
         );
         let body = decode_model_body(raw).unwrap();
         assert_eq!(
-            body.pointer("/choices/0/message/content").and_then(|v| v.as_str()),
+            body.pointer("/choices/0/message/content")
+                .and_then(|v| v.as_str()),
             Some("好")
         );
         assert_eq!(
@@ -5568,7 +6953,9 @@ mod tests {
         let err = decode_model_body(raw).unwrap_err();
         assert!(is_reasoning_only(&err), "{err}");
         assert!(!is_reasoning_only("连接模型服务失败"));
-        assert!(!is_reasoning_only("模型输出被输出上限（max_tokens）截断，正文为空。"));
+        assert!(!is_reasoning_only(
+            "模型输出被输出上限（max_tokens）截断，正文为空。"
+        ));
     }
 
     #[test]
@@ -5589,7 +6976,8 @@ mod tests {
         );
         let body = decode_model_body(raw).unwrap();
         assert_eq!(
-            body.pointer("/choices/0/message/content").and_then(|v| v.as_str()),
+            body.pointer("/choices/0/message/content")
+                .and_then(|v| v.as_str()),
             Some("答案")
         );
     }
@@ -5665,7 +7053,9 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(bytes)
         };
         let payload = encode("Remove-Item -Recurse -Force C:\\tmp");
-        assert!(command_blocked(&format!("powershell -EncodedCommand {payload}")));
+        assert!(command_blocked(&format!(
+            "powershell -EncodedCommand {payload}"
+        )));
         assert!(command_blocked(&format!("powershell -e {payload}")));
         assert!(command_blocked(&format!("pwsh -enc={payload}")));
         // 普通内联脚本照旧
@@ -5673,7 +7063,10 @@ mod tests {
         assert!(command_blocked("cmd /c del /s /q C:\\tmp"));
         // 正常命令不被误伤
         assert!(!command_blocked("powershell -Command \"Get-ChildItem\""));
-        assert!(!command_blocked(&format!("powershell -EncodedCommand {}", encode("Get-ChildItem"))));
+        assert!(!command_blocked(&format!(
+            "powershell -EncodedCommand {}",
+            encode("Get-ChildItem")
+        )));
     }
 
     /// rebase / --force 按 token 拦截：`git log --grep=rebase` 是查询，必须放行
@@ -5691,7 +7084,9 @@ mod tests {
     fn blacklist_catches_git_spelled_other_ways() {
         assert!(command_blocked("git reset  --hard"));
         assert!(command_blocked("cd sub && git rebase --skip"));
-        assert!(command_blocked("\"C:\\Program Files\\Git\\cmd\\git.exe\" push --force-with-lease=main"));
+        assert!(command_blocked(
+            "\"C:\\Program Files\\Git\\cmd\\git.exe\" push --force-with-lease=main"
+        ));
         assert!(command_blocked("git checkout --theirs src/a.ts"));
         assert!(!command_blocked("git merge -S other"));
         // Chaining, redirects and subexpressions are never read-only.
@@ -5710,10 +7105,16 @@ mod tests {
         fs::create_dir_all(root.join(".git")).unwrap();
         let root = root.canonicalize().unwrap();
         let scope = crate::agent_fs::Scope::new(Some(root.clone()), false);
-        assert!(conflict_block(&scope, "run_command", "git add -A", &json!({})).is_none(), "clear repo");
+        assert!(
+            conflict_block(&scope, "run_command", "git add -A", &json!({})).is_none(),
+            "clear repo"
+        );
         fs::write(root.join(".git").join("MERGE_HEAD"), "x").unwrap();
         let reason = conflict_block(&scope, "run_command", "git add -A", &json!({})).unwrap();
-        assert!(reason.contains("合并中") && reason.contains("提交页"), "{reason}");
+        assert!(
+            reason.contains("合并中") && reason.contains("提交页"),
+            "{reason}"
+        );
         assert!(conflict_block(&scope, "write_file", "", &json!({ "path": "a.txt" })).is_some());
         assert!(conflict_block(&scope, "run_command", "git status", &json!({})).is_none());
         assert!(conflict_block(&scope, "run_command", "npm test", &json!({})).is_none());
@@ -5724,11 +7125,20 @@ mod tests {
     fn made_up_tools_point_at_run_command() {
         let offered = ["read_file", "run_command"];
         let git = unknown_tool_reason("git_add", &offered);
-        assert!(git.contains("没有 git_add") && git.contains("\"git add …\""), "{git}");
-        assert!(git.contains("可用的工具只有：read_file, run_command"), "{git}");
+        assert!(
+            git.contains("没有 git_add") && git.contains("\"git add …\""),
+            "{git}"
+        );
+        assert!(
+            git.contains("可用的工具只有：read_file, run_command"),
+            "{git}"
+        );
         assert!(unknown_tool_reason("git_commit_all", &offered).contains("git commit all"));
         let other = unknown_tool_reason("browse_web", &offered);
-        assert!(!other.contains("run_command {") && other.contains("可用的工具只有"), "{other}");
+        assert!(
+            !other.contains("run_command {") && other.contains("可用的工具只有"),
+            "{other}"
+        );
         assert!(!unknown_tool_reason("git_add", &["read_file"]).contains("run_command {"));
     }
 
@@ -5745,9 +7155,15 @@ mod tests {
             root.join("order").display().to_string(),
             std::env::temp_dir().display().to_string(),
         ];
-        assert_eq!(workspace_services(&root, &picked), vec!["order", "svc/user"]);
+        assert_eq!(
+            workspace_services(&root, &picked),
+            vec!["order", "svc/user"]
+        );
         let repo = root.join("order");
-        assert!(workspace_services(&repo, &picked).is_empty(), "a repo root needs no service list");
+        assert!(
+            workspace_services(&repo, &picked).is_empty(),
+            "a repo root needs no service list"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -5765,9 +7181,13 @@ mod tests {
         assert!(!command_is_readonly("git branch -D main"));
         assert!(!command_is_readonly("git branch -d tmp"));
         assert!(!command_is_readonly("git branch -m old new"));
-        assert!(!command_is_readonly("git branch --set-upstream-to origin/main"));
+        assert!(!command_is_readonly(
+            "git branch --set-upstream-to origin/main"
+        ));
         assert!(!command_is_readonly("git remote remove origin"));
-        assert!(!command_is_readonly("git remote add upstream https://example.com/x.git"));
+        assert!(!command_is_readonly(
+            "git remote add upstream https://example.com/x.git"
+        ));
         assert!(!command_is_readonly("git remote set-url origin ssh://x"));
         assert!(!command_is_readonly("git remote rename origin up"));
         // 裸分支名 = 新建分支；只有 --list 下的位置参数才是匹配模式
@@ -5793,7 +7213,12 @@ mod tests {
         };
         let anthropic_shot = json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t",
             "content": [{ "type": "text", "text": "x" }, { "type": "image", "source": {} }] }] });
-        let mut msgs = vec![shot(1), json!({ "role": "tool", "content": "ok" }), anthropic_shot, shot(3)];
+        let mut msgs = vec![
+            shot(1),
+            json!({ "role": "tool", "content": "ok" }),
+            anthropic_shot,
+            shot(3),
+        ];
         prune_images(&mut msgs, 2);
         assert_eq!(count_images(&msgs[0]["content"]), 0);
         assert_eq!(msgs[0]["content"][1]["text"], SHOT_PLACEHOLDER);
@@ -5804,7 +7229,14 @@ mod tests {
     #[test]
     fn screenshots_ride_after_openai_tool_messages() {
         let results = vec![
-            ("c1".to_string(), ToolOutput { text: "截图 10×10".into(), image: Some("PNG".into()), exit_code: None }),
+            (
+                "c1".to_string(),
+                ToolOutput {
+                    text: "截图 10×10".into(),
+                    image: Some("PNG".into()),
+                    exit_code: None,
+                },
+            ),
             ("c2".to_string(), ToolOutput::from("ok".to_owned())),
         ];
         let msgs = tool_result_messages(false, results);
@@ -5812,8 +7244,18 @@ mod tests {
         assert_eq!(msgs[0]["role"], "tool");
         assert_eq!(msgs[1]["tool_call_id"], "c2");
         assert_eq!(msgs[2]["role"], "user");
-        assert_eq!(msgs[2]["content"][1]["image_url"]["url"], "data:image/png;base64,PNG");
-        let results = vec![("c1".to_string(), ToolOutput { text: "s".into(), image: Some("PNG".into()), exit_code: None })];
+        assert_eq!(
+            msgs[2]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,PNG"
+        );
+        let results = vec![(
+            "c1".to_string(),
+            ToolOutput {
+                text: "s".into(),
+                image: Some("PNG".into()),
+                exit_code: None,
+            },
+        )];
         let anth = tool_result_messages(true, results);
         assert_eq!(anth.len(), 1);
         assert_eq!(anth[0]["content"][0]["content"][1]["source"]["data"], "PNG");
@@ -5821,12 +7263,24 @@ mod tests {
 
     #[test]
     fn summaries_and_gate_args_cover_new_tools() {
-        assert_eq!(call_summary("edit_file", &json!({ "path": "a.ts" })), "修改 a.ts");
-        assert_eq!(call_summary("start_process", &json!({ "command": "npm run dev" })), "后台运行 npm run dev");
+        assert_eq!(
+            call_summary("edit_file", &json!({ "path": "a.ts" })),
+            "修改 a.ts"
+        );
+        assert_eq!(
+            call_summary("start_process", &json!({ "command": "npm run dev" })),
+            "后台运行 npm run dev"
+        );
         assert_eq!(gate_arg("hosts", &json!({ "action": "write" })), "write");
-        assert_eq!(gate_arg("run_command", &json!({ "command": "git status" })), "git status");
+        assert_eq!(
+            gate_arg("run_command", &json!({ "command": "git status" })),
+            "git status"
+        );
         assert!(round_is_action(&["start_process".into()]));
-        assert!(!round_is_action(&["screenshot".into(), "find_files".into()]));
+        assert!(!round_is_action(&[
+            "screenshot".into(),
+            "find_files".into()
+        ]));
     }
 
     /// 双引号参数必须原样到达 git：std 的 MSVC 转义（`\"`）cmd.exe 不认，
@@ -5846,7 +7300,10 @@ mod tests {
             "git -c user.name=\"A B\" -c user.email=a@b.c commit -q --allow-empty -m \"chore: ignore .zcode dir\"",
         );
         assert_eq!(out.trim(), "exit 0", "commit failed: {out}");
-        assert_eq!(run("git log -1 --format=%s").trim(), "chore: ignore .zcode dir");
+        assert_eq!(
+            run("git log -1 --format=%s").trim(),
+            "chore: ignore .zcode dir"
+        );
         assert_eq!(run("git log -1 --format=%an").trim(), "A B");
         // 以引号开头的命令（带空格的程序路径）也不能被 cmd 的去引号规则吃掉
         assert!(run("\"git\" --version").contains("git version"));
@@ -5855,7 +7312,13 @@ mod tests {
 
     #[test]
     fn app_names_match_loosely_but_rank_exact_first() {
-        let names = ["360安全浏览器", "360压缩", "Google Chrome", "微信", "微信开发者工具"];
+        let names = [
+            "360安全浏览器",
+            "360压缩",
+            "Google Chrome",
+            "微信",
+            "微信开发者工具",
+        ];
         assert_eq!(match_app_name("360浏览器", &names), vec![0]);
         assert_eq!(match_app_name("chrome", &names), vec![2]);
         assert_eq!(match_app_name("google  chrome", &names), vec![2]);
@@ -5880,7 +7343,10 @@ mod tests {
 
     #[test]
     fn step_arg_prefers_the_call_target() {
-        assert_eq!(step_arg(&json!({"path": " src/a.rs ", "command": "ls"})), "src/a.rs");
+        assert_eq!(
+            step_arg(&json!({"path": " src/a.rs ", "command": "ls"})),
+            "src/a.rs"
+        );
         assert_eq!(step_arg(&json!({"command": "git status"})), "git status");
         assert_eq!(step_arg(&json!({"pattern": "TODO", "path": ""})), "TODO");
         // numbers count too; nothing meaningful at all stays empty
@@ -5950,10 +7416,17 @@ mod tests {
 
     #[test]
     fn long_tool_results_are_clipped_with_a_hint() {
-        assert_eq!(clip_tool_result("read_file", "short", TOOL_RESULT_CAP), "short");
+        assert_eq!(
+            clip_tool_result("read_file", "short", TOOL_RESULT_CAP),
+            "short"
+        );
         let text = "a".repeat(TOOL_RESULT_CAP + 5_000);
         let clipped = clip_tool_result("read_file", &text, TOOL_RESULT_CAP);
-        assert!(clipped.chars().count() < TOOL_RESULT_CAP + 200, "{}", clipped.chars().count());
+        assert!(
+            clipped.chars().count() < TOOL_RESULT_CAP + 200,
+            "{}",
+            clipped.chars().count()
+        );
         assert!(clipped.contains("已截断"));
         assert!(clipped.contains("offset"));
         assert!(clip_tool_result("grep", &text, TOOL_RESULT_CAP).contains("缩小 pattern"));
@@ -5965,19 +7438,44 @@ mod tests {
 
     #[test]
     fn parallel_batches_are_prefixes_of_allowed_reads() {
-        let read_ok = BatchStep { readonly: true, allowed: true, ready: true };
-        let write = BatchStep { readonly: false, allowed: true, ready: true };
-        let ask = BatchStep { readonly: true, allowed: false, ready: true };
-        let broken = BatchStep { readonly: true, allowed: true, ready: false };
+        let read_ok = BatchStep {
+            readonly: true,
+            allowed: true,
+            ready: true,
+        };
+        let write = BatchStep {
+            readonly: false,
+            allowed: true,
+            ready: true,
+        };
+        let ask = BatchStep {
+            readonly: true,
+            allowed: false,
+            ready: true,
+        };
+        let broken = BatchStep {
+            readonly: true,
+            allowed: true,
+            ready: false,
+        };
         assert_eq!(plan_batches(&[read_ok; 6], MAX_PARALLEL), vec![0, 1, 2, 3]);
         assert_eq!(MAX_PARALLEL, 4);
         // 「并发读取」关掉时上限是 1：顺序不变，只是一次跑一个
         assert_eq!(plan_batches(&[read_ok; 6], 1), vec![0]);
         // 第一个调用要改东西：后面的读必须看到它的结果，整轮串行
-        assert_eq!(plan_batches(&[write, read_ok], MAX_PARALLEL), Vec::<usize>::new());
-        assert_eq!(plan_batches(&[read_ok, write, read_ok], MAX_PARALLEL), vec![0]);
+        assert_eq!(
+            plan_batches(&[write, read_ok], MAX_PARALLEL),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            plan_batches(&[read_ok, write, read_ok], MAX_PARALLEL),
+            vec![0]
+        );
         // 要审批 / 参数坏掉的调用不并发
-        assert_eq!(plan_batches(&[ask, read_ok], MAX_PARALLEL), Vec::<usize>::new());
+        assert_eq!(
+            plan_batches(&[ask, read_ok], MAX_PARALLEL),
+            Vec::<usize>::new()
+        );
         assert_eq!(plan_batches(&[broken], MAX_PARALLEL), Vec::<usize>::new());
         // open_page 会切页面，不算只读
         assert!(is_readonly_tool("grep") && is_readonly_tool("read_file"));
@@ -5989,9 +7487,13 @@ mod tests {
         let args = json!({ "pattern": "*.rs" });
         // 默认（开着）：原样传下去，由模型 / 工具自己的 no_ignore 决定
         assert_eq!(with_grep_ignore(&args, true), args);
-        assert!(with_grep_ignore(&args, false)["no_ignore"].as_bool().unwrap_or(false));
+        assert!(with_grep_ignore(&args, false)["no_ignore"]
+            .as_bool()
+            .unwrap_or(false));
         // 模型明确传了 false，也会被设置项覆盖成 true
         let explicit = json!({ "pattern": "x", "no_ignore": false });
-        assert!(with_grep_ignore(&explicit, false)["no_ignore"].as_bool().unwrap_or(false));
+        assert!(with_grep_ignore(&explicit, false)["no_ignore"]
+            .as_bool()
+            .unwrap_or(false));
     }
 }

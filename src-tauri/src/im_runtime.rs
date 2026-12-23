@@ -164,8 +164,8 @@ fn cursor_path(app: &AppHandle, account: &str) -> Result<PathBuf, String> {
         .join(format!("{}.txt", scoped_identity("weixin", account))))
 }
 
-/// Only actual private text messages enter the shared engine. Message IDs are
-/// account-scoped before entering global reply/progress/approval registries.
+/// Private Weixin text and media messages enter the shared engine. Message IDs
+/// are account-scoped before entering global reply/progress/approval registries.
 fn normalize_message(account: &str, msg: &WeixinMessage) -> Option<MsgCallback> {
     if msg.message_type.unwrap_or(1) != 1
         || msg
@@ -180,7 +180,8 @@ fn normalize_message(account: &str, msg: &WeixinMessage) -> Option<MsgCallback> 
         return None;
     }
     let text = crate::weixin_ilink::extract_text(msg);
-    if text.trim().is_empty() {
+    let (media, media_error) = crate::weixin_ilink::extract_media(msg);
+    if text.trim().is_empty() && media.is_empty() && media_error.is_none() {
         return None;
     }
     let raw_id = msg
@@ -198,11 +199,12 @@ fn normalize_message(account: &str, msg: &WeixinMessage) -> Option<MsgCallback> 
         chattype: "single".into(),
         chatid: None,
         userid: userid.into(),
-        msgtype: "text".into(),
+        msgtype: if media.is_empty() { "text" } else if text.trim().is_empty() { "media" } else { "mixed" }.into(),
         text,
         quote_text: None,
-        media: vec![],
+        media,
         voice_empty: false,
+        media_error,
         body_mentioned: None,
     })
 }
@@ -216,8 +218,8 @@ struct TextReply {
     feedback: Option<crate::weixin_feedback::FeedbackKind>,
 }
 
-/// A text-only protocol never advertises upload or stream replacement support.
-/// Approval prompts must be visible while the original turn is still pending.
+/// The iLink sender consumes text, markdown, progress and approval frames here.
+/// Binary media is sent through the registered media target after host checks.
 fn text_reply(raw: &str) -> Result<Option<TextReply>, String> {
     let v: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     let request = v
@@ -229,7 +231,10 @@ fn text_reply(raw: &str) -> Result<Option<TextReply>, String> {
         .pointer("/body/msgtype")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let feedback=v.pointer("/body/_imFeedback").and_then(Value::as_str).and_then(crate::weixin_feedback::FeedbackKind::parse);
+    let feedback = v
+        .pointer("/body/_imFeedback")
+        .and_then(Value::as_str)
+        .and_then(crate::weixin_feedback::FeedbackKind::parse);
     let (text, final_reply, markdown) = match kind {
         "stream" => {
             let text = v
@@ -264,7 +269,7 @@ fn text_reply(raw: &str) -> Result<Option<TextReply>, String> {
             true,
             false,
         ),
-        _ => return Err("当前通道仅支持私聊文本，不能发送图片、文件或卡片。".into()),
+        _ => return Err("当前微信私聊支持文本、图片和文件，暂不支持卡片消息。".into()),
     };
     if text.is_empty() {
         return Ok(None);
@@ -279,25 +284,52 @@ fn text_reply(raw: &str) -> Result<Option<TextReply>, String> {
 }
 
 type ReplyTargets = Arc<Mutex<HashMap<String, (String, String, Instant)>>>;
-type WeixinTextSender=Arc<dyn Fn(String,String,String)->std::pin::Pin<Box<dyn std::future::Future<Output=Result<(),String>>+Send>>+Send+Sync>;
+type WeixinTextSender = Arc<
+    dyn Fn(
+            String,
+            String,
+            String,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
 
-fn weixin_sender(client: IlinkClient, targets: ReplyTargets, app:AppHandle) -> VirtualSender {
-    weixin_sender_with(Arc::new(move |user,text,token|{let client=client.clone();Box::pin(async move{client.send_text_chunked(&user,&text,&token).await.map(|_|())})}),targets,Some(app))
+fn weixin_sender(client: IlinkClient, targets: ReplyTargets, app: AppHandle) -> VirtualSender {
+    weixin_sender_with(
+        Arc::new(move |user, text, token| {
+            let client = client.clone();
+            Box::pin(async move {
+                client
+                    .send_text_chunked(&user, &text, &token)
+                    .await
+                    .map(|_| ())
+            })
+        }),
+        targets,
+        Some(app),
+    )
 }
 
-fn weixin_sender_with(send:WeixinTextSender, targets:ReplyTargets, app:Option<AppHandle>)->VirtualSender {
-    use crate::weixin_feedback::{FeedbackKind,FeedbackState};
+fn weixin_sender_with(
+    send: WeixinTextSender,
+    targets: ReplyTargets,
+    app: Option<AppHandle>,
+) -> VirtualSender {
+    use crate::weixin_feedback::{FeedbackKind, FeedbackState};
     let rich_sent = Arc::new(Mutex::new(HashSet::<String>::new()));
     let pending_rich = Arc::new(Mutex::new(HashMap::<String, String>::new()));
-    let feedback_states=Arc::new(Mutex::new(HashMap::<String,(FeedbackState,Instant)>::new()));
-    let epoch=Instant::now();
+    let feedback_states = Arc::new(Mutex::new(
+        HashMap::<String, (FeedbackState, Instant)>::new(),
+    ));
+    let epoch = Instant::now();
     Arc::new(move |raw| {
-        let send=Arc::clone(&send);
+        let send = Arc::clone(&send);
         let targets = Arc::clone(&targets);
         let rich_sent = Arc::clone(&rich_sent);
         let pending_rich = Arc::clone(&pending_rich);
-        let feedback_states=Arc::clone(&feedback_states);
-        let app=app.clone();
+        let feedback_states = Arc::clone(&feedback_states);
+        let app = app.clone();
         Box::pin(async move {
             let Some(reply) = text_reply(&raw)? else {
                 return Ok(());
@@ -309,39 +341,101 @@ fn weixin_sender_with(send:WeixinTextSender, targets:ReplyTargets, app:Option<Ap
                 .cloned()
                 .ok_or("微信回复目标已过期")?;
             {
-                let mut states=feedback_states.lock().await;
-                states.retain(|_,(_,seen)|seen.elapsed()<Duration::from_secs(3600));
-                if states.len()>=2048 && !states.contains_key(&reply.request){
-                    if let Some(oldest)=states.iter().min_by_key(|(_,(_,at))|*at).map(|(k,_)|k.clone()){states.remove(&oldest);}
+                let mut states = feedback_states.lock().await;
+                states.retain(|_, (_, seen)| seen.elapsed() < Duration::from_secs(3600));
+                if states.len() >= 2048 && !states.contains_key(&reply.request) {
+                    if let Some(oldest) = states
+                        .iter()
+                        .min_by_key(|(_, (_, at))| *at)
+                        .map(|(k, _)| k.clone())
+                    {
+                        states.remove(&oldest);
+                    }
                 }
-                states.entry(reply.request.clone()).or_insert_with(||(FeedbackState::default(),Instant::now())).1=Instant::now();
+                states
+                    .entry(reply.request.clone())
+                    .or_insert_with(|| (FeedbackState::default(), Instant::now()))
+                    .1 = Instant::now();
             }
-            if let Some(kind)=reply.feedback {
-                let request=format!("wecom-{}",reply.request);
+            if let Some(kind) = reply.feedback {
+                let request = format!("wecom-{}", reply.request);
                 // A final may already have been prepared while this status sat
                 // in the outbox. Never append "still working" after completion.
-                if kind!=FeedbackKind::Received && crate::wecom_reply::is_finished(&format!("stream-{}",reply.request)){return Ok(());}
-                let waiting=if let Some(state)=app.as_ref().and_then(|app|app.try_state::<WecomState>()) {
-                    state.pending_approvals.lock().await.values().any(|pending|pending.request_id==request || pending.request_id==format!("wecom-preflight-{}",reply.request))
-                }else{false};
-                let text=feedback_states.lock().await.get(&reply.request).and_then(|(state,_)|state.message(kind,epoch.elapsed(),waiting));
-                let Some(text)=text else{return Ok(());};
+                if kind != FeedbackKind::Received
+                    && crate::wecom_reply::is_finished(&format!("stream-{}", reply.request))
+                {
+                    return Ok(());
+                }
+                let waiting = if let Some(state) =
+                    app.as_ref().and_then(|app| app.try_state::<WecomState>())
+                {
+                    state
+                        .pending_approvals
+                        .lock()
+                        .await
+                        .values()
+                        .any(|pending| {
+                            pending.request_id == request
+                                || pending.request_id
+                                    == format!("wecom-preflight-{}", reply.request)
+                        })
+                } else {
+                    false
+                };
+                let text = feedback_states
+                    .lock()
+                    .await
+                    .get(&reply.request)
+                    .and_then(|(state, _)| state.message(kind, epoch.elapsed(), waiting));
+                let Some(text) = text else {
+                    return Ok(());
+                };
                 // A slow best-effort acknowledgement must not hold a final or
                 // an approval behind the protocol's normal 20 second timeout.
-                match tokio::time::timeout(Duration::from_secs(3),send(target.0,text,target.1)).await {
-                    Ok(Ok(()))=>{if let Some((state,_))=feedback_states.lock().await.get_mut(&reply.request){state.delivered(kind,epoch.elapsed());}},
-                    result=>crate::wecom_diagnostics::record(&request,"feedback","failed",Some(if result.is_err(){"timeout"}else{"send_failed"}),None,json!({})),
+                match tokio::time::timeout(Duration::from_secs(3), send(target.0, text, target.1))
+                    .await
+                {
+                    Ok(Ok(())) => {
+                        if let Some((state, _)) =
+                            feedback_states.lock().await.get_mut(&reply.request)
+                        {
+                            state.delivered(kind, epoch.elapsed());
+                        }
+                    }
+                    result => crate::wecom_diagnostics::record(
+                        &request,
+                        "feedback",
+                        "failed",
+                        Some(if result.is_err() {
+                            "timeout"
+                        } else {
+                            "send_failed"
+                        }),
+                        None,
+                        json!({}),
+                    ),
                 }
                 return Ok(());
             }
             if reply.text.trim_start().starts_with('🔐') {
-                if feedback_states.lock().await.get(&reply.request).is_some_and(|(state,_)|state.terminal()){return Ok(());}
-                send(target.0,reply.text,target.1).await?;
-                if let Some((state,_))=feedback_states.lock().await.get_mut(&reply.request){state.approval_delivered(epoch.elapsed());}
+                if feedback_states
+                    .lock()
+                    .await
+                    .get(&reply.request)
+                    .is_some_and(|(state, _)| state.terminal())
+                {
+                    return Ok(());
+                }
+                send(target.0, reply.text, target.1).await?;
+                if let Some((state, _)) = feedback_states.lock().await.get_mut(&reply.request) {
+                    state.approval_delivered(epoch.elapsed());
+                }
                 return Ok(());
             }
             if reply.final_reply || reply.markdown {
-                if let Some((state,_))=feedback_states.lock().await.get_mut(&reply.request){state.finish();}
+                if let Some((state, _)) = feedback_states.lock().await.get_mut(&reply.request) {
+                    state.finish();
+                }
             }
             if reply.final_reply && rich_sent.lock().await.remove(&reply.request) {
                 return Ok(());
@@ -361,7 +455,7 @@ fn weixin_sender_with(send:WeixinTextSender, targets:ReplyTargets, app:Option<Ap
             } else {
                 reply.text.clone()
             };
-            send(target.0,text,target.1).await?;
+            send(target.0, text, target.1).await?;
             if reply.markdown {
                 pending_rich.lock().await.remove(&reply.request);
                 rich_sent.lock().await.insert(reply.request);
@@ -432,11 +526,24 @@ async fn poll_weixin(
                     inbound.req_id.clone(),
                     (
                         inbound.userid.clone(),
-                        msg.context_token.unwrap_or_default(),
+                        msg.context_token.clone().unwrap_or_default(),
                         Instant::now(),
                     ),
                 );
                 drop(map);
+                let reply_request = format!("wecom-{}", inbound.msgid);
+                // The target is only needed by Codex's attachment tools.  Do
+                // not retain one for Tianji or DSH turns, where it cannot be
+                // consumed and would unnecessarily occupy the bounded map.
+                if account.bot.orch.engine.lock().await.eq_ignore_ascii_case("codex") {
+                    crate::weixin_ilink::register_reply_target(
+                        &account.runtime_id,
+                        &reply_request,
+                        client.clone(),
+                        &inbound.userid,
+                        msg.context_token.as_deref().unwrap_or_default(),
+                    );
+                }
                 // handle_msg detaches execution; polling continues through model
                 // work, queue waits and approvals without an additional task loop.
                 account.bot.orch.handle_msg(app.clone(), inbound);
@@ -487,10 +594,10 @@ async fn start_account(app: &AppHandle, request: BotRequest) -> Result<Arc<Accou
     let targets: ReplyTargets = Arc::new(Mutex::new(HashMap::new()));
     let sender = prepared_weixin
         .as_ref()
-        .map(|client| weixin_sender(client.clone(), Arc::clone(&targets),app.clone()));
+        .map(|client| weixin_sender(client.clone(), Arc::clone(&targets), app.clone()));
     let state = app.state::<WecomState>();
     let runtime_id = config.bot_id.clone();
-    let bot = crate::wecom_channel::apply_bot_runtime(app, &state, config, sender).await?;
+    let bot = crate::wecom_channel::apply_bot_runtime_with_capabilities(app, &state, config, sender, true).await?;
     let account = Arc::new(Account {
         request,
         runtime_id,
@@ -555,10 +662,18 @@ fn validate_request(request: &BotRequest) -> Result<(), String> {
         if crate::dsh_commands::dsh_installed_version().is_none() {
             return Err("未检测到 DeepSeek Harness".into());
         }
+    } else if config.engine == "codex" {
+        crate::im_codex::check_installation()?;
+        crate::im_codex_files::ReadTools::new(&config.workspace, &config.doc_dir)?;
     } else if config.agent.is_none() {
         return Err("请先配置天玑模型".into());
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn im_codex_probe() -> Result<crate::im_codex::CodexProbe, String> {
+    crate::im_codex::probe().await
 }
 
 fn virtual_config(request: &BotRequest) -> WecomApplyRequest {
@@ -624,21 +739,23 @@ pub(crate) struct ProfileRefreshFailure {
 }
 
 fn preserve_account_scope(next: &mut WecomApplyRequest, current: &WecomApplyRequest) {
-    next.enabled=current.enabled;
-    next.bot_id=current.bot_id.clone();
-    next.bot_secret=current.bot_secret.clone();
-    next.bot_display_name=current.bot_display_name.clone();
-    next.dm_policy=current.dm_policy.clone();
-    next.group_policy=current.group_policy.clone();
-    next.require_mention=current.require_mention;
-    next.allow_users=current.allow_users.clone();
-    next.allow_groups=current.allow_groups.clone();
-    next.paired_users=current.paired_users.clone();
+    next.enabled = current.enabled;
+    next.bot_id = current.bot_id.clone();
+    next.bot_secret = current.bot_secret.clone();
+    next.bot_display_name = current.bot_display_name.clone();
+    next.dm_policy = current.dm_policy.clone();
+    next.group_policy = current.group_policy.clone();
+    next.require_mention = current.require_mention;
+    next.allow_users = current.allow_users.clone();
+    next.allow_groups = current.allow_groups.clone();
+    next.paired_users = current.paired_users.clone();
 }
 
 fn capability_refresh_live(channel: &str, socket_state: &str, poll_alive: bool) -> bool {
-    if channel == "weixin" { return poll_alive; }
-    matches!(socket_state, "connected"|"connecting"|"reconnecting")
+    if channel == "weixin" {
+        return poll_alive;
+    }
+    matches!(socket_state, "connected" | "connecting" | "reconnecting")
 }
 
 /// Capability saves never feed a complete enabled-account list into apply.
@@ -647,85 +764,158 @@ fn capability_refresh_live(channel: &str, socket_state: &str, poll_alive: bool) 
 pub(crate) async fn refresh_profiles(
     app: &AppHandle,
     profile_ids: &[String],
-) -> Result<ProfileRefreshResult,String> {
-    let state=app.state::<ImRuntimeState>();
-    let _lock=state.apply_lock.lock().await;
-    let workspace={
-        let db=app.state::<crate::DbState>();
-        let conn=db.conn.lock().map_err(|_|"IM 数据库锁不可用")?;
+) -> Result<ProfileRefreshResult, String> {
+    let state = app.state::<ImRuntimeState>();
+    let _lock = state.apply_lock.lock().await;
+    let workspace = {
+        let db = app.state::<crate::DbState>();
+        let conn = db.conn.lock().map_err(|_| "IM 数据库锁不可用")?;
         crate::im_workspace::load(&conn)?.ok_or("IM 配置尚未初始化")?
     };
-    let accounts=state.accounts.lock().await.clone();
-    let mut result=ProfileRefreshResult::default();
+    let accounts = state.accounts.lock().await.clone();
+    let mut result = ProfileRefreshResult::default();
     for account in workspace["accounts"].as_array().into_iter().flatten() {
-        if profile_ids.iter().any(|p| account["profileId"]==p.as_str()) {
-            if let Some(id)=account["id"].as_str().filter(|id|!accounts.contains_key(*id)) {result.not_running.push(id.into());}
+        if profile_ids
+            .iter()
+            .any(|p| account["profileId"] == p.as_str())
+        {
+            if let Some(id) = account["id"]
+                .as_str()
+                .filter(|id| !accounts.contains_key(*id))
+            {
+                result.not_running.push(id.into());
+            }
         }
     }
-    for (id,old) in accounts.iter().filter(|(_,account)|profile_ids.contains(&account.request.profile_id)) {
+    for (id, old) in accounts
+        .iter()
+        .filter(|(_, account)| profile_ids.contains(&account.request.profile_id))
+    {
         // Saved account state is authoritative; a stale runtime must never
         // restart an account disabled, deleted or rebound in another window.
-        if !workspace["accounts"].as_array().into_iter().flatten().any(|account| account["id"] == id.as_str() && account["enabled"] == true && account["profileId"] == old.request.profile_id) {
+        if !workspace["accounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|account| {
+                account["id"] == id.as_str()
+                    && account["enabled"] == true
+                    && account["profileId"] == old.request.profile_id
+            })
+        {
             result.not_running.push(id.clone());
             continue;
         }
-        let socket_state=old.bot.sock.status().await.0;
-        let poll_alive=old.poll.lock().await.as_mut().is_some_and(|poll|matches!(poll.done.try_recv(),Err(oneshot::error::TryRecvError::Empty)));
-        if !capability_refresh_live(&old.request.channel,&socket_state,poll_alive) {
+        let socket_state = old.bot.sock.status().await.0;
+        let poll_alive = old.poll.lock().await.as_mut().is_some_and(|poll| {
+            matches!(
+                poll.done.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            )
+        });
+        if !capability_refresh_live(&old.request.channel, &socket_state, poll_alive) {
             result.not_running.push(id.clone());
             continue;
         }
-        let applied=async {
-            let mut request=old.request.clone();
-            let mut config=crate::im_config::build_profile_request(app,&workspace,&request.profile_id)?;
-            preserve_account_scope(&mut config,&request.config);
-            config.paired_users=old.bot.orch.policy.lock().await.paired_users.clone();
-            request.config=config;
-            request.profile_revision=workspace["profiles"].as_array().into_iter().flatten().find(|p|p["id"]==request.profile_id).and_then(|p|p["revision"].as_u64()).ok_or("能力方案不存在")?;
+        let applied = async {
+            let mut request = old.request.clone();
+            let mut config =
+                crate::im_config::build_profile_request(app, &workspace, &request.profile_id)?;
+            preserve_account_scope(&mut config, &request.config);
+            config.codex_binding_revision = account_binding_revision(&workspace, id);
+            config.paired_users = old.bot.orch.policy.lock().await.paired_users.clone();
+            request.config = config;
+            request.profile_revision = workspace["profiles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["id"] == request.profile_id)
+                .and_then(|p| p["revision"].as_u64())
+                .ok_or("能力方案不存在")?;
             validate_request(&request)?;
-            if request.channel=="wecom" || keeps_polling(&old.request,&request) {
-                let shared=app.state::<WecomState>();
-                let config=if request.channel=="weixin" {virtual_config(&request)}else{request.config.clone()};
-                let bot=crate::wecom_channel::apply_bot_runtime(app,&shared,config,None).await?;
-                request.config.paired_users=bot.orch.policy.lock().await.paired_users.clone();
-                let poll=old.poll.lock().await.take();
-                state.accounts.lock().await.insert(id.clone(),Arc::new(Account{request,runtime_id:old.runtime_id.clone(),bot,poll:Mutex::new(poll),error:Arc::clone(&old.error),started:old.started}));
+            if request.channel == "wecom" {
+                let shared = app.state::<WecomState>();
+                let config = if request.channel == "weixin" {
+                    virtual_config(&request)
+                } else {
+                    request.config.clone()
+                };
+                let bot =
+                    crate::wecom_channel::apply_bot_runtime(app, &shared, config, None).await?;
+                request.config.paired_users = bot.orch.policy.lock().await.paired_users.clone();
+                let poll = old.poll.lock().await.take();
+                state.accounts.lock().await.insert(
+                    id.clone(),
+                    Arc::new(Account {
+                        request,
+                        runtime_id: old.runtime_id.clone(),
+                        bot,
+                        poll: Mutex::new(poll),
+                        error: Arc::clone(&old.error),
+                        started: old.started,
+                    }),
+                );
             } else {
                 // Keep a failed restart represented by the existing stopped
                 // account; never leave an untracked live transport behind.
-                stop_account(app,old).await;
-                let next=match start_account(app,request).await {
-                    Ok(next)=>next,
-                    Err(message)=>{
+                stop_account(app, old).await;
+                let next = match start_account(app, request).await {
+                    Ok(next) => next,
+                    Err(message) => {
                         // apply_bot_runtime can allocate its scoped channel
                         // before a later start step fails. Retire that channel
                         // while retaining the stopped Account for diagnostics.
-                        let shared=app.state::<WecomState>();
-                        let orphan=shared.bots.lock().await.get(&old.runtime_id).cloned();
-                        if let Some(bot)=orphan {
-                            crate::wecom_channel::retire_channel(&shared,&bot,"capability_refresh","restart_failed",&[]).await;
-                            bot.dsh.stop().await;bot.docgen_dsh.stop().await;
-                            *bot.applied.lock().await=None;
+                        let shared = app.state::<WecomState>();
+                        let orphan = shared.bots.lock().await.get(&old.runtime_id).cloned();
+                        if let Some(bot) = orphan {
+                            crate::wecom_channel::retire_channel(
+                                &shared,
+                                &bot,
+                                "capability_refresh",
+                                "restart_failed",
+                                &[],
+                            )
+                            .await;
+                            bot.dsh.stop().await;
+                            bot.docgen_dsh.stop().await;
+                            *bot.applied.lock().await = None;
                             shared.bots.lock().await.remove(&old.runtime_id);
                         }
                         return Err(message);
                     }
                 };
-                state.accounts.lock().await.insert(id.clone(),next);
+                state.accounts.lock().await.insert(id.clone(), next);
             }
-            Ok::<(),String>(())
-        }.await;
+            Ok::<(), String>(())
+        }
+        .await;
         match applied {
-            Ok(())=>result.applied.push(id.clone()),
-            Err(_)=>{
-                let message="能力已保存，运行配置更新失败，请到 BOT 运行记录检查后重试".to_string();
-                *old.error.lock().await=message.clone();
-                result.failed.push(ProfileRefreshFailure{id:id.clone(),message});
+            Ok(()) => result.applied.push(id.clone()),
+            Err(_) => {
+                let message =
+                    "能力已保存，运行配置更新失败，请到 BOT 运行记录检查后重试".to_string();
+                *old.error.lock().await = message.clone();
+                result.failed.push(ProfileRefreshFailure {
+                    id: id.clone(),
+                    message,
+                });
             }
         }
     }
-    result.applied.sort(); result.not_running.sort(); result.failed.sort_by(|a,b|a.id.cmp(&b.id));
+    result.applied.sort();
+    result.not_running.sort();
+    result.failed.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(result)
+}
+
+fn account_binding_revision(workspace: &serde_json::Value, account_id: &str) -> u64 {
+    workspace["accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|account| account["id"] == account_id)
+        .and_then(|account| account["bindingRevision"].as_u64())
+        .unwrap_or(0)
 }
 
 #[tauri::command]
@@ -752,6 +942,8 @@ pub async fn im_runtime_apply(
             let incoming = &request.config;
             let mut resolved =
                 crate::im_config::build_profile_request(&app, &workspace, &request.profile_id)?;
+            resolved.codex_binding_revision =
+                account_binding_revision(&workspace, &request.account_id);
             resolved.enabled = incoming.enabled;
             resolved.bot_id = incoming.bot_id.clone();
             resolved.bot_secret = incoming.bot_secret.clone();
@@ -772,7 +964,7 @@ pub async fn im_runtime_apply(
             return Err("BOT 账号 ID 为空或重复".into());
         }
         if !matches!(request.channel.as_str(), "wecom" | "weixin") {
-            return Err("当前仅支持企业微信与微信私聊文本通道".into());
+            return Err("当前仅支持企业微信与微信私聊通道".into());
         }
         if request.channel == "wecom"
             && request.config.enabled
@@ -894,7 +1086,7 @@ pub async fn im_runtime_status(app: AppHandle) -> Result<RuntimeStatus, String> 
             }
             .into();
             detail = if last_error.is_empty() {
-                "微信私聊文本长轮询".into()
+                "微信私聊长轮询".into()
             } else {
                 last_error.clone()
             };
@@ -1002,7 +1194,9 @@ pub async fn im_dsh_models(
         )
         .await;
     if !refresh.unwrap_or(false) {
-        if let Some(catalog)=engine.cached_models().await {return Ok(catalog);}
+        if let Some(catalog) = engine.cached_models().await {
+            return Ok(catalog);
+        }
     }
     let result = match engine.ensure_ready().await {
         // Exact-workspace disk cache was handled above. On a cache miss never
@@ -1015,15 +1209,37 @@ pub async fn im_dsh_models(
 }
 
 #[tauri::command]
-pub async fn im_dsh_model_capabilities(app:AppHandle,profile_id:String,model:String,workspace_path:Option<String>)->Result<crate::wecom_dsh::DshModelCapabilities,String>{
-    static PROBE_LOCK:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
-    if model.trim().is_empty() || model.len()>4096 {return Err("需要明确的 DSH 模型，且标识不得超过4096字节".into());}
-    let workspace={let state=app.state::<crate::DbState>();let conn=state.conn.lock().map_err(|_|"IM 数据库锁不可用")?;crate::im_workspace::load(&conn)?.unwrap_or(json!({"profiles":[]}))};
-    let root=catalog_workspace(&workspace,&profile_id,workspace_path.as_deref())?;
-    let _lock=PROBE_LOCK.lock().await;
-    let engine=crate::wecom_dsh::DshEngine::with_tag(scoped_identity("model-capability",&profile_id));
-    engine.configure(crate::wecom_dsh::Tier::Read,root,String::new(),String::new()).await;
-    let result=match engine.ensure_ready().await {Ok(())=>engine.model_capabilities(&model).await,Err(error)=>Err(error)};
+pub async fn im_dsh_model_capabilities(
+    app: AppHandle,
+    profile_id: String,
+    model: String,
+    workspace_path: Option<String>,
+) -> Result<crate::wecom_dsh::DshModelCapabilities, String> {
+    static PROBE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    if model.trim().is_empty() || model.len() > 4096 {
+        return Err("需要明确的 DSH 模型，且标识不得超过4096字节".into());
+    }
+    let workspace = {
+        let state = app.state::<crate::DbState>();
+        let conn = state.conn.lock().map_err(|_| "IM 数据库锁不可用")?;
+        crate::im_workspace::load(&conn)?.unwrap_or(json!({"profiles":[]}))
+    };
+    let root = catalog_workspace(&workspace, &profile_id, workspace_path.as_deref())?;
+    let _lock = PROBE_LOCK.lock().await;
+    let engine =
+        crate::wecom_dsh::DshEngine::with_tag(scoped_identity("model-capability", &profile_id));
+    engine
+        .configure(
+            crate::wecom_dsh::Tier::Read,
+            root,
+            String::new(),
+            String::new(),
+        )
+        .await;
+    let result = match engine.ensure_ready().await {
+        Ok(()) => engine.model_capabilities(&model).await,
+        Err(error) => Err(error),
+    };
     engine.stop().await;
     result
 }
@@ -1077,7 +1293,7 @@ pub(crate) async fn legacy_weixin_status(app: &AppHandle) -> Result<Value, Strin
             });
         let last_error = account.error.lock().await.clone();
         Ok(
-            json!({"state":if running {if last_error.is_empty(){"connected"}else{"degraded"}}else{"stopped"},"detail":if last_error.is_empty(){"微信私聊文本长轮询"}else{&last_error},"enabled":true,"botId":creds.bot_id,"userId":creds.user_id,"baseUrl":creds.base_url,"lastError":last_error,"running":running}),
+                json!({"state":if running {if last_error.is_empty(){"connected"}else{"degraded"}}else{"stopped"},"detail":if last_error.is_empty(){"微信私聊长轮询"}else{&last_error},"enabled":true,"botId":creds.bot_id,"userId":creds.user_id,"baseUrl":creds.base_url,"lastError":last_error,"running":running}),
         )
     } else {
         Ok(
@@ -1372,6 +1588,7 @@ pub async fn start_task(
         quote_text: None,
         media: vec![],
         voice_empty: false,
+        media_error: None,
         body_mentioned: None,
     };
     state.tasks.lock().await.insert(
@@ -1513,6 +1730,7 @@ pub async fn task_respond(app: AppHandle, run_id: String, text: String) -> Resul
             quote_text: None,
             media: vec![],
             voice_empty: false,
+            media_error: None,
             body_mentioned: None,
         },
     );
@@ -1524,16 +1742,22 @@ mod tests {
     use super::*;
     #[test]
     fn capability_refresh_skips_stopped_poll_and_never_changes_account_authority() {
-        assert!(!capability_refresh_live("weixin","connected",false));
-        assert!(capability_refresh_live("weixin","stopped",true));
-        assert!(!capability_refresh_live("wecom","stopped",false));
-        assert!(capability_refresh_live("wecom","reconnecting",false));
+        assert!(!capability_refresh_live("weixin", "connected", false));
+        assert!(capability_refresh_live("weixin", "stopped", true));
+        assert!(!capability_refresh_live("wecom", "stopped", false));
+        assert!(capability_refresh_live("wecom", "reconnecting", false));
         let current:WecomApplyRequest=serde_json::from_value(json!({"enabled":true,"botId":"live-id","botSecret":"live-secret","botDisplayName":"Live","dmPolicy":"allowlist","groupPolicy":"disabled","requireMention":true,"allowUsers":["u"],"allowGroups":["g"],"pairedUsers":["paired"]})).unwrap();
-        let mut next=current.clone();
-        next.bot_secret="stale".into();next.dm_policy="open".into();next.allow_users.clear();next.self_intro="fresh resource behavior".into();
-        preserve_account_scope(&mut next,&current);
-        assert_eq!(next.bot_secret,"live-secret");assert_eq!(next.dm_policy,"allowlist");assert_eq!(next.allow_users,["u"]);assert_eq!(next.paired_users,["paired"]);
-        assert_eq!(next.self_intro,"fresh resource behavior");
+        let mut next = current.clone();
+        next.bot_secret = "stale".into();
+        next.dm_policy = "open".into();
+        next.allow_users.clear();
+        next.self_intro = "fresh resource behavior".into();
+        preserve_account_scope(&mut next, &current);
+        assert_eq!(next.bot_secret, "live-secret");
+        assert_eq!(next.dm_policy, "allowlist");
+        assert_eq!(next.allow_users, ["u"]);
+        assert_eq!(next.paired_users, ["paired"]);
+        assert_eq!(next.self_intro, "fresh resource behavior");
     }
     #[test]
     fn stale_or_unversioned_apply_is_rejected_before_lifecycle_mutation() {
@@ -1676,52 +1900,145 @@ mod tests {
     }
     #[test]
     fn weixin_adapter_accepts_explicit_receipt_and_progress_but_not_answer_fragments() {
-        for (kind,text) in [("received",crate::wecom_progress::ACK_PLACEHOLDER),("queued","上一条还在处理，本条已排队"),("working","正在思考 · 已用时 30秒…"),("engine_start","正在启动 AI 引擎…")] {
-            let mut frame:Value=serde_json::from_str(&crate::wecom_proto::respond_stream("feedback-request","stream-feedback",text,false)).unwrap();
-            frame["body"]["_imFeedback"]=json!(kind);
-            let reply=text_reply(&frame.to_string()).unwrap();
-            assert!(reply.is_some(),"微信必须显示宿主状态：{kind}");
+        for (kind, text) in [
+            ("received", crate::wecom_progress::ACK_PLACEHOLDER),
+            ("queued", "上一条还在处理，本条已排队"),
+            ("working", "正在思考 · 已用时 30秒…"),
+            ("engine_start", "正在启动 AI 引擎…"),
+        ] {
+            let mut frame: Value = serde_json::from_str(&crate::wecom_proto::respond_stream(
+                "feedback-request",
+                "stream-feedback",
+                text,
+                false,
+            ))
+            .unwrap();
+            frame["body"]["_imFeedback"] = json!(kind);
+            let reply = text_reply(&frame.to_string()).unwrap();
+            assert!(reply.is_some(), "微信必须显示宿主状态：{kind}");
             assert!(!reply.unwrap().final_reply);
         }
-        assert!(text_reply(&crate::wecom_proto::respond_stream("feedback-request","stream-feedback","模型尚未完成的正文片段",false)).unwrap().is_none());
+        assert!(text_reply(&crate::wecom_proto::respond_stream(
+            "feedback-request",
+            "stream-feedback",
+            "模型尚未完成的正文片段",
+            false
+        ))
+        .unwrap()
+        .is_none());
     }
     #[tokio::test]
-    async fn weixin_sender_delivers_receipt_before_result_and_drops_late_status(){
-        let sent=Arc::new(Mutex::new(Vec::<String>::new()));let captured=Arc::clone(&sent);
-        let send:WeixinTextSender=Arc::new(move |user,text,token|{let captured=Arc::clone(&captured);Box::pin(async move{
-            assert_eq!(user,"bound-user");assert_eq!(token,"request-context");captured.lock().await.push(text);Ok(())
-        })});
-        let targets=Arc::new(Mutex::new(HashMap::from([("wx-feedback-integration".into(),("bound-user".into(),"request-context".into(),Instant::now()))])));
-        let sender=weixin_sender_with(send,targets,None);
-        let status=|kind:&str,text:&str|{let mut frame:Value=serde_json::from_str(&crate::wecom_proto::respond_stream("wx-feedback-integration","stream-wx-feedback-integration",text,false)).unwrap();frame["body"]["_imFeedback"]=json!(kind);frame.to_string()};
-        sender(status("received","收到")).await.unwrap();
-        sender(status("received","收到")).await.unwrap();
-        sender(status("working","不应过早发送")).await.unwrap();
-        assert_eq!(sent.lock().await.len(),1);
+    async fn weixin_sender_delivers_receipt_before_result_and_drops_late_status() {
+        let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured = Arc::clone(&sent);
+        let send: WeixinTextSender = Arc::new(move |user, text, token| {
+            let captured = Arc::clone(&captured);
+            Box::pin(async move {
+                assert_eq!(user, "bound-user");
+                assert_eq!(token, "request-context");
+                captured.lock().await.push(text);
+                Ok(())
+            })
+        });
+        let targets = Arc::new(Mutex::new(HashMap::from([(
+            "wx-feedback-integration".into(),
+            (
+                "bound-user".into(),
+                "request-context".into(),
+                Instant::now(),
+            ),
+        )])));
+        let sender = weixin_sender_with(send, targets, None);
+        let status = |kind: &str, text: &str| {
+            let mut frame: Value = serde_json::from_str(&crate::wecom_proto::respond_stream(
+                "wx-feedback-integration",
+                "stream-wx-feedback-integration",
+                text,
+                false,
+            ))
+            .unwrap();
+            frame["body"]["_imFeedback"] = json!(kind);
+            frame.to_string()
+        };
+        sender(status("received", "收到")).await.unwrap();
+        sender(status("received", "收到")).await.unwrap();
+        sender(status("working", "不应过早发送")).await.unwrap();
+        assert_eq!(sent.lock().await.len(), 1);
         assert!(sent.lock().await[0].contains("已收到"));
-        sender(status("queued","排队")).await.unwrap();
-        sender(status("queued","排队")).await.unwrap();
-        sender(crate::wecom_proto::respond_stream("wx-feedback-integration","appr-wx-feedback-integration","🔐 回复「AB12 1」同意",true)).await.unwrap();
-        sender(crate::wecom_proto::respond_markdown("wx-feedback-integration","## 最终结果\n已完成")).await.unwrap();
-        sender(crate::wecom_proto::respond_stream("wx-feedback-integration","stream-wx-feedback-integration","结果已发送",true)).await.unwrap();
-        sender(status("engine_start","不应在结果后出现")).await.unwrap();
-        let messages=sent.lock().await;
-        assert_eq!(messages.len(),4);assert!(messages[1].contains("排队"));assert!(messages[2].starts_with('🔐'));assert_eq!(messages[3],"## 最终结果\n已完成");
+        sender(status("queued", "排队")).await.unwrap();
+        sender(status("queued", "排队")).await.unwrap();
+        sender(crate::wecom_proto::respond_stream(
+            "wx-feedback-integration",
+            "appr-wx-feedback-integration",
+            "🔐 回复「AB12 1」同意",
+            true,
+        ))
+        .await
+        .unwrap();
+        sender(crate::wecom_proto::respond_markdown(
+            "wx-feedback-integration",
+            "## 最终结果\n已完成",
+        ))
+        .await
+        .unwrap();
+        sender(crate::wecom_proto::respond_stream(
+            "wx-feedback-integration",
+            "stream-wx-feedback-integration",
+            "结果已发送",
+            true,
+        ))
+        .await
+        .unwrap();
+        sender(status("engine_start", "不应在结果后出现"))
+            .await
+            .unwrap();
+        let messages = sent.lock().await;
+        assert_eq!(messages.len(), 4);
+        assert!(messages[1].contains("排队"));
+        assert!(messages[2].starts_with('🔐'));
+        assert_eq!(messages[3], "## 最终结果\n已完成");
     }
     #[tokio::test]
-    async fn weixin_feedback_delivery_error_never_prevents_final_result(){
-        use std::sync::atomic::{AtomicBool,Ordering};
-        let first=Arc::new(AtomicBool::new(true));let captured=Arc::new(Mutex::new(vec![]));
-        let first_send=Arc::clone(&first);let sent=Arc::clone(&captured);
-        let send:WeixinTextSender=Arc::new(move |_,text,_|{let first=Arc::clone(&first_send);let sent=Arc::clone(&sent);Box::pin(async move{
-            if first.swap(false,Ordering::SeqCst){return Err("fixture send failed".into());}sent.lock().await.push(text);Ok(())
-        })});
-        let targets=Arc::new(Mutex::new(HashMap::from([("wx-feedback-failed".into(),("u".into(),"ctx".into(),Instant::now()))])));
-        let sender=weixin_sender_with(send,targets,None);
-        let mut frame:Value=serde_json::from_str(&crate::wecom_proto::respond_stream("wx-feedback-failed","stream-wx-feedback-failed","收到",false)).unwrap();frame["body"]["_imFeedback"]=json!("received");
+    async fn weixin_feedback_delivery_error_never_prevents_final_result() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let first = Arc::new(AtomicBool::new(true));
+        let captured = Arc::new(Mutex::new(vec![]));
+        let first_send = Arc::clone(&first);
+        let sent = Arc::clone(&captured);
+        let send: WeixinTextSender = Arc::new(move |_, text, _| {
+            let first = Arc::clone(&first_send);
+            let sent = Arc::clone(&sent);
+            Box::pin(async move {
+                if first.swap(false, Ordering::SeqCst) {
+                    return Err("fixture send failed".into());
+                }
+                sent.lock().await.push(text);
+                Ok(())
+            })
+        });
+        let targets = Arc::new(Mutex::new(HashMap::from([(
+            "wx-feedback-failed".into(),
+            ("u".into(), "ctx".into(), Instant::now()),
+        )])));
+        let sender = weixin_sender_with(send, targets, None);
+        let mut frame: Value = serde_json::from_str(&crate::wecom_proto::respond_stream(
+            "wx-feedback-failed",
+            "stream-wx-feedback-failed",
+            "收到",
+            false,
+        ))
+        .unwrap();
+        frame["body"]["_imFeedback"] = json!("received");
         sender(frame.to_string()).await.unwrap();
-        sender(crate::wecom_proto::respond_stream("wx-feedback-failed","stream-wx-feedback-failed","最终结果",true)).await.unwrap();
-        assert_eq!(*captured.lock().await,vec!["最终结果"]);
+        sender(crate::wecom_proto::respond_stream(
+            "wx-feedback-failed",
+            "stream-wx-feedback-failed",
+            "最终结果",
+            true,
+        ))
+        .await
+        .unwrap();
+        assert_eq!(*captured.lock().await, vec!["最终结果"]);
     }
     #[test]
     fn message_conversion_scopes_ids_and_rejects_unsupported_ingress() {

@@ -35,11 +35,14 @@ futures-util = "0.3"
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
 base64 = "0.22"
+# Validate compressed screenshots before handing them to the CLI.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 url = "2"
 arboard = "3"
 rand = "0.9"
 encoding_rs = "0.8"
 sha2 = "0.10"
+md-5 = "0.10"
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pem", "std", "pkcs8"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 aes = "0.8"
