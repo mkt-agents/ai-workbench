@@ -13,6 +13,13 @@ assert.equal(runtimeChanged(profile,{...profile,config:{...profile.config,maxJob
 const fullCopy={...profile,revision:0,config:{...profile.config,permission:'full'}};
 assert.equal(requiresFullConfirmation(fullCopy,fullCopy),true,'copied full profiles require first-save confirmation');
 assert.equal(requiresFullConfirmation({...fullCopy,revision:1},fullCopy),false);
+const codex = {...fullCopy, revision: 2, config: {...fullCopy.config, engine: 'codex', codexModel: 'cli-model', dshModel: 'dsh-only'}};
+assert.equal(module.exports.engineLabel('codex','Tianji'), 'Codex CLI');
+assert.equal(module.exports.effectivePermission(codex.config), 'full');
+assert.equal(requiresFullConfirmation(fullCopy,codex),true,'new full-access Codex profiles require confirmation');
+assert.equal(requiresFullConfirmation({...codex, config:{...codex.config,permission:'read'}},codex),true,'raising Codex permissions requires confirmation');
+assert.deepEqual(filterProfiles([codex],[],{search:'cli-model',engine:'codex',usage:''}),[codex]);
+assert.deepEqual(filterProfiles([codex],[],{search:'dsh-only',engine:'codex',usage:''}),[],'search uses the active engine model');
 const failed={applied:[],failed:[{id:'a',message:'failed'}],notRunning:[]};
 const empty={applied:[],failed:[],notRunning:[]};
 assert.deepEqual(retainApplication(failed,empty,false),failed,'renaming cannot clear an unresolved apply failure');
