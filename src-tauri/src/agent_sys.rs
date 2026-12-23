@@ -41,10 +41,23 @@ fn shell_open(target: &str) -> Result<(), String> {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let wide = |s: &str| {
+        s.encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
     let verb = wide("open");
     let file = wide(target);
-    let code = unsafe { ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(file.as_ptr()), None, None, SW_SHOWNORMAL) };
+    let code = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
     // ShellExecute reports success with a value greater than 32.
     if code.0 as isize > 32 {
         Ok(())
@@ -90,8 +103,17 @@ pub(crate) fn parse_tasklist(text: &str) -> Vec<ProcRow> {
                 return None;
             }
             let pid = cols[1].trim().parse().ok()?;
-            let mem_kb = cols[4].chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
-            Some(ProcRow { name: cols[0].to_string(), pid, mem_kb })
+            let mem_kb = cols[4]
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse()
+                .unwrap_or(0);
+            Some(ProcRow {
+                name: cols[0].to_string(),
+                pid,
+                mem_kb,
+            })
         })
         .collect()
 }
@@ -105,7 +127,9 @@ fn tasklist_rows() -> Result<Vec<ProcRow>, String> {
             .creation_flags(0x08000000)
             .output()
             .map_err(|e| e.to_string())?;
-        Ok(parse_tasklist(&crate::agent_proc::decode_output(&out.stdout)))
+        Ok(parse_tasklist(&crate::agent_proc::decode_output(
+            &out.stdout,
+        )))
     }
     #[cfg(not(windows))]
     {
@@ -126,12 +150,18 @@ pub(crate) fn list_processes(args: &Value) -> Result<String, String> {
         .take(60)
         .map(|r| format!("{:>7}  {:>8} MB  {}", r.pid, r.mem_kb / 1024, r.name))
         .collect();
-    Ok(format!("共 {total} 个进程（按内存排序，最多列 60 个）\n    PID       内存  名称\n{}", lines.join("\n")))
+    Ok(format!(
+        "共 {total} 个进程（按内存排序，最多列 60 个）\n    PID       内存  名称\n{}",
+        lines.join("\n")
+    ))
 }
 
 pub(crate) fn kill_process(args: &Value) -> Result<String, String> {
     let rows = tasklist_rows()?;
-    let pid_arg = args.get("pid").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())));
+    let pid_arg = args.get("pid").and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+    });
     let name = arg_str(args, "name").to_lowercase();
     let targets: Vec<&ProcRow> = match pid_arg {
         Some(pid) => rows.iter().filter(|r| r.pid as u64 == pid).collect(),
@@ -166,15 +196,31 @@ pub(crate) fn kill_process(args: &Value) -> Result<String, String> {
     }
     Ok(format!(
         "已结束：{}{}",
-        if done.is_empty() { "无".into() } else { done.join("、") },
-        if failed.is_empty() { String::new() } else { format!("\n未结束：{}", failed.join("；")) }
+        if done.is_empty() {
+            "无".into()
+        } else {
+            done.join("、")
+        },
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!("\n未结束：{}", failed.join("；"))
+        }
     ))
 }
 
 fn ports_arg(args: &Value) -> Vec<u16> {
     match args.get("port") {
-        Some(Value::Array(arr)) => arr.iter().filter_map(|v| v.as_u64()).map(|p| p as u16).collect(),
-        Some(v) => v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).map(|p| vec![p as u16]).unwrap_or_default(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_u64())
+            .map(|p| p as u16)
+            .collect(),
+        Some(v) => v
+            .as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+            .map(|p| vec![p as u16])
+            .unwrap_or_default(),
         None => Vec::new(),
     }
 }
@@ -223,7 +269,10 @@ pub(crate) async fn hosts(args: &Value) -> Result<String, String> {
                 return Err("write 需要完整的新 hosts 内容 content（先 read 再整体改写）".into());
             };
             if !crate::hosts_commands::is_admin() {
-                return Err("写 hosts 需要管理员权限：请用户在 Hosts 页点「以管理员身份重启」后再试。".into());
+                return Err(
+                    "写 hosts 需要管理员权限：请用户在 Hosts 页点「以管理员身份重启」后再试。"
+                        .into(),
+                );
             }
             crate::hosts_commands::write_system_hosts(content.to_string()).await
         }
@@ -236,17 +285,24 @@ pub(crate) async fn tunnel(app: &AppHandle, args: &Value) -> Result<String, Stri
     let action = arg_str(args, "action");
     let status = cf::cloudflared_status().await?;
     if action != "status" && !status.installed {
-        return Err(format!("本机没有可用的 cloudflared：{}。请用户在公网隧道页安装。", status.message));
+        return Err(format!(
+            "本机没有可用的 cloudflared：{}。请用户在公网隧道页安装。",
+            status.message
+        ));
     }
     match action.as_str() {
         "status" => {
             let tunnels = cf::cloudflared_tunnel_status(app.state::<cf::CloudflaredState>());
-            Ok(to_json(&json!({ "cloudflared": status, "tunnels": tunnels })))
+            Ok(to_json(
+                &json!({ "cloudflared": status, "tunnels": tunnels }),
+            ))
         }
         "start_quick" => {
             let local_url = arg_str(args, "local_url");
             if local_url.is_empty() {
-                return Err("start_quick 需要本地地址 local_url，比如 http://localhost:3000".into());
+                return Err(
+                    "start_quick 需要本地地址 local_url，比如 http://localhost:3000".into(),
+                );
             }
             let started = cf::cloudflared_start_quick_tunnel(app.clone(), local_url, None).await?;
             Ok(to_json(&started))
@@ -258,7 +314,9 @@ pub(crate) async fn tunnel(app: &AppHandle, args: &Value) -> Result<String, Stri
             }
             cf::cloudflared_stop_tunnel(app.clone(), id).await
         }
-        other => Err(format!("tunnel 不支持 action={other}，可用 status / start_quick / stop")),
+        other => Err(format!(
+            "tunnel 不支持 action={other}，可用 status / start_quick / stop"
+        )),
     }
 }
 
@@ -280,15 +338,24 @@ pub(crate) async fn runtime(args: &Value) -> Result<String, String> {
                     .iter()
                     .find(|v| v.version == version)
                     .or_else(|| list.iter().find(|v| v.version.starts_with(&version)));
-                path = hit.map(|v| v.path.clone()).ok_or_else(|| format!("没有找到 {kind} {version}，先用 list 看可选版本"))?;
+                path = hit
+                    .map(|v| v.path.clone())
+                    .ok_or_else(|| format!("没有找到 {kind} {version}，先用 list 看可选版本"))?;
             }
             if path.is_empty() {
                 return Err("switch 需要 version 或 path".into());
             }
             let result = rt::switch_runtime(kind, path).await?;
-            Ok(format!("{}（版本 {}{}）", result.message, result.version, if result.verified { "，已验证" } else { "" }))
+            Ok(format!(
+                "{}（版本 {}{}）",
+                result.message,
+                result.version,
+                if result.verified { "，已验证" } else { "" }
+            ))
         }
-        other => Err(format!("runtime 不支持 action={other}，可用 list / active / switch")),
+        other => Err(format!(
+            "runtime 不支持 action={other}，可用 list / active / switch"
+        )),
     }
 }
 
@@ -301,7 +368,14 @@ mod tests {
         let text = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\"chrome.exe\",\"1234\",\"Console\",\"1\",\"123,456 K\"\r\nbad line\r\n";
         let rows = parse_tasklist(text);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1], ProcRow { name: "chrome.exe".into(), pid: 1234, mem_kb: 123_456 });
+        assert_eq!(
+            rows[1],
+            ProcRow {
+                name: "chrome.exe".into(),
+                pid: 1234,
+                mem_kb: 123_456
+            }
+        );
     }
 
     #[test]

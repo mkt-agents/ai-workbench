@@ -85,7 +85,10 @@ pub(crate) fn ocr_image(
         return Err("不是文件".into());
     }
     if meta.len() > MAX_IMAGE_BYTES {
-        return Err(format!("图片超过 {}MB，先压缩再识别", MAX_IMAGE_BYTES / 1024 / 1024));
+        return Err(format!(
+            "图片超过 {}MB，先压缩再识别",
+            MAX_IMAGE_BYTES / 1024 / 1024
+        ));
     }
     if !is_ocr_image(path) {
         return Err("不是可识别的图片格式（支持 png/jpg/webp/bmp/tiff/gif）".into());
@@ -97,7 +100,11 @@ pub(crate) fn ocr_image(
     })?;
     let langs = {
         let l = langs.unwrap_or("").trim();
-        if l.is_empty() { DEFAULT_LANGS } else { l }
+        if l.is_empty() {
+            DEFAULT_LANGS
+        } else {
+            l
+        }
     };
 
     // tesseract <img> stdout -l <langs> ：结果打到标准输出。
@@ -197,7 +204,10 @@ mod tests {
             let img = dir.join("x.png");
             let _ = std::fs::write(&img, [0x89, 0x50, 0x4E, 0x47]);
             let err = ocr_image(None, &img, None).unwrap_err();
-            assert!(err.contains("OCR 引擎") || err.contains("Tesseract"), "应报引擎缺失：{err}");
+            assert!(
+                err.contains("OCR 引擎") || err.contains("Tesseract"),
+                "应报引擎缺失：{err}"
+            );
             let _ = std::fs::remove_file(&img);
         }
     }

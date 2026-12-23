@@ -71,7 +71,10 @@ fn parts_text(parts: &[Value]) -> String {
             out.push_str(t);
         } else if let Some(t) = part.get("thinking").and_then(|v| v.as_str()) {
             out.push_str(t);
-        } else if matches!(part.get("type").and_then(Value::as_str), Some("image" | "image_url")) {
+        } else if matches!(
+            part.get("type").and_then(Value::as_str),
+            Some("image" | "image_url")
+        ) {
             // An image's cost depends on its resolution; charge a flat estimate.
             out.push_str(&" ".repeat(3_200));
         } else {
@@ -115,7 +118,11 @@ pub(crate) fn messages_tokens(messages: &[Value]) -> usize {
 /// Characters the round actually carries (system + every message part, images included).
 /// Shown on the answer source line; the model sees tokens, the user reads characters.
 pub(crate) fn context_chars(system: &str, messages: &[Value]) -> usize {
-    system.chars().count() + messages.iter().map(|m| content_text(m).chars().count()).sum::<usize>()
+    system.chars().count()
+        + messages
+            .iter()
+            .map(|m| content_text(m).chars().count())
+            .sum::<usize>()
 }
 
 fn is_tool_result(message: &Value) -> bool {
@@ -125,7 +132,11 @@ fn is_tool_result(message: &Value) -> bool {
     message
         .get("content")
         .and_then(|v| v.as_array())
-        .map(|parts| parts.iter().any(|p| p.get("type").and_then(|v| v.as_str()) == Some("tool_result")))
+        .map(|parts| {
+            parts
+                .iter()
+                .any(|p| p.get("type").and_then(|v| v.as_str()) == Some("tool_result"))
+        })
         .unwrap_or(false)
 }
 
@@ -140,9 +151,13 @@ fn head_tail(text: &str, max_tokens: usize) -> String {
     // room for the omission marker. Otherwise a small result can grow on every
     // iteration when it hovers just above the per-result floor.
     let calibration = CALIBRATION_X100.load(Ordering::Relaxed).max(1);
-    let marker_tokens = estimate_tokens("\n\n…(上下文压缩：这里省略了 18446744073709551615 字符，需要细节请分步查)\n\n");
-    let quarters = max_tokens.saturating_sub(marker_tokens + 2)
-        .saturating_mul(400) / calibration;
+    let marker_tokens = estimate_tokens(
+        "\n\n…(上下文压缩：这里省略了 18446744073709551615 字符，需要细节请分步查)\n\n",
+    );
+    let quarters = max_tokens
+        .saturating_sub(marker_tokens + 2)
+        .saturating_mul(400)
+        / calibration;
     let head_budget = quarters * 2 / 3;
     let tail_budget = quarters / 3;
 
@@ -169,7 +184,9 @@ fn head_tail(text: &str, max_tokens: usize) -> String {
         tail_start = i;
     }
     let tail_start = tail_start.max(head_end);
-    let cut = text.chars().count() - text[..head_end].chars().count() - text[tail_start..].chars().count();
+    let cut = text.chars().count()
+        - text[..head_end].chars().count()
+        - text[tail_start..].chars().count();
     format!(
         "{}\n\n…(上下文压缩：这里省略了 {cut} 字符，需要细节请分步查)\n\n{}",
         &text[..head_end],
@@ -234,7 +251,9 @@ pub(crate) fn shrink_tool_results(messages: &mut [Value], cap: usize) -> usize {
             return shrunk;
         };
         let target = (size / 2).max(MIN_RESULT_TOKENS);
-        if target >= size { return shrunk; }
+        if target >= size {
+            return shrunk;
+        }
         let mut candidate = messages[index].clone();
         if !shrink_tool_message(&mut candidate, target) || message_tokens(&candidate) >= size {
             return shrunk;
@@ -303,8 +322,13 @@ pub(crate) fn fit_context(
     keep_rounds: usize,
 ) -> Trim {
     let limit = limit.max(4_000);
-    let room = limit.saturating_sub(fixed_tokens + ANSWER_RESERVE).max(2_000);
-    let mut trim = Trim { before: estimate_tokens(system) + messages_tokens(messages), ..Default::default() };
+    let room = limit
+        .saturating_sub(fixed_tokens + ANSWER_RESERVE)
+        .max(2_000);
+    let mut trim = Trim {
+        before: estimate_tokens(system) + messages_tokens(messages),
+        ..Default::default()
+    };
 
     // Level 1: tool results may take at most 60% of the conversation room.
     let cap = (room * 3 / 5).max(MIN_RESULT_TOKENS);
@@ -380,7 +404,10 @@ mod tests {
         // CJK ≈ 1 char per token
         assert_eq!(estimate_tokens("上下文"), 3);
         assert!(estimate_tokens("中文") > estimate_tokens("ab"));
-        assert!(message_tokens(&tool_msg("abcd")) > estimate_tokens("abcd"), "每条消息有固定开销");
+        assert!(
+            message_tokens(&tool_msg("abcd")) > estimate_tokens("abcd"),
+            "每条消息有固定开销"
+        );
     }
 
     /// 真实 usage 会把估算系数拉向实际值；离谱的比率被拒收，太小的样本也不收。
@@ -494,7 +521,9 @@ mod tests {
         let mut system = "规则".repeat(2_000);
         let mut history = Vec::new();
         for i in 0..20 {
-            history.push(json!({ "role": "user", "content": format!("问题 {i} {}", "问".repeat(3_000)) }));
+            history.push(
+                json!({ "role": "user", "content": format!("问题 {i} {}", "问".repeat(3_000)) }),
+            );
             history.push(json!({ "role": "assistant", "content": format!("答 {i}") }));
         }
         history.push(tool_msg(&"日志行\n".repeat(20_000)));
@@ -506,7 +535,10 @@ mod tests {
         // The newest turn survives.
         assert_eq!(messages.last().unwrap()["role"], json!("tool"));
         assert!(
-            messages.iter().any(|m| m["content"].as_str().map(|s| s.starts_with("问题 19")).unwrap_or(false)),
+            messages.iter().any(|m| m["content"]
+                .as_str()
+                .map(|s| s.starts_with("问题 19"))
+                .unwrap_or(false)),
             "最新一轮的用户提问必须留下"
         );
     }

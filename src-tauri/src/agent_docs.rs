@@ -20,7 +20,10 @@ pub(crate) fn read_document(path: &Path, cap: usize) -> Result<String, String> {
         return Err("不是文件".into());
     }
     if meta.len() > MAX_FILE_BYTES {
-        return Err(format!("文件超过 {}MB，先拆分再读", MAX_FILE_BYTES / 1024 / 1024));
+        return Err(format!(
+            "文件超过 {}MB，先拆分再读",
+            MAX_FILE_BYTES / 1024 / 1024
+        ));
     }
     let ext = extension(path);
     let text = match ext.as_str() {
@@ -40,9 +43,7 @@ fn pdf_text(path: &Path) -> Result<String, String> {
     let mut out = String::new();
     for (i, page_id) in pages.iter().enumerate() {
         // extract_text 要 1-based 页码列表
-        let chunk = doc
-            .extract_text(&[*page_id])
-            .unwrap_or_default();
+        let chunk = doc.extract_text(&[*page_id]).unwrap_or_default();
         let trimmed = chunk.trim();
         if trimmed.is_empty() {
             continue;
@@ -63,7 +64,10 @@ fn pdf_text(path: &Path) -> Result<String, String> {
 }
 
 /// 读表格：返回 (列名, 数据行)。首行当表头，空名字补 `col_N`。
-pub(crate) fn read_rows(path: &Path, limit: usize) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+pub(crate) fn read_rows(
+    path: &Path,
+    limit: usize,
+) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
     // 和 read_document 同一道体积闸门：以前这里没有，2GB 的 CSV 会先全量读入再全量解析，
     // 最后才 truncate 丢掉多余行。
     let meta = std::fs::metadata(path).map_err(|e| format!("读不到表：{e}"))?;
@@ -71,7 +75,10 @@ pub(crate) fn read_rows(path: &Path, limit: usize) -> Result<(Vec<String>, Vec<V
         return Err("不是文件".into());
     }
     if meta.len() > MAX_FILE_BYTES {
-        return Err(format!("文件超过 {}MB，先拆分再读", MAX_FILE_BYTES / 1024 / 1024));
+        return Err(format!(
+            "文件超过 {}MB，先拆分再读",
+            MAX_FILE_BYTES / 1024 / 1024
+        ));
     }
     let ext = extension(path);
     let mut rows: Vec<Vec<String>> = match ext.as_str() {
@@ -254,7 +261,10 @@ mod tests {
 
     #[test]
     fn csv_handles_quotes_and_crlf() {
-        let rows = csv_rows("name,note\r\n张三,\"说,你好\"\r\n李四,\"带\"\"引号\"\"\"\r\n", ',');
+        let rows = csv_rows(
+            "name,note\r\n张三,\"说,你好\"\r\n李四,\"带\"\"引号\"\"\"\r\n",
+            ',',
+        );
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1], vec!["张三", "说,你好"]);
         assert_eq!(rows[2][1], "带\"引号\"");

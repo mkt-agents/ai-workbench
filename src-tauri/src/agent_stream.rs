@@ -42,15 +42,23 @@ pub(crate) fn delta_content(chunk: &Value) -> Option<&str> {
 /// `(prompt, completion)` tokens when the chunk carries a usage block (usually the last one).
 pub(crate) fn chunk_usage(chunk: &Value) -> Option<(u64, u64)> {
     let usage = chunk.get("usage")?;
-    let prompt = usage.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-    let completion = usage.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+    let prompt = usage
+        .get("prompt_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let completion = usage
+        .get("completion_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     (prompt > 0 || completion > 0).then_some((prompt, completion))
 }
 
 /// Input tokens the provider served from its prompt cache.
 /// OpenAI-style: `usage.prompt_cache_hit_tokens` (DeepSeek) or `prompt_tokens_details.cached_tokens`.
 pub(crate) fn chunk_cache_hit(chunk: &Value) -> u64 {
-    let direct = chunk.pointer("/usage/prompt_cache_hit_tokens").and_then(|v| v.as_u64());
+    let direct = chunk
+        .pointer("/usage/prompt_cache_hit_tokens")
+        .and_then(|v| v.as_u64());
     let nested = chunk
         .pointer("/usage/prompt_tokens_details/cached_tokens")
         .and_then(|v| v.as_u64());
@@ -107,7 +115,11 @@ impl AnthropicStream {
                     .get("content_block")
                     .cloned()
                     .unwrap_or_else(|| json!({ "type": "text" }));
-                let text = block.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let text = block
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 if block.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
                     self.args[index] = tool_input_raw(block.get("input"));
                 }
@@ -142,7 +154,10 @@ impl AnthropicStream {
                         Ok(Some(piece.to_string()))
                     }
                     "input_json_delta" => {
-                        let piece = delta.get("partial_json").and_then(|v| v.as_str()).unwrap_or("");
+                        let piece = delta
+                            .get("partial_json")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
                         self.grow(index);
                         self.args[index].push_str(piece);
                         Ok(None)
@@ -157,7 +172,10 @@ impl AnthropicStream {
                         Ok(None)
                     }
                     "signature_delta" => {
-                        let piece = delta.get("signature").and_then(|v| v.as_str()).unwrap_or("");
+                        let piece = delta
+                            .get("signature")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
                         if !piece.is_empty() {
                             self.grow(index);
                             self.signatures[index].push_str(piece);
@@ -169,7 +187,10 @@ impl AnthropicStream {
             }
             "content_block_stop" => {
                 let index = block_index(&event);
-                if index < self.args.len() && self.args[index].is_empty() && self.blocks[index].get("type").and_then(|v| v.as_str()) == Some("tool_use") {
+                if index < self.args.len()
+                    && self.args[index].is_empty()
+                    && self.blocks[index].get("type").and_then(|v| v.as_str()) == Some("tool_use")
+                {
                     // No input at all is a valid empty call, not a broken one.
                     self.args[index] = "{}".to_string();
                 }
@@ -192,7 +213,8 @@ impl AnthropicStream {
 
     /// `(prompt, completion)` tokens reported by the stream, when it reported any.
     pub(crate) fn usage(&self) -> Option<(u64, u64)> {
-        (self.input_tokens > 0 || self.output_tokens > 0).then_some((self.input_tokens, self.output_tokens))
+        (self.input_tokens > 0 || self.output_tokens > 0)
+            .then_some((self.input_tokens, self.output_tokens))
     }
 
     /// Input tokens that came from the prompt cache (0 when the provider said nothing).
@@ -202,7 +224,14 @@ impl AnthropicStream {
 
     /// The folded `message` body (`{ "content": [...] }`), ready for `parse_anthropic`.
     pub(crate) fn into_body(self) -> Value {
-        let AnthropicStream { blocks, texts, args, thoughts, signatures, .. } = self;
+        let AnthropicStream {
+            blocks,
+            texts,
+            args,
+            thoughts,
+            signatures,
+            ..
+        } = self;
         // `thinking` / `redacted_thinking` 必须原样回放（含 signature）：多轮工具调用时
         // Anthropic 要求 assistant 轮的思考块完整在场，删掉会被拒。它们不当作答案正文。
         let content: Vec<Value> = blocks
@@ -257,18 +286,34 @@ impl AnthropicStream {
             let kind = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
             self.blocks.push(block.clone());
             self.texts.push(if kind == "text" {
-                block.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                block
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
             } else {
                 String::new()
             });
-            self.args.push(if kind == "tool_use" { tool_input_raw(block.get("input")) } else { String::new() });
+            self.args.push(if kind == "tool_use" {
+                tool_input_raw(block.get("input"))
+            } else {
+                String::new()
+            });
             self.thoughts.push(if kind == "thinking" {
-                block.get("thinking").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                block
+                    .get("thinking")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
             } else {
                 String::new()
             });
             self.signatures.push(if kind == "thinking" {
-                block.get("signature").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                block
+                    .get("signature")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
             } else {
                 String::new()
             });
@@ -310,7 +355,11 @@ fn tool_input_raw(input: Option<&Value>) -> String {
 /// `429` / `5xx` / a connection error are transient (free routers answer 429 all
 /// day); everything else is the caller's problem and is returned as-is. A
 /// `Retry-After` header wins over our own backoff.
-pub(crate) fn retry_plan(status: Option<u16>, attempt: u32, retry_after: Option<u64>) -> Option<Duration> {
+pub(crate) fn retry_plan(
+    status: Option<u16>,
+    attempt: u32,
+    retry_after: Option<u64>,
+) -> Option<Duration> {
     const MAX_RETRIES: u32 = 3;
     if attempt >= MAX_RETRIES {
         return None;
@@ -378,7 +427,10 @@ impl ThinkFilter {
                     self.buf.drain(..lead + CLOSE.len());
                     continue;
                 }
-                if rest.is_empty() || (rest.len() < CLOSE.len() && (CLOSE.starts_with(rest) || OPEN.starts_with(rest))) {
+                if rest.is_empty()
+                    || (rest.len() < CLOSE.len()
+                        && (CLOSE.starts_with(rest) || OPEN.starts_with(rest)))
+                {
                     // Only whitespace or the beginning of a tag so far: wait for more.
                     return out;
                 }
@@ -416,7 +468,11 @@ impl ThinkFilter {
     }
 
     fn emit(&mut self, out: &mut String, text: &str) {
-        let text = if self.started { text } else { text.trim_start() };
+        let text = if self.started {
+            text
+        } else {
+            text.trim_start()
+        };
         if !text.is_empty() {
             self.started = true;
             out.push_str(text);
@@ -428,7 +484,8 @@ impl ThinkFilter {
 fn partial_tag_start(buf: &str) -> Option<usize> {
     let lt = buf.rfind('<')?;
     let tail = buf[lt..].to_ascii_lowercase();
-    (tail.len() < CLOSE.len() && (OPEN.starts_with(&tail) || CLOSE.starts_with(&tail))).then_some(lt)
+    (tail.len() < CLOSE.len() && (OPEN.starts_with(&tail) || CLOSE.starts_with(&tail)))
+        .then_some(lt)
 }
 
 #[cfg(test)]
@@ -490,10 +547,15 @@ mod tests {
 
     #[test]
     fn delta_and_usage_are_read_from_chunks() {
-        let chunk = json!({ "choices": [{ "delta": { "content": "hi", "reasoning_content": "x" } }] });
+        let chunk =
+            json!({ "choices": [{ "delta": { "content": "hi", "reasoning_content": "x" } }] });
         assert_eq!(delta_content(&chunk), Some("hi"));
-        assert_eq!(delta_content(&json!({ "choices": [{ "delta": { "reasoning": "x" } }] })), None);
-        let last = json!({ "choices": [], "usage": { "prompt_tokens": 12, "completion_tokens": 30 } });
+        assert_eq!(
+            delta_content(&json!({ "choices": [{ "delta": { "reasoning": "x" } }] })),
+            None
+        );
+        let last =
+            json!({ "choices": [], "usage": { "prompt_tokens": 12, "completion_tokens": 30 } });
         assert_eq!(chunk_usage(&last), Some((12, 30)));
         assert_eq!(chunk_usage(&chunk), None);
     }
@@ -509,11 +571,17 @@ mod tests {
     #[test]
     fn anthropic_text_deltas_fold_into_one_text_block() {
         let mut acc = AnthropicStream::default();
-        assert_eq!(acc.push(r#"{"type":"message_start","message":{"content":[],"usage":{"input_tokens":9}}}"#), Ok(None));
+        assert_eq!(
+            acc.push(
+                r#"{"type":"message_start","message":{"content":[],"usage":{"input_tokens":9}}}"#
+            ),
+            Ok(None)
+        );
         assert_eq!(acc.push(r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#), Ok(None));
         assert_eq!(acc.push(r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你"}}"#), Ok(Some("你".into())));
         assert_eq!(acc.push(r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"好"}}"#), Ok(Some("好".into())));
-        acc.push(r#"{"type":"content_block_stop","index":0}"#).unwrap();
+        acc.push(r#"{"type":"content_block_stop","index":0}"#)
+            .unwrap();
         acc.push(r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}"#).unwrap();
         acc.push(r#"{"type":"message_stop"}"#).unwrap();
         assert_eq!(acc.usage(), Some((9, 4)));
@@ -564,15 +632,21 @@ mod tests {
 
         // An error event is surfaced, not swallowed.
         let mut acc = AnthropicStream::default();
-        let err = acc.push(r#"{"type":"error","error":{"type":"overloaded_error","message":"服务繁忙"}}"#);
+        let err = acc
+            .push(r#"{"type":"error","error":{"type":"overloaded_error","message":"服务繁忙"}}"#);
         assert_eq!(err, Err("服务繁忙".to_string()));
     }
 
     #[test]
     fn anthropic_message_start_may_carry_the_whole_message() {
-        let acc = fold(&[r#"{"type":"message_start","message":{"content":[{"type":"text","text":"整段"}],"usage":{"input_tokens":3,"output_tokens":2}}}"#]);
+        let acc = fold(&[
+            r#"{"type":"message_start","message":{"content":[{"type":"text","text":"整段"}],"usage":{"input_tokens":3,"output_tokens":2}}}"#,
+        ]);
         assert_eq!(acc.usage(), Some((3, 2)));
-        assert_eq!(acc.into_body()["content"], json!([{ "type": "text", "text": "整段" }]));
+        assert_eq!(
+            acc.into_body()["content"],
+            json!([{ "type": "text", "text": "整段" }])
+        );
     }
 
     #[test]
@@ -603,10 +677,19 @@ mod tests {
 
     #[test]
     fn retry_after_wins_over_backoff() {
-        assert_eq!(retry_plan(Some(429), 0, Some(7)), Some(Duration::from_secs(7)));
+        assert_eq!(
+            retry_plan(Some(429), 0, Some(7)),
+            Some(Duration::from_secs(7))
+        );
         // 离谱的取值夹紧，不照做
-        assert_eq!(retry_plan(Some(429), 0, Some(0)), Some(Duration::from_secs(1)));
-        assert_eq!(retry_plan(Some(429), 0, Some(9_999)), Some(Duration::from_secs(60)));
+        assert_eq!(
+            retry_plan(Some(429), 0, Some(0)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            retry_plan(Some(429), 0, Some(9_999)),
+            Some(Duration::from_secs(60))
+        );
         let first = retry_plan(Some(503), 0, None).unwrap();
         assert!(first >= Duration::from_millis(300) && first < Duration::from_millis(600));
         let second = retry_plan(Some(503), 1, None).unwrap();

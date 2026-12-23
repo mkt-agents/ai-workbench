@@ -38,7 +38,9 @@ pub(crate) fn query(path: &Path, sql: &str, limit: usize) -> Result<String, Stri
         }
     }
 
-    let mut statement = conn.prepare(sql).map_err(|e| format!("SQL 有语法错误：{e}"))?;
+    let mut statement = conn
+        .prepare(sql)
+        .map_err(|e| format!("SQL 有语法错误：{e}"))?;
     let column_count = statement.column_count();
     let names: Vec<String> = (0..column_count)
         .map(|i| statement.column_name(i).unwrap_or("?").to_string())
@@ -67,7 +69,9 @@ pub(crate) fn query(path: &Path, sql: &str, limit: usize) -> Result<String, Stri
         result.push(cells.join("\t"));
     }
     if total > limit {
-        result.push(format!("…（共 {total} 行，只返回前 {limit} 行，用 LIMIT / 聚合收窄）"));
+        result.push(format!(
+            "…（共 {total} 行，只返回前 {limit} 行，用 LIMIT / 聚合收窄）"
+        ));
     }
     Ok(result.join("\n"))
 }
@@ -91,8 +95,8 @@ fn check_select(sql: &str) -> Result<(), String> {
         .filter(|t| !t.is_empty())
         .collect();
     for banned in [
-        "attach", "detach", "pragma", "insert", "update", "delete", "drop", "create", "alter", "vacuum", "replace",
-        "into",
+        "attach", "detach", "pragma", "insert", "update", "delete", "drop", "create", "alter",
+        "vacuum", "replace", "into",
     ] {
         if tokens.contains(&banned) {
             return Err(format!("查询里不能出现 `{banned}`"));
@@ -118,7 +122,12 @@ mod tests {
     #[test]
     fn aggregates_over_the_imported_table() {
         let path = temp_csv("agg", "name,amount\n甲,10\n乙,20\n丙,30\n");
-        let out = query(&path, "SELECT count(*) AS n, sum(amount) AS total FROM t", 100).unwrap();
+        let out = query(
+            &path,
+            "SELECT count(*) AS n, sum(amount) AS total FROM t",
+            100,
+        )
+        .unwrap();
         assert!(out.starts_with("n\ttotal"));
         assert!(out.contains("3\t60"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

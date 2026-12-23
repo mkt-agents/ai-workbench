@@ -21,7 +21,13 @@ fn append_line(request_id: &str, event: Value) {
     let Some(dir) = sessions_dir() else { return };
     let safe: String = request_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if safe.is_empty() {
         return;
@@ -30,7 +36,9 @@ fn append_line(request_id: &str, event: Value) {
     let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) else {
         return;
     };
-    let Ok(line) = serde_json::to_string(&event) else { return };
+    let Ok(line) = serde_json::to_string(&event) else {
+        return;
+    };
     let _ = writeln!(file, "{line}");
 }
 

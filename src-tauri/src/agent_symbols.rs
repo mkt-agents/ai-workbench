@@ -32,8 +32,8 @@ const KEYWORDS: &[(&str, &str)] = &[
 
 /// Extensions worth scanning; everything else is skipped without being read.
 const SOURCE_EXT: &[&str] = &[
-    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "py", "go", "java", "kt", "kts", "cs", "cpp", "cc",
-    "c", "h", "hpp", "rb", "php", "swift", "scala", "dart", "lua", "sh", "ps1",
+    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "py", "go", "java", "kt", "kts",
+    "cs", "cpp", "cc", "c", "h", "hpp", "rb", "php", "swift", "scala", "dart", "lua", "sh", "ps1",
 ];
 
 const HIT_CAP: usize = 50;
@@ -104,7 +104,9 @@ fn definition_of(line: &str) -> Option<(&'static str, String)> {
         let Some((_, kind)) = KEYWORDS.iter().find(|(kw, _)| *kw == word.as_str()) else {
             continue;
         };
-        let Some(next) = words.get(i + 1) else { continue };
+        let Some(next) = words.get(i + 1) else {
+            continue;
+        };
         // The name has to start with an identifier character: `fn(` is a call, `fn foo` a def.
         let first = next.chars().next()?;
         if !(first.is_alphabetic() || first == '_' || first == '$') {
@@ -159,10 +161,17 @@ pub(crate) fn symbols(scope: &Scope, args: &Value, request_id: &str) -> Result<S
         return Err("缺少符号名（query）".into());
     }
     let kind = arg_str(args, "kind");
-    let kind = if kind.is_empty() { None } else { Some(kind.as_str()) };
+    let kind = if kind.is_empty() {
+        None
+    } else {
+        Some(kind.as_str())
+    };
     let max = args
         .get("max")
-        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        })
         .map(|n| n as usize)
         .unwrap_or(20)
         .clamp(1, HIT_CAP);
@@ -176,20 +185,30 @@ pub(crate) fn symbols(scope: &Scope, args: &Value, request_id: &str) -> Result<S
     let mut skipped_big = 0usize;
     let mut capped = false;
     let mut scan = |path: &Path| {
+        if !scope.permits_existing(path) {
+            return true;
+        }
         if !is_source_file(path) {
             return true;
         }
-        let Ok(meta) = path.metadata() else { return true };
+        let Ok(meta) = path.metadata() else {
+            return true;
+        };
         // 生成物 / 打包产物读进来只会拖慢搜索
         if meta.len() > 1_000_000 {
             skipped_big += 1;
             return true;
         }
-        let Ok(text) = std::fs::read_to_string(path) else { return true };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return true;
+        };
         scanned += 1;
         let shown = scope.show(path);
         for sym in scan_text(&text, &query, kind) {
-            hits.push(format!("{shown}:{}: {}  [{}]", sym.line, sym.text, sym.kind));
+            hits.push(format!(
+                "{shown}:{}: {}  [{}]",
+                sym.line, sym.text, sym.kind
+            ));
             if hits.len() >= max {
                 capped = true;
                 return false;
@@ -207,13 +226,19 @@ pub(crate) fn symbols(scope: &Scope, args: &Value, request_id: &str) -> Result<S
         return Ok(format!(
             "没有找到「{query}」的定义行（启发式：只看关键字 + 名字，扫了 {scanned} 个源文件{}）。\
              可以换 grep 搜引用，或用 find_files 缩小范围。",
-            if skipped_big > 0 { format!("，跳过 {skipped_big} 个大文件") } else { String::new() }
+            if skipped_big > 0 {
+                format!("，跳过 {skipped_big} 个大文件")
+            } else {
+                String::new()
+            }
         ));
     }
     let mut out = format!("「{query}」的定义（启发式，扫了 {scanned} 个源文件）：\n");
     out.push_str(&hits.join("\n"));
     if capped {
-        out.push_str(&format!("\n（已到上限 {max} 条，可能有更多：用 path 缩小范围或调大 max）"));
+        out.push_str(&format!(
+            "\n（已到上限 {max} 条，可能有更多：用 path 缩小范围或调大 max）"
+        ));
     }
     Ok(out)
 }

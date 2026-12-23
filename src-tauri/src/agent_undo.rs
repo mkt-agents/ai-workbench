@@ -123,7 +123,9 @@ fn list_files(dir: &Path) -> Vec<UndoFile> {
 /// `%APPDATA%\com.ai-workbench.app\agent-snapshots`, created on demand.
 fn root() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
-    let dir = PathBuf::from(appdata).join("com.ai-workbench.app").join("agent-snapshots");
+    let dir = PathBuf::from(appdata)
+        .join("com.ai-workbench.app")
+        .join("agent-snapshots");
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
 }
@@ -134,7 +136,10 @@ fn turn_dir(root: &Path, request_id: &str) -> Option<PathBuf> {
     if request_id.is_empty() || request_id.len() > 80 {
         return None;
     }
-    if !request_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if !request_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return None;
     }
     Some(root.join(request_id))
@@ -179,7 +184,13 @@ pub(crate) fn snapshot_before_move(request_id: &str, from: &Path, to: &Path) -> 
     let Some(root) = root() else {
         return false;
     };
-    snapshot_into(&root, request_id, from, Kind::Move, Some(to.display().to_string()))
+    snapshot_into(
+        &root,
+        request_id,
+        from,
+        Kind::Move,
+        Some(to.display().to_string()),
+    )
 }
 
 /// Whether this turn left anything to undo (cheap check used when finishing the answer).
@@ -192,7 +203,13 @@ pub(crate) fn has_snapshot(request_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn snapshot_into(root: &Path, request_id: &str, target: &Path, kind: Kind, to: Option<String>) -> bool {
+fn snapshot_into(
+    root: &Path,
+    request_id: &str,
+    target: &Path,
+    kind: Kind,
+    to: Option<String>,
+) -> bool {
     let Some(dir) = turn_dir(root, request_id) else {
         return false;
     };
@@ -220,7 +237,13 @@ fn snapshot_into(root: &Path, request_id: &str, target: &Path, kind: Kind, to: O
         if !target.exists() {
             return false;
         }
-        Entry { path: target.display().to_string(), snapshot: None, bytes: 0, kind, to }
+        Entry {
+            path: target.display().to_string(),
+            snapshot: None,
+            bytes: 0,
+            kind,
+            to,
+        }
     } else if target.is_file() {
         let Ok(meta) = target.metadata() else {
             return false;
@@ -236,12 +259,22 @@ fn snapshot_into(root: &Path, request_id: &str, target: &Path, kind: Kind, to: O
             path: target.display().to_string(),
             snapshot: Some(name),
             bytes: meta.len(),
-            kind: if kind == Kind::Delete { Kind::Delete } else { Kind::Write },
+            kind: if kind == Kind::Delete {
+                Kind::Delete
+            } else {
+                Kind::Write
+            },
             to: None,
         }
     } else {
         // 新建文件：撤销就是把它删掉。
-        Entry { path: target.display().to_string(), snapshot: None, bytes: 0, kind: Kind::Create, to: None }
+        Entry {
+            path: target.display().to_string(),
+            snapshot: None,
+            bytes: 0,
+            kind: Kind::Create,
+            to: None,
+        }
     };
     entries.push(entry);
     if write_manifest(&dir, &entries).is_err() {
@@ -276,7 +309,9 @@ fn undo_entry(dir: &Path, entry: &Entry) -> Result<bool, String> {
             if !target.exists() {
                 return Ok(false);
             }
-            std::fs::remove_file(target).map(|_| true).map_err(|e| format!("删除失败：{e}"))
+            std::fs::remove_file(target)
+                .map(|_| true)
+                .map_err(|e| format!("删除失败：{e}"))
         }
         Kind::Move => {
             let Some(to) = &entry.to else {
@@ -337,7 +372,10 @@ fn undo_from(root: &Path, request_id: &str, only: Option<&str>) -> Result<String
         }
     }
     // 已还原的从清单里划掉：再点「全部还原」不该重做一遍
-    let left: Vec<Entry> = entries.into_iter().filter(|e| !done.contains(&e.path)).collect();
+    let left: Vec<Entry> = entries
+        .into_iter()
+        .filter(|e| !done.contains(&e.path))
+        .collect();
     let left_count = left.len();
     if left.is_empty() {
         let _ = std::fs::remove_dir_all(&dir);
@@ -348,10 +386,18 @@ fn undo_from(root: &Path, request_id: &str, only: Option<&str>) -> Result<String
 
     let mut lines: Vec<String> = Vec::new();
     if !restored.is_empty() {
-        lines.push(format!("已还原 {} 个文件：{}", restored.len(), restored.join("、")));
+        lines.push(format!(
+            "已还原 {} 个文件：{}",
+            restored.len(),
+            restored.join("、")
+        ));
     }
     if !removed.is_empty() {
-        lines.push(format!("已删除 {} 个本轮新建的文件：{}", removed.len(), removed.join("、")));
+        lines.push(format!(
+            "已删除 {} 个本轮新建的文件：{}",
+            removed.len(),
+            removed.join("、")
+        ));
     }
     if !failed.is_empty() {
         lines.push(format!(
@@ -378,7 +424,13 @@ fn prune(root: &Path) {
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
         .map(|e| {
             let size = dir_size(&e.path());
-            (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), size, e.path())
+            (
+                e.metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH),
+                size,
+                e.path(),
+            )
         })
         .collect();
     // 同一毫秒内建出来的目录按名字排，免得「最老」变成随机
@@ -400,7 +452,9 @@ fn dir_size(dir: &Path) -> u64 {
     let Ok(read) = std::fs::read_dir(dir) else {
         return 0;
     };
-    read.flatten().map(|e| e.metadata().map(|m| m.len()).unwrap_or(0)).sum()
+    read.flatten()
+        .map(|e| e.metadata().map(|m| m.len()).unwrap_or(0))
+        .sum()
 }
 
 #[cfg(test)]
@@ -433,7 +487,10 @@ mod tests {
         std::fs::write(&fresh, b"created by the agent").unwrap();
 
         let summary = undo_from(&root, "req-1", None).unwrap();
-        assert_eq!(std::fs::read(&target).unwrap(), b"original\nbytes\x00with\xffnul");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"original\nbytes\x00with\xffnul"
+        );
         assert!(!fresh.exists(), "新建的文件应被删掉");
         assert!(summary.contains("已还原 1 个文件"), "{summary}");
         assert!(summary.contains("已删除 1 个本轮新建的文件"), "{summary}");
@@ -484,7 +541,13 @@ mod tests {
         let from = work.join("before.txt");
         let to = work.join("after.txt");
         std::fs::write(&from, b"moving").unwrap();
-        assert!(snapshot_into(&root, "req-3", &from, Kind::Move, Some(to.display().to_string())));
+        assert!(snapshot_into(
+            &root,
+            "req-3",
+            &from,
+            Kind::Move,
+            Some(to.display().to_string())
+        ));
         std::fs::rename(&from, &to).unwrap();
 
         let files = agent_undo_files_in(&root, "req-3");

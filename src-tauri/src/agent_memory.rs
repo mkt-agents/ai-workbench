@@ -53,7 +53,13 @@ pub(crate) fn append(root: Option<&Path>, text: &str, scope: &str) -> Result<Str
 /// 超限时从最旧的条目开始丢（保留最近 `MAX_ENTRIES` 条与 `MAX_BYTES` 字节）。
 fn trim_to_limits(body: &str) -> String {
     let lines: Vec<&str> = body.lines().collect();
-    let mut kept: Vec<&str> = lines.iter().rev().take(MAX_ENTRIES).rev().copied().collect();
+    let mut kept: Vec<&str> = lines
+        .iter()
+        .rev()
+        .take(MAX_ENTRIES)
+        .rev()
+        .copied()
+        .collect();
     let mut text = format!("{}\n", kept.join("\n"));
     while text.len() > MAX_BYTES && kept.len() > 1 {
         kept.remove(0);

@@ -618,7 +618,9 @@ impl TaskRun {
         }
     }
 
-    pub(crate) fn is_resuming(&self) -> bool { self.resuming }
+    pub(crate) fn is_resuming(&self) -> bool {
+        self.resuming
+    }
 
     pub(crate) fn check(&self) -> Result<(), String> {
         if self.failed.load(Ordering::Relaxed) {

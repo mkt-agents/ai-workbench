@@ -43,27 +43,96 @@ fn denied_arg(token: &str) -> bool {
     if !token.starts_with('-') {
         return false;
     }
-    if matches!(token, "--" | "-p" | "-s" | "-n" | "-b" | "-a" | "-l" | "-r" | "-w" | "-L"
-        | "--stat" | "--shortstat" | "--numstat" | "--name-status" | "--name-only" | "--patch"
-        | "--oneline" | "--no-patch" | "--no-color" | "--no-merges" | "--merges" | "--follow"
-        | "--first-parent" | "--all" | "--graph" | "--decorate" | "--reverse" | "--cached"
-        | "--staged" | "--porcelain" | "--short" | "--show-toplevel" | "--abbrev-ref"
-        | "--verify" | "--tags" | "--always" | "--is-ancestor" | "--diff-filter" | "--summary"
-        | "--find-renames" | "--no-renames" | "--no-ext-diff" | "--no-textconv" | "--max-count") {
+    if matches!(
+        token,
+        "--" | "-p"
+            | "-s"
+            | "-n"
+            | "-b"
+            | "-a"
+            | "-l"
+            | "-r"
+            | "-w"
+            | "-L"
+            | "--stat"
+            | "--shortstat"
+            | "--numstat"
+            | "--name-status"
+            | "--name-only"
+            | "--patch"
+            | "--oneline"
+            | "--no-patch"
+            | "--no-color"
+            | "--no-merges"
+            | "--merges"
+            | "--follow"
+            | "--first-parent"
+            | "--all"
+            | "--graph"
+            | "--decorate"
+            | "--reverse"
+            | "--cached"
+            | "--staged"
+            | "--porcelain"
+            | "--short"
+            | "--show-toplevel"
+            | "--abbrev-ref"
+            | "--verify"
+            | "--tags"
+            | "--always"
+            | "--is-ancestor"
+            | "--diff-filter"
+            | "--summary"
+            | "--find-renames"
+            | "--no-renames"
+            | "--no-ext-diff"
+            | "--no-textconv"
+            | "--max-count"
+    ) {
         return false;
     }
     for prefix in ["-", "-n", "-U", "--max-count=", "--skip=", "--unified="] {
-        if token.strip_prefix(prefix).is_some_and(|v| v.parse::<u32>().is_ok()) { return false; }
+        if token
+            .strip_prefix(prefix)
+            .is_some_and(|v| v.parse::<u32>().is_ok())
+        {
+            return false;
+        }
     }
-    !["--author=", "--grep=", "--since=", "--until=", "--format=", "--pretty=", "--date=", "--diff-filter="]
-        .iter().any(|prefix| token.starts_with(prefix))
+    ![
+        "--author=",
+        "--grep=",
+        "--since=",
+        "--until=",
+        "--format=",
+        "--pretty=",
+        "--date=",
+        "--diff-filter=",
+    ]
+    .iter()
+    .any(|prefix| token.starts_with(prefix))
+}
+
+pub(crate) fn safe_read_command(sub: &str, args: &str) -> bool {
+    ALLOWED_SUBS.contains(&sub)
+        && sub != "file"
+        && args.len() <= 1200
+        && crate::mcp::split_args(args).iter().all(|token| {
+            !denied_arg(token) && (token.starts_with('-') || !token.contains(':'))
+        })
 }
 
 fn relative_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
-    if raw.is_empty() || raw == "." { return Ok(root.to_owned()); }
+    if raw.is_empty() || raw == "." {
+        return Ok(root.to_owned());
+    }
     let mut path = root.to_owned();
     for part in raw.split(['/', '\\']) {
-        if part.is_empty() || part.ends_with(['.', ' ']) || part.contains(':') || part.eq_ignore_ascii_case(".git") {
+        if part.is_empty()
+            || part.ends_with(['.', ' '])
+            || part.contains(':')
+            || part.eq_ignore_ascii_case(".git")
+        {
             return Err("请使用仓库内相对路径".into());
         }
         path.push(part);
@@ -83,8 +152,15 @@ fn repository(root: &Path, path: &str) -> Result<PathBuf, String> {
     }
     if metadata.is_file() {
         let link = std::fs::read_to_string(metadata).map_err(|e| e.to_string())?;
-        let dir = link.trim().strip_prefix("gitdir: ").ok_or("Git 元数据无效")?;
-        if !cwd.join(dir).canonicalize().is_ok_and(|dir| dir.starts_with(&root)) {
+        let dir = link
+            .trim()
+            .strip_prefix("gitdir: ")
+            .ok_or("Git 元数据无效")?;
+        if !cwd
+            .join(dir)
+            .canonicalize()
+            .is_ok_and(|dir| dir.starts_with(&root))
+        {
             return Err("Git 元数据在工作区外".into());
         }
     }
@@ -112,10 +188,7 @@ pub(crate) fn git_read(scope: &Scope, args: &Value) -> Result<String, String> {
         .trim()
         .to_ascii_lowercase();
     if sub.is_empty() {
-        return Err(format!(
-            "缺少 sub：可用 {}",
-            ALLOWED_SUBS.join(" / ")
-        ));
+        return Err(format!("缺少 sub：可用 {}", ALLOWED_SUBS.join(" / ")));
     }
     if !ALLOWED_SUBS.contains(&sub.as_str()) {
         return Err(format!(
@@ -140,12 +213,20 @@ pub(crate) fn git_read(scope: &Scope, args: &Value) -> Result<String, String> {
     }
     let cwd = repository(root, args["path"].as_str().unwrap_or("."))?;
     let mut cmd = Command::new("git");
-    cmd.args(["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false"]);
+    cmd.args([
+        "--no-pager",
+        "--literal-pathspecs",
+        "-c",
+        "core.fsmonitor=false",
+    ]);
     if sub == "file" {
         let rev = args["rev"].as_str().unwrap_or("");
         let file = args["file"].as_str().unwrap_or("").replace('\\', "/");
-        if !matches!(rev.len(), 40 | 64) || !rev.bytes().all(|c| c.is_ascii_hexdigit())
-            || relative_path(&cwd, &file)? == cwd || !tokens.is_empty() {
+        if !matches!(rev.len(), 40 | 64)
+            || !rev.bytes().all(|c| c.is_ascii_hexdigit())
+            || relative_path(&cwd, &file)? == cwd
+            || !tokens.is_empty()
+        {
             return Err("file 需要完整提交 SHA (rev) 和仓库内文件名 (file)".into());
         }
         cmd.args(["cat-file", "blob", &format!("{rev}^{{commit}}:{file}")]);
@@ -153,7 +234,9 @@ pub(crate) fn git_read(scope: &Scope, args: &Value) -> Result<String, String> {
         for token in &tokens {
             if !token.starts_with('-') && token != "--" {
                 let path = token.trim_end_matches('/');
-                if path.is_empty() { return Err("请使用相对路径".into()); }
+                if path.is_empty() {
+                    return Err("请使用相对路径".into());
+                }
                 relative_path(&cwd, path)?;
             }
         }
@@ -165,10 +248,17 @@ pub(crate) fn git_read(scope: &Scope, args: &Value) -> Result<String, String> {
         }
         cmd.args(&tokens);
     }
-    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"] {
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+    ] {
         cmd.env_remove(key);
     }
-    cmd.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_NO_REPLACE_OBJECTS", "1")
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .current_dir(&cwd)
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")
@@ -199,10 +289,16 @@ pub(crate) fn git_read(scope: &Scope, args: &Value) -> Result<String, String> {
     for (index, bytes) in BufReader::new(stdout).split(b'\n').enumerate() {
         let line = index as u64 + 1;
         let bytes = bytes.map_err(|e| e.to_string())?;
-        if line < start { continue; }
+        if line < start {
+            continue;
+        }
         let text = String::from_utf8_lossy(&bytes);
         let text = text.trim_end_matches('\r');
-        let row = if sub == "file" { format!("{line}: {text}\n") } else { format!("{text}\n") };
+        let row = if sub == "file" {
+            format!("{line}: {text}\n")
+        } else {
+            format!("{text}\n")
+        };
         if line - start >= limit || (!result.is_empty() && result.len() + row.len() > OUTPUT_CAP) {
             result.push_str(&format!("… next start={line}"));
             more = true;
@@ -213,8 +309,12 @@ pub(crate) fn git_read(scope: &Scope, args: &Value) -> Result<String, String> {
     }
     let status = child.wait().map_err(|e| e.to_string())?;
     let error = errors.join().unwrap_or_default();
-    if !more && !status.success() { return Err(format!("git {sub} 失败：{error}")); }
-    if result.is_empty() { result = "（无输出）".into(); }
+    if !more && !status.success() {
+        return Err(format!("git {sub} 失败：{error}"));
+    }
+    if result.is_empty() {
+        result = "（无输出）".into();
+    }
     Ok(result)
 }
 
@@ -238,7 +338,16 @@ mod tests {
         ] {
             assert!(denied_arg(bad), "{bad} 应该被拒绝");
         }
-        for ok in ["-p", "--stat", "--oneline", "-n", "20", "HEAD~3..HEAD", "--", "src/"] {
+        for ok in [
+            "-p",
+            "--stat",
+            "--oneline",
+            "-n",
+            "20",
+            "HEAD~3..HEAD",
+            "--",
+            "src/",
+        ] {
             assert!(!denied_arg(ok), "{ok} 应该放行");
         }
     }
@@ -252,7 +361,11 @@ mod tests {
         let err = git_read(&scope, &json!({ "sub": "" })).unwrap_err();
         assert!(err.contains("缺少 sub"), "{err}");
         // 参数里带写文件 flag：在真正执行之前就被拒绝。
-        let err = git_read(&scope, &json!({ "sub": "log", "args": "--output=D:/x.txt" })).unwrap_err();
+        let err = git_read(
+            &scope,
+            &json!({ "sub": "log", "args": "--output=D:/x.txt" }),
+        )
+        .unwrap_err();
         assert!(err.contains("拒绝参数"), "{err}");
     }
 
@@ -262,10 +375,24 @@ mod tests {
         let repo = root.join("team/one");
         std::fs::create_dir_all(&repo).unwrap();
         let git = |args: &[&str]| {
-            let result = Command::new("git").current_dir(&repo)
-                .args(["-c", "user.name=fixture", "-c", "user.email=fixture@example.org", "-c", "commit.gpgSign=false"])
-                .args(args).output().unwrap();
-            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            let result = Command::new("git")
+                .current_dir(&repo)
+                .args([
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=fixture@example.org",
+                    "-c",
+                    "commit.gpgSign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
             String::from_utf8(result.stdout).unwrap().trim().to_string()
         };
         git(&["init", "-q"]);
@@ -276,7 +403,10 @@ mod tests {
         std::fs::write(repo.join("file.txt"), "changed\n").unwrap();
         let scope = Scope::new(Some(root.canonicalize().unwrap()), false);
         let mut args = json!({"sub":"file", "path":"team/one", "rev":rev, "file":"file.txt", "start":2,"limit":1});
-        assert_eq!(git_read(&scope, &args).unwrap(), "2: second\n… next start=3");
+        assert_eq!(
+            git_read(&scope, &args).unwrap(),
+            "2: second\n… next start=3"
+        );
         args["file"] = json!("../file.txt");
         assert!(git_read(&scope, &args).is_err());
         args["file"] = json!("file.txt");

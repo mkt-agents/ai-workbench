@@ -49,13 +49,25 @@ pub async fn workspace_fingerprint(path: String) -> Result<WorkspaceFingerprint,
 pub(crate) fn fingerprint(path: &str) -> WorkspaceFingerprint {
     let root = Path::new(path);
     if !root.is_dir() {
-        return WorkspaceFingerprint { fingerprint: String::new(), files: 0, git: false };
+        return WorkspaceFingerprint {
+            fingerprint: String::new(),
+            files: 0,
+            git: false,
+        };
     }
     if let Some(digest) = git_fingerprint(path) {
-        return WorkspaceFingerprint { fingerprint: digest, files: 0, git: true };
+        return WorkspaceFingerprint {
+            fingerprint: digest,
+            files: 0,
+            git: true,
+        };
     }
     let (digest, files) = walk_fingerprint(root);
-    WorkspaceFingerprint { fingerprint: digest, files, git: false }
+    WorkspaceFingerprint {
+        fingerprint: digest,
+        files,
+        git: false,
+    }
 }
 
 fn fnv1a(bytes: &[u8], mut hash: u64) -> u64 {
@@ -78,7 +90,8 @@ fn stamp(meta: &std::fs::Metadata) -> Vec<u8> {
 }
 
 fn git_fingerprint(path: &str) -> Option<String> {
-    let inside = crate::git_commands::git_stdout(path, &["rev-parse", "--is-inside-work-tree"]).ok()?;
+    let inside =
+        crate::git_commands::git_stdout(path, &["rev-parse", "--is-inside-work-tree"]).ok()?;
     if inside.trim() != "true" {
         return None;
     }
@@ -130,7 +143,12 @@ fn walk_fingerprint(root: &Path) -> (String, usize) {
                 continue;
             };
             let path = entry.path();
-            let rel = path.strip_prefix(root).unwrap_or(&path).display().to_string().replace('\\', "/");
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .display()
+                .to_string()
+                .replace('\\', "/");
             hash = fnv1a(rel.as_bytes(), hash);
             hash = fnv1a(&stamp(&meta), hash);
             files += 1;

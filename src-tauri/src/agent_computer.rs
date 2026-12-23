@@ -2,7 +2,7 @@
 //! screen, move / click / scroll the mouse, type and press keys. Coordinates given by
 //! the model are pixels of the latest screenshot and are scaled back here.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -20,6 +20,15 @@ pub(crate) const FAILSAFE_MESSAGE: &str = "用户把鼠标移到了屏幕左上�
 /// Physical pixels per screenshot pixel, set by the last screenshot (1.0 before any).
 static SCALE: Mutex<f64> = Mutex::new(1.0);
 
+/// Screen coordinates and the physical desktop are shared by all engines.
+/// Keep the lease alive in blocking workers even if their turn is cancelled.
+pub(crate) type DesktopLease = Arc<tokio::sync::OwnedMutexGuard<()>>;
+
+pub(crate) fn try_desktop_lease() -> Option<DesktopLease> {
+    static LOCK: OnceLock<Arc<tokio::sync::Mutex<()>>> = OnceLock::new();
+    LOCK.get_or_init(Default::default).clone().try_lock_owned().ok().map(Arc::new)
+}
+
 /// Screenshot size for a `w`×`h` screen and the physical-per-screenshot scale.
 pub(crate) fn shot_size(w: u32, h: u32) -> (u32, u32, f64) {
     let long = w.max(h);
@@ -27,7 +36,11 @@ pub(crate) fn shot_size(w: u32, h: u32) -> (u32, u32, f64) {
         return (w, h, 1.0);
     }
     let scale = long as f64 / SHOT_MAX as f64;
-    (((w as f64) / scale).round() as u32, ((h as f64) / scale).round() as u32, scale)
+    (
+        ((w as f64) / scale).round() as u32,
+        ((h as f64) / scale).round() as u32,
+        scale,
+    )
 }
 
 /// Screenshot coordinate → physical pixel.
@@ -40,10 +53,14 @@ pub(crate) fn downscale_bgra_to_rgb(src: &[u8], w: u32, h: u32, dw: u32, dh: u32
     let mut out = Vec::with_capacity((dw * dh * 3) as usize);
     for y in 0..dh {
         let y0 = (y as u64 * h as u64 / dh as u64) as u32;
-        let y1 = (((y + 1) as u64 * h as u64 / dh as u64) as u32).max(y0 + 1).min(h);
+        let y1 = (((y + 1) as u64 * h as u64 / dh as u64) as u32)
+            .max(y0 + 1)
+            .min(h);
         for x in 0..dw {
             let x0 = (x as u64 * w as u64 / dw as u64) as u32;
-            let x1 = (((x + 1) as u64 * w as u64 / dw as u64) as u32).max(x0 + 1).min(w);
+            let x1 = (((x + 1) as u64 * w as u64 / dw as u64) as u32)
+                .max(x0 + 1)
+                .min(w);
             let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
             for sy in y0..y1 {
                 for sx in x0..x1 {
@@ -76,7 +93,11 @@ fn encode_png(rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
 /// Virtual-key codes for a combo like `ctrl+shift+s` (modifiers first, as typed).
 pub(crate) fn parse_combo(combo: &str) -> Result<Vec<(u16, bool)>, String> {
     let mut keys = Vec::new();
-    for raw in combo.split('+').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
+    for raw in combo
+        .split('+')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+    {
         // (virtual key, extended key flag)
         let key = match raw.as_str() {
             "ctrl" | "control" => (0x11, false),
@@ -101,7 +122,9 @@ pub(crate) fn parse_combo(combo: &str) -> Result<Vec<(u16, bool)>, String> {
             k if k.len() == 1 && k.chars().all(|c| c.is_ascii_alphanumeric()) => {
                 (k.to_ascii_uppercase().as_bytes()[0] as u16, false)
             }
-            k if k.starts_with('f') && k[1..].parse::<u16>().is_ok_and(|n| (1..=24).contains(&n)) => {
+            k if k.starts_with('f')
+                && k[1..].parse::<u16>().is_ok_and(|n| (1..=24).contains(&n)) =>
+            {
                 (0x6F + k[1..].parse::<u16>().unwrap_or(1), false)
             }
             other => return Err(format!("不认识的按键：{other}")),
@@ -115,7 +138,10 @@ pub(crate) fn parse_combo(combo: &str) -> Result<Vec<(u16, bool)>, String> {
 }
 
 fn arg_f64(args: &Value, key: &str) -> Option<f64> {
-    args.get(key).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
+    args.get(key).and_then(|v| {
+        v.as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+    })
 }
 
 fn scale() -> f64 {
@@ -129,7 +155,11 @@ pub(crate) fn screenshot() -> Result<(String, String), String> {
     let (dw, dh, s) = shot_size(w, h);
     *SCALE.lock().expect("shot scale") = s;
     let rgb = if s == 1.0 {
-        bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect()
+        bgra.as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[2], p[1], p[0]])
+            .collect()
     } else {
         downscale_bgra_to_rgb(&bgra, w, h, dw, dh)
     };
@@ -227,7 +257,11 @@ pub(crate) fn keyboard(args: &Value) -> Result<String, String> {
 }
 
 pub(crate) fn wait(args: &Value) -> Result<String, String> {
-    let ms = args.get("ms").and_then(|v| v.as_u64()).unwrap_or(1_000).min(WAIT_MAX_MS);
+    let ms = args
+        .get("ms")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1_000)
+        .min(WAIT_MAX_MS);
     std::thread::sleep(Duration::from_millis(ms));
     if failsafe_tripped() {
         return Err(FAILSAFE_MESSAGE.into());
@@ -255,17 +289,19 @@ pub(crate) fn exclude_from_capture(app: &tauri::AppHandle) {
 mod win {
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
-        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
+        DIB_RGB_COLORS, SRCCOPY,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY,
-        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN,
-        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
+        MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetSystemMetrics, SetCursorPos, SetWindowDisplayAffinity, SM_CXSCREEN, SM_CYSCREEN,
-        WINDOW_DISPLAY_AFFINITY,
+        GetCursorPos, GetSystemMetrics, SetCursorPos, SetWindowDisplayAffinity, SM_CXSCREEN,
+        SM_CYSCREEN, WINDOW_DISPLAY_AFFINITY,
     };
 
     pub(super) fn capture_primary() -> Result<(Vec<u8>, u32, u32), String> {
@@ -294,7 +330,15 @@ mod win {
                 ..Default::default()
             };
             let mut buf = vec![0u8; (w * h * 4) as usize];
-            let lines = GetDIBits(mem, bmp, 0, h as u32, Some(buf.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
+            let lines = GetDIBits(
+                mem,
+                bmp,
+                0,
+                h as u32,
+                Some(buf.as_mut_ptr().cast()),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
             SelectObject(mem, old);
             let _ = DeleteObject(bmp.into());
             let _ = DeleteDC(mem);
@@ -322,7 +366,14 @@ mod win {
         INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
-                mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: data as u32,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
             },
         }
     }
@@ -363,7 +414,13 @@ mod win {
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
-                ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: scan,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
             },
         }
     }
@@ -381,9 +438,22 @@ mod win {
     }
 
     pub(super) fn press(keys: &[(u16, bool)]) -> Result<(), String> {
-        let flag = |ext: bool| if ext { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
-        let mut inputs: Vec<INPUT> = keys.iter().map(|(vk, ext)| key_input(*vk, 0, flag(*ext))).collect();
-        inputs.extend(keys.iter().rev().map(|(vk, ext)| key_input(*vk, 0, flag(*ext) | KEYEVENTF_KEYUP)));
+        let flag = |ext: bool| {
+            if ext {
+                KEYEVENTF_EXTENDEDKEY
+            } else {
+                KEYBD_EVENT_FLAGS(0)
+            }
+        };
+        let mut inputs: Vec<INPUT> = keys
+            .iter()
+            .map(|(vk, ext)| key_input(*vk, 0, flag(*ext)))
+            .collect();
+        inputs.extend(
+            keys.iter()
+                .rev()
+                .map(|(vk, ext)| key_input(*vk, 0, flag(*ext) | KEYEVENTF_KEYUP)),
+        );
         send(&inputs)
     }
 
@@ -428,8 +498,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn desktop_lease_is_shared_until_last_worker_releases_it() {
+        let lease = try_desktop_lease().unwrap();
+        assert!(try_desktop_lease().is_none());
+        let worker = lease.clone();
+        drop(lease);
+        assert!(try_desktop_lease().is_none());
+        drop(worker);
+        assert!(try_desktop_lease().is_some());
+    }
+
+    #[test]
     fn shots_are_scaled_to_the_long_side() {
-        assert_eq!(shot_size(1280, 720, ), (1280, 720, 1.0));
+        assert_eq!(shot_size(1280, 720,), (1280, 720, 1.0));
         let (w, h, s) = shot_size(2560, 1440);
         assert_eq!((w, h), (1280, 720));
         assert!((s - 2.0).abs() < 1e-9);
@@ -440,11 +521,23 @@ mod tests {
 
     #[test]
     fn combos_parse_to_virtual_keys() {
-        assert_eq!(parse_combo("ctrl+s").unwrap(), vec![(0x11, false), (0x53, false)]);
-        assert_eq!(parse_combo("Ctrl + Shift + F5").unwrap(), vec![(0x11, false), (0x10, false), (0x74, false)]);
-        assert_eq!(parse_combo("alt+left").unwrap(), vec![(0x12, false), (0x25, true)]);
+        assert_eq!(
+            parse_combo("ctrl+s").unwrap(),
+            vec![(0x11, false), (0x53, false)]
+        );
+        assert_eq!(
+            parse_combo("Ctrl + Shift + F5").unwrap(),
+            vec![(0x11, false), (0x10, false), (0x74, false)]
+        );
+        assert_eq!(
+            parse_combo("alt+left").unwrap(),
+            vec![(0x12, false), (0x25, true)]
+        );
         assert_eq!(parse_combo("enter").unwrap(), vec![(0x0D, false)]);
-        assert_eq!(parse_combo("win+r").unwrap(), vec![(0x5B, true), (0x52, false)]);
+        assert_eq!(
+            parse_combo("win+r").unwrap(),
+            vec![(0x5B, true), (0x52, false)]
+        );
         assert!(parse_combo("ctrl+banana").is_err());
         assert!(parse_combo("").is_err());
     }
@@ -452,7 +545,9 @@ mod tests {
     #[test]
     fn downscale_averages_blocks() {
         // 2×2 BGRA: two red, two blue pixels → one purple-ish pixel.
-        let src = [0, 0, 255, 255, 0, 0, 255, 255, 255, 0, 0, 255, 255, 0, 0, 255];
+        let src = [
+            0, 0, 255, 255, 0, 0, 255, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+        ];
         assert_eq!(downscale_bgra_to_rgb(&src, 2, 2, 1, 1), vec![127, 0, 127]);
     }
 }

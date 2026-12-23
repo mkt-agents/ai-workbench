@@ -17,15 +17,10 @@ use serde_json::{json, Value};
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Block {
     #[serde(rename = "text")]
-    Text {
-        text: String,
-    },
+    Text { text: String },
     /// 图片一律 base64 内联（截图、附件预览都一样），不落盘。
     #[serde(rename = "image", rename_all = "camelCase")]
-    Image {
-        media_type: String,
-        data: String,
-    },
+    Image { media_type: String, data: String },
     #[serde(rename = "tool_use")]
     ToolUse {
         id: String,
@@ -144,7 +139,11 @@ fn openai_messages(messages: &[Message], system: &str) -> Vec<Value> {
                 text.push_str(&output);
             }
             if !calls.is_empty() {
-                let content = if text.is_empty() { Value::Null } else { json!(text) };
+                let content = if text.is_empty() {
+                    Value::Null
+                } else {
+                    json!(text)
+                };
                 let mut m = json!({ "role": "assistant", "content": content });
                 m["tool_calls"] = json!(calls);
                 out.push(m);
@@ -262,7 +261,9 @@ mod tests {
             Message {
                 role: "assistant".into(),
                 blocks: vec![
-                    Block::Text { text: "我去看看".into() },
+                    Block::Text {
+                        text: "我去看看".into(),
+                    },
                     Block::ToolUse {
                         id: "call_1".into(),
                         name: "read_file".into(),
@@ -287,7 +288,10 @@ mod tests {
         assert_eq!(openai.len(), 4);
         assert_eq!(openai[2]["tool_calls"][0]["id"], "call_1");
         assert_eq!(openai[2]["tool_calls"][0]["function"]["name"], "read_file");
-        assert_eq!(openai[2]["tool_calls"][0]["function"]["arguments"], "{\"path\":\"a.txt\"}");
+        assert_eq!(
+            openai[2]["tool_calls"][0]["function"]["arguments"],
+            "{\"path\":\"a.txt\"}"
+        );
         assert_eq!(openai[3]["role"], "tool");
         assert_eq!(openai[3]["tool_call_id"], "call_1");
         assert_eq!(openai[3]["content"], "hello");
@@ -320,7 +324,9 @@ mod tests {
     fn empty_messages_are_dropped_for_anthropic() {
         let msgs = vec![Message {
             role: "user".into(),
-            blocks: vec![Block::Text { text: String::new() }],
+            blocks: vec![Block::Text {
+                text: String::new(),
+            }],
             meta: None,
         }];
         assert!(provider_messages(&msgs, true, "SYS").is_empty());
@@ -332,7 +338,9 @@ mod tests {
     fn digest_meta_is_display_only() {
         let msg = Message {
             role: "user".into(),
-            blocks: vec![Block::Text { text: "旧对话".into() }],
+            blocks: vec![Block::Text {
+                text: "旧对话".into(),
+            }],
             meta: Some(MessageMeta { digest: true }),
         };
         let out = provider_messages(&[msg], false, "SYS");
@@ -348,11 +356,18 @@ mod tests {
         let blocks: Vec<Block> = serde_json::from_value(raw).expect("camelCase blocks");
         assert_eq!(
             blocks[0],
-            Block::ToolResult { tool_use_id: "hist-0-git".into(), output: "ok".into(), is_error: true }
+            Block::ToolResult {
+                tool_use_id: "hist-0-git".into(),
+                output: "ok".into(),
+                is_error: true
+            }
         );
         assert_eq!(
             blocks[1],
-            Block::Image { media_type: "image/png".into(), data: "AAAA".into() }
+            Block::Image {
+                media_type: "image/png".into(),
+                data: "AAAA".into()
+            }
         );
         let back = serde_json::to_value(&blocks[0]).unwrap();
         assert_eq!(back["toolUseId"], "hist-0-git");

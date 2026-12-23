@@ -71,7 +71,11 @@ pub(crate) fn collect(config: &HarnessConfig, root: Option<&Path>, ask: &str) ->
         bundle.text.push_str(&format!(
             "\n\n[{} · {}]\n{}\n",
             section.label,
-            if section.path.is_empty() { section.scope.clone() } else { format!("{} · {}", section.scope, section.path) },
+            if section.path.is_empty() {
+                section.scope.clone()
+            } else {
+                format!("{} · {}", section.scope, section.path)
+            },
             body.trim()
         ));
         bundle.sources.push(ContextSource {
@@ -109,7 +113,9 @@ fn push_project_doc(config: &HarnessConfig, root: Option<&Path>, out: &mut Vec<S
     let Some(path) = harness_config::fallback_context_files(root) else {
         return;
     };
-    let Ok(raw) = std::fs::read_to_string(&path) else { return };
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return;
+    };
     if raw.trim().is_empty() {
         return;
     }
@@ -146,7 +152,11 @@ fn push_skills(config: &HarnessConfig, out: &mut Vec<Section>) {
         .skills
         .iter()
         .map(|skill| {
-            let hint = if skill.when_to_use.is_empty() { &skill.description } else { &skill.when_to_use };
+            let hint = if skill.when_to_use.is_empty() {
+                &skill.description
+            } else {
+                &skill.when_to_use
+            };
             format!("- /skill:{} — {}", skill.name, hint)
         })
         .collect::<Vec<_>>()
@@ -165,7 +175,9 @@ fn push_skills(config: &HarnessConfig, out: &mut Vec<Section>) {
 /// 只注入被点名的技能正文（索引在 `push_skills` 里已经给过），避免把全部技能塞进提示。
 fn push_skill_bodies(config: &HarnessConfig, ask: &str, out: &mut Vec<Section>) {
     for name in skill_names_in(ask) {
-        let Some(skill) = config.skill(&name) else { continue };
+        let Some(skill) = config.skill(&name) else {
+            continue;
+        };
         if skill.body.trim().is_empty() {
             continue;
         }
@@ -208,7 +220,9 @@ pub(crate) fn intersect_skill_tools(
 ) {
     let mut allow: Option<std::collections::HashSet<String>> = None;
     for name in skill_names_in(ask) {
-        let Some(skill) = config.skill(&name) else { continue };
+        let Some(skill) = config.skill(&name) else {
+            continue;
+        };
         if skill.allowed_tools.is_empty() {
             continue;
         }

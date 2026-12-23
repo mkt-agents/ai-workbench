@@ -26,7 +26,9 @@ struct LspServer {
 
 impl Drop for LspServer {
     fn drop(&mut self) {
-        let _ = self.stdin.write_all(b"Content-Length: 49\r\n\r\n{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":null}");
+        let _ = self.stdin.write_all(
+            b"Content-Length: 49\r\n\r\n{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":null}",
+        );
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -77,7 +79,10 @@ fn write_msg(stdin: &mut impl Write, body: &Value) -> Result<(), String> {
     stdin.flush().map_err(|e| e.to_string())
 }
 
-fn read_msg(reader: &mut BufReader<impl std::io::Read>, deadline: Instant) -> Result<Value, String> {
+fn read_msg(
+    reader: &mut BufReader<impl std::io::Read>,
+    deadline: Instant,
+) -> Result<Value, String> {
     loop {
         if Instant::now() >= deadline {
             return Err("LSP_UNAVAILABLE: language server timed out".into());
@@ -173,9 +178,7 @@ impl LspServer {
 }
 
 fn file_uri(path: &Path) -> String {
-    let abs = path
-        .canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf());
+    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let s = abs.to_string_lossy().replace('\\', "/");
     if s.starts_with('/') {
         format!("file://{s}")
@@ -358,7 +361,11 @@ pub(crate) fn lsp_query(scope: &Scope, args: &Value) -> Result<String, String> {
             if locs.is_empty() {
                 "No definition found.".into()
             } else {
-                let lines: Vec<String> = locs.iter().take(20).map(|l| format_location(l, &root)).collect();
+                let lines: Vec<String> = locs
+                    .iter()
+                    .take(20)
+                    .map(|l| format_location(l, &root))
+                    .collect();
                 format!("Definitions ({label}):\n{}", lines.join("\n"))
             }
         }
@@ -367,8 +374,16 @@ pub(crate) fn lsp_query(scope: &Scope, args: &Value) -> Result<String, String> {
             if locs.is_empty() {
                 "No references found.".into()
             } else {
-                let lines: Vec<String> = locs.iter().take(40).map(|l| format_location(l, &root)).collect();
-                format!("References ({label}, {}):\n{}", locs.len().min(40), lines.join("\n"))
+                let lines: Vec<String> = locs
+                    .iter()
+                    .take(40)
+                    .map(|l| format_location(l, &root))
+                    .collect();
+                format!(
+                    "References ({label}, {}):\n{}",
+                    locs.len().min(40),
+                    lines.join("\n")
+                )
             }
         }
         "diagnostics" => {
@@ -413,7 +428,8 @@ mod tests {
     fn pick_server_recognises_ts_and_rust() {
         assert!(pick_server(Path::new("src/foo.rs")).is_some() || which("rust-analyzer").is_none());
         assert!(
-            pick_server(Path::new("a.tsx")).is_some() || which("typescript-language-server").is_none()
+            pick_server(Path::new("a.tsx")).is_some()
+                || which("typescript-language-server").is_none()
         );
         assert!(pick_server(Path::new("readme.md")).is_none());
     }
