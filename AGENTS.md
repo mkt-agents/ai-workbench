@@ -29,13 +29,13 @@
 
 ## 当前默认导航（0.2.57）
 
-- AI 工作台：Harness → 模型广场 → 提示词库 → 能力中心；协同办公：快捷应用 → 工作待办；账号资产：账号配额 → Grok Build（代码标识及兼容数据仍使用 Cursor）。
-- 工程管理：代码仓库 → 逆向工程；智能互联：IM 机器人；网络管理：常用站点 → 公网隧道；系统工具：工具箱 → 环境变量 → Hosts 管理。
+- AI 工作台：Harness → 模型广场 → 提示词库 → 能力中心 → IM 机器人；协同办公：工作待办 → 快捷应用 → 常用站点；工程管理：代码仓库 → 逆向工程；账号资产：账号配额 → Grok Build（代码标识及兼容数据仍使用 Cursor）。
+- 系统工具：开发工具 → 运行环境 → 公网隧道 → Hosts 切换。
 - 默认结构看 `src/lib/navStructure.tsx`。`navCustomize.ts` 的布局版本 1 迁移提示词库，版本 2 迁移环境变量和逆向工程，保留非旧默认归属的显式换组。迁移不要改路由 ID；设计和证据见 [启动与数据](docs/工作台基础/启动与数据.md)。
 
 ## IM BOT 平台更新（覆盖此前企微页面布局）
 
-IM 页面现为 `ImBotPage.tsx` + `components/imBot/` 的账号、方案、运行三个入口，业务模型及 Zustand 在 `src/lib/im/`；SQLite `im_workspace` 为唯一配置源，旧 wecom*/weixin* 设置只作迁移来源。机器人独立准入与凭据，绑定共享能力方案。`im_runtime.rs` 将企微和微信文本适配到同一会话、双引擎、审批和调度，禁止第一台 BOT 资源回退。`im_config.rs` 按显式方案资源构造请求，`im_services.rs` 管技能消费与任务，管理写入归能力中心，`im_mcp.rs` 提供带本机授权的 MCP。`--im-mcp` / `--skywalking-mcp` 在 GUI 启动前处理；SkyWalking 查询统一走 Rust，旧 Node 副本已删除。迁移、能力登记与通道扩展见 `docs/im-bot-platform.md`。更改运行身份或配置接口先读该文档。
+IM 页面现为 `ImBotPage.tsx` + `components/imBot/` 的账号、方案、运行三个入口，业务模型及 Zustand 在 `src/lib/im/`；SQLite `im_workspace` 为唯一配置源，旧 wecom*/weixin* 设置只作迁移来源。机器人独立准入与凭据，绑定共享能力方案。`im_runtime.rs` 将企微和微信文本适配到同一会话、引擎路由、审批和调度，禁止第一台 BOT 资源回退。IM 回答引擎可选天玑、DSH 或 Codex CLI。Codex 采用临时隔离线程和宿主动态工具，按四档权限和显式绑定提供代码、文档、文件操作、查询、外部资源和 IM 交互。企微和个人微信私聊支持图文、常见文档及附件回发，个人微信群聊仍不开放。Codex 禁用 CLI 原生执行，文件工具限工作区，文档可独立授权。只读档仅执行白名单内只读 Git 命令，编辑档的普通命令和后台进程需 IM 审批，审查档逐次人工审批，完全权限免审批但仍受宿主安全检查。历史及记忆按会话、方案和绑定版本、权限、资源及授权目录隔离。`im_config.rs` 按显式方案资源构造请求，`im_services.rs` 管技能消费与任务，管理写入归能力中心，`im_mcp.rs` 提供带本机授权的 MCP。`--im-mcp` / `--skywalking-mcp` 在 GUI 启动前处理；SkyWalking 查询统一走 Rust，旧 Node 副本已删除。迁移、能力登记与通道扩展见 `docs/im-bot-platform.md`。更改运行身份或配置接口先读该文档。
 
 ## 技术栈与目录
 
