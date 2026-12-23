@@ -122,16 +122,13 @@ pub(crate) fn register_session_in(
         Some(serde_json::Value::Object(table)) => table,
         _ => return RegisterOutcome::BadJson("缺少 tables.workspaces".into()),
     };
-    let Some((_, workspace_entry)) = table
-        .iter_mut()
-        .find(|(_, entry)| {
-            entry
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .map(normalize_path)
-                .is_some_and(|path| path == workspace)
-        })
-    else {
+    let Some((_, workspace_entry)) = table.iter_mut().find(|(_, entry)| {
+        entry
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .map(normalize_path)
+            .is_some_and(|path| path == workspace)
+    }) else {
         return RegisterOutcome::WorkspaceNotFound;
     };
     match upsert_session_id(workspace_entry, &session_id, legacy.as_deref()) {
@@ -162,7 +159,12 @@ pub(crate) fn register_session_in(
                     return RegisterOutcome::BadJson(format!("注册表不是合法 JSON：{error}"))
                 }
             };
-            match merge_into(&mut latest_store, &workspace, &session_id, legacy.as_deref()) {
+            match merge_into(
+                &mut latest_store,
+                &workspace,
+                &session_id,
+                legacy.as_deref(),
+            ) {
                 MergeResult::Already => return RegisterOutcome::AlreadyRegistered,
                 MergeResult::NotFound => return RegisterOutcome::WorkspaceNotFound,
                 MergeResult::Bad(detail) => return RegisterOutcome::BadJson(detail),
@@ -182,11 +184,7 @@ pub(crate) fn register_session_in(
     replace_atomically(store_path, parent, &body)
 }
 
-fn replace_atomically(
-    store_path: &Path,
-    parent: &Path,
-    body: &[u8],
-) -> RegisterOutcome {
+fn replace_atomically(store_path: &Path, parent: &Path, body: &[u8]) -> RegisterOutcome {
     let temp = parent.join(format!(
         ".workspace.json.tmp-{}-{}",
         std::process::id(),
@@ -252,7 +250,9 @@ fn upsert_session_id(
         .get_mut("sessionIds")
         .and_then(serde_json::Value::as_array_mut)
     else {
-        return Err(RegisterOutcome::BadJson("工作区缺少 sessionIds 数组".into()));
+        return Err(RegisterOutcome::BadJson(
+            "工作区缺少 sessionIds 数组".into(),
+        ));
     };
     let mut changed = false;
     if let Some(legacy) = legacy.filter(|legacy| *legacy != session_id) {
@@ -283,7 +283,11 @@ impl StoreLock {
                 .create_new(true)
                 .open(path)
             {
-                Ok(_) => return Ok(Self { path: path.to_path_buf() }),
+                Ok(_) => {
+                    return Ok(Self {
+                        path: path.to_path_buf(),
+                    })
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                     // 崩溃残留的陈旧锁：超过 10 秒视为失效，删掉后重试（deadline 兜底）。
                     let stale = std::fs::metadata(path)
@@ -444,7 +448,10 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
         assert_eq!(saved["unit"]["version"], 2);
         assert_eq!(saved["global"]["workspaceIds"][0], "ws-test");
-        assert_eq!(saved["tables"]["workspaces"]["ws-test"]["customField"]["keep"], true);
+        assert_eq!(
+            saved["tables"]["workspaces"]["ws-test"]["customField"]["keep"],
+            true
+        );
         assert_eq!(saved["tables"]["workspaces"]["ws-test"]["title"], "test");
         let ids: Vec<&str> = saved["tables"]["workspaces"]["ws-test"]["sessionIds"]
             .as_array()
@@ -544,11 +551,7 @@ mod tests {
             "bare-uuid"
         );
         assert_eq!(
-            resolve_session_id(
-                Some(&sessions),
-                r"D:\d_project\tc\test",
-                "prefixed-uuid"
-            ),
+            resolve_session_id(Some(&sessions), r"D:\d_project\tc\test", "prefixed-uuid"),
             "session-prefixed-uuid"
         );
         // 都没落盘（或没有 sessions 根）：按 ACP 原值，绝不自作主张补前缀。

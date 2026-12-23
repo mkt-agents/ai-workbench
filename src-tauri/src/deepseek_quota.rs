@@ -93,11 +93,15 @@ pub(crate) async fn request_balance(
     if !(200..300).contains(&status) {
         return Err(format!("上游返回 {status}"));
     }
-    parse_balance(&resp.text().await.unwrap_or_default()).ok_or_else(|| "余额响应解析失败".to_string())
+    parse_balance(&resp.text().await.unwrap_or_default())
+        .ok_or_else(|| "余额响应解析失败".to_string())
 }
 
 #[tauri::command]
-pub async fn deepseek_balance_fetch(state: tauri::State<'_, DbState>, id: i64) -> Result<DeepSeekQuotaDto, String> {
+pub async fn deepseek_balance_fetch(
+    state: tauri::State<'_, DbState>,
+    id: i64,
+) -> Result<DeepSeekQuotaDto, String> {
     let stored = match token_for(Arc::clone(&state.conn), id, Provider::DeepSeek).await {
         Ok(t) => t,
         Err(m) => return Ok(DeepSeekQuotaDto::err(id, None, m)),
@@ -134,7 +138,12 @@ mod tests {
         assert_eq!(avail, Some(true));
         assert_eq!(
             list,
-            vec![DeepSeekBalance { currency: "CNY".into(), total: 110.0, granted: 10.0, topped_up: 100.0 }]
+            vec![DeepSeekBalance {
+                currency: "CNY".into(),
+                total: 110.0,
+                granted: 10.0,
+                topped_up: 100.0
+            }]
         );
     }
 

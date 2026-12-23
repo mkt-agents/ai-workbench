@@ -1,12 +1,21 @@
-use serde::{Deserialize, Serialize};
 use crate::DbState;
+use serde::{Deserialize, Serialize};
 
 pub(crate) fn migrate_snippet_library_columns(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare("PRAGMA table_info(snippets)")?;
-    let columns = stmt.query_map([], |row| row.get::<_, String>(1))?
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
         .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
-    for (name, definition) in [("favorite", "INTEGER NOT NULL DEFAULT 0"), ("last_used_at", "TEXT")] {
-        if !columns.contains(name) { conn.execute(&format!("ALTER TABLE snippets ADD COLUMN {name} {definition}"), [])?; }
+    for (name, definition) in [
+        ("favorite", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_used_at", "TEXT"),
+    ] {
+        if !columns.contains(name) {
+            conn.execute(
+                &format!("ALTER TABLE snippets ADD COLUMN {name} {definition}"),
+                [],
+            )?;
+        }
     }
     Ok(())
 }
@@ -15,7 +24,8 @@ pub(crate) fn migrate_snippet_library_columns(conn: &rusqlite::Connection) -> ru
 /// additive: legacy max_tokens is the manual request and must not be rewritten.
 pub(crate) fn migrate_model_budget_columns(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare("PRAGMA table_info(ai_models)")?;
-    let columns = stmt.query_map([], |row| row.get::<_, String>(1))?
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
         .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
     for (name, definition) in [
         ("context_window_tokens", "INTEGER"),
@@ -23,7 +33,10 @@ pub(crate) fn migrate_model_budget_columns(conn: &rusqlite::Connection) -> rusql
         ("capability_cache", "TEXT"),
     ] {
         if !columns.contains(name) {
-            conn.execute(&format!("ALTER TABLE ai_models ADD COLUMN {name} {definition}"), [])?;
+            conn.execute(
+                &format!("ALTER TABLE ai_models ADD COLUMN {name} {definition}"),
+                [],
+            )?;
         }
     }
     Ok(())
@@ -35,7 +48,8 @@ fn model_capability_cache_json(obj: &serde_json::Map<String, serde_json::Value>)
         Some(text) => serde_json::from_str(text).ok()?,
         None => value.clone(),
     };
-    let cache: crate::model_capability::ModelCapabilityCache = serde_json::from_value(value).ok()?;
+    let cache: crate::model_capability::ModelCapabilityCache =
+        serde_json::from_value(value).ok()?;
     let cache = cache.validated_for(
         obj.get("provider")?.as_str()?,
         obj.get("base_url")?.as_str()?,
@@ -45,8 +59,11 @@ fn model_capability_cache_json(obj: &serde_json::Map<String, serde_json::Value>)
 }
 
 fn model_output_mode(obj: &serde_json::Map<String, serde_json::Value>) -> &'static str {
-    if obj.get("output_budget_mode").and_then(|v| v.as_str())
-        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("auto")) {
+    if obj
+        .get("output_budget_mode")
+        .and_then(|v| v.as_str())
+        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("auto"))
+    {
         "auto"
     } else {
         "manual"
@@ -123,17 +140,21 @@ pub(crate) fn load_sql(table: DbTable) -> &'static str {
         DbTable::UserScripts => "SELECT * FROM user_scripts ORDER BY created_at DESC",
         DbTable::ScriptTemplates => "SELECT * FROM script_templates ORDER BY updated_at DESC",
         DbTable::PluginStates => "SELECT * FROM plugin_states ORDER BY updated_at DESC",
-        DbTable::RecentProjects => "SELECT * FROM recent_projects ORDER BY last_opened_at DESC LIMIT 200",
+        DbTable::RecentProjects => {
+            "SELECT * FROM recent_projects ORDER BY last_opened_at DESC LIMIT 200"
+        }
         DbTable::GitWorkspaces => "SELECT * FROM git_workspaces ORDER BY created_at DESC",
         DbTable::CursorAccounts => "SELECT * FROM cursor_accounts ORDER BY created_at DESC",
         DbTable::AiModels => "SELECT * FROM ai_models ORDER BY is_default DESC, created_at ASC",
-        DbTable::CloudflaredProfiles => "SELECT * FROM cloudflared_profiles ORDER BY created_at DESC",
+        DbTable::CloudflaredProfiles => {
+            "SELECT * FROM cloudflared_profiles ORDER BY created_at DESC"
+        }
         DbTable::Snippets => "SELECT * FROM snippets ORDER BY use_count DESC, updated_at DESC",
         DbTable::Drafts => "SELECT * FROM drafts ORDER BY pinned DESC, updated_at DESC",
-        DbTable::WorkTasks => {
-            "SELECT * FROM work_tasks ORDER BY pinned DESC, updated_at DESC"
+        DbTable::WorkTasks => "SELECT * FROM work_tasks ORDER BY pinned DESC, updated_at DESC",
+        DbTable::WebPluginHistory => {
+            "SELECT * FROM web_plugin_history ORDER BY opened_at DESC LIMIT 100"
         }
-        DbTable::WebPluginHistory => "SELECT * FROM web_plugin_history ORDER BY opened_at DESC LIMIT 100",
         DbTable::AiHubSessions => "SELECT * FROM ai_hub_sessions ORDER BY updated_at DESC LIMIT 30",
         DbTable::JsonToolHistory => "SELECT * FROM json_tool_history ORDER BY id DESC LIMIT 20",
         DbTable::McpServers => "SELECT * FROM mcp_servers ORDER BY created_at ASC",
@@ -175,11 +196,19 @@ fn json_str(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Resu
 }
 
 fn json_opt_str(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
-    obj.get(key)
-        .and_then(|v| if v.is_null() { None } else { v.as_str().map(str::to_string) })
+    obj.get(key).and_then(|v| {
+        if v.is_null() {
+            None
+        } else {
+            v.as_str().map(str::to_string)
+        }
+    })
 }
 
-fn json_bool_as_i64(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Result<i64, String> {
+fn json_bool_as_i64(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<i64, String> {
     match obj.get(key) {
         Some(serde_json::Value::Bool(b)) => Ok(if *b { 1 } else { 0 }),
         Some(serde_json::Value::Number(n)) => Ok(n.as_i64().unwrap_or(0)),
@@ -204,14 +233,18 @@ fn json_i64(obj: &serde_json::Map<String, serde_json::Value>, key: &str, default
     obj.get(key).and_then(|v| v.as_i64()).unwrap_or(default)
 }
 
-fn row_to_map(row: &rusqlite::Row, column_names: &[String]) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+fn row_to_map(
+    row: &rusqlite::Row,
+    column_names: &[String],
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let mut map = serde_json::Map::new();
     for (i, name) in column_names.iter().enumerate() {
         let value = match row.get_ref(i).map_err(|e| e.to_string())? {
-            rusqlite::types::ValueRef::Integer(n) => serde_json::Value::Number(serde_json::Number::from(n)),
-            rusqlite::types::ValueRef::Real(f) => {
-                serde_json::Number::from_f64(f).map_or(serde_json::Value::Null, serde_json::Value::Number)
+            rusqlite::types::ValueRef::Integer(n) => {
+                serde_json::Value::Number(serde_json::Number::from(n))
             }
+            rusqlite::types::ValueRef::Real(f) => serde_json::Number::from_f64(f)
+                .map_or(serde_json::Value::Null, serde_json::Value::Number),
             rusqlite::types::ValueRef::Text(s) => {
                 serde_json::Value::String(String::from_utf8_lossy(s).to_string())
             }
@@ -225,7 +258,11 @@ fn row_to_map(row: &rusqlite::Row, column_names: &[String]) -> Result<serde_json
     Ok(map)
 }
 
-fn insert_row(tx: &rusqlite::Transaction<'_>, table: DbTable, obj: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+fn insert_row(
+    tx: &rusqlite::Transaction<'_>,
+    table: DbTable,
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
     match table {
         DbTable::GitAccounts => {
             tx.execute(
@@ -363,7 +400,8 @@ fn insert_row(tx: &rusqlite::Transaction<'_>, table: DbTable, obj: &serde_json::
                     json_str(obj, "name")?,
                     json_str(obj, "created_at")?,
                 ],
-            ).map_err(|e| e.to_string())?;
+            )
+            .map_err(|e| e.to_string())?;
         }
         DbTable::CursorAccounts => {
             tx.execute(
@@ -537,7 +575,10 @@ fn insert_row(tx: &rusqlite::Transaction<'_>, table: DbTable, obj: &serde_json::
 }
 
 #[tauri::command]
-pub async fn db_load(state: tauri::State<'_, DbState>, table: DbTable) -> Result<Vec<SqlRow>, String> {
+pub async fn db_load(
+    state: tauri::State<'_, DbState>,
+    table: DbTable,
+) -> Result<Vec<SqlRow>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     load_rows(&conn, table)
 }
@@ -558,7 +599,12 @@ fn load_rows(conn: &rusqlite::Connection, table: DbTable) -> Result<Vec<SqlRow>,
             let mode = model_output_mode(&row.columns);
             let cache = model_capability_cache_json(&row.columns);
             row.columns.insert("output_budget_mode".into(), mode.into());
-            row.columns.insert("capability_cache".into(), cache.map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
+            row.columns.insert(
+                "capability_cache".into(),
+                cache
+                    .map(serde_json::Value::String)
+                    .unwrap_or(serde_json::Value::Null),
+            );
             if let Some(serde_json::Value::String(key)) = row.columns.get_mut("api_key") {
                 match crate::secret_protect::unprotect_secret(key) {
                     Ok(plain) => *key = plain,
@@ -595,7 +641,8 @@ pub async fn db_save(
         insert_row(&tx, table, &obj)?;
     }
     if matches!(table, DbTable::AiHubSessions) {
-        crate::agent_task::prune_deleted_sessions(&tx).map_err(|e| format!("清理任务检查点失败: {e}"))?;
+        crate::agent_task::prune_deleted_sessions(&tx)
+            .map_err(|e| format!("清理任务检查点失败: {e}"))?;
         crate::agent_transcript::prune(&tx).map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| format!("提交事务失败: {e}"))?;
@@ -660,8 +707,11 @@ pub async fn settings_patch(
     for entry in entries {
         match entry.value {
             None => {
-                tx.execute("DELETE FROM app_settings WHERE key = ?1", rusqlite::params![entry.key])
-                    .map_err(|e| format!("删除设置失败: {e}"))?;
+                tx.execute(
+                    "DELETE FROM app_settings WHERE key = ?1",
+                    rusqlite::params![entry.key],
+                )
+                .map_err(|e| format!("删除设置失败: {e}"))?;
             }
             Some(value) => {
                 tx.execute(
@@ -714,7 +764,10 @@ mod tests {
         ); INSERT INTO snippets (id,name,content,created_at,updated_at) VALUES ('old','旧模板','正文','2026-01-01','2026-01-02');").unwrap();
         migrate_snippet_library_columns(&conn).unwrap();
         migrate_snippet_library_columns(&conn).unwrap();
-        let row = load_rows(&conn, DbTable::Snippets).unwrap().remove(0).columns;
+        let row = load_rows(&conn, DbTable::Snippets)
+            .unwrap()
+            .remove(0)
+            .columns;
         assert_eq!(row["favorite"], 0);
         assert!(row["last_used_at"].is_null());
         let mut row = row;
@@ -724,17 +777,24 @@ mod tests {
         tx.execute("DELETE FROM snippets", []).unwrap();
         insert_row(&tx, DbTable::Snippets, &row).unwrap();
         tx.commit().unwrap();
-        let row = load_rows(&conn, DbTable::Snippets).unwrap().remove(0).columns;
+        let row = load_rows(&conn, DbTable::Snippets)
+            .unwrap()
+            .remove(0)
+            .columns;
         assert_eq!(row["favorite"], 1);
         assert_eq!(row["last_used_at"], "2026-12-09");
         assert_eq!(row["updated_at"], "2026-01-02");
         let mut legacy = row;
-        legacy.remove("favorite"); legacy.remove("last_used_at");
+        legacy.remove("favorite");
+        legacy.remove("last_used_at");
         let tx = conn.unchecked_transaction().unwrap();
         tx.execute("DELETE FROM snippets", []).unwrap();
         insert_row(&tx, DbTable::Snippets, &legacy).unwrap();
         tx.commit().unwrap();
-        let row = load_rows(&conn, DbTable::Snippets).unwrap().remove(0).columns;
+        let row = load_rows(&conn, DbTable::Snippets)
+            .unwrap()
+            .remove(0)
+            .columns;
         assert_eq!(row["favorite"], 0);
         assert!(row["last_used_at"].is_null());
     }
@@ -749,7 +809,11 @@ mod tests {
         .unwrap();
         migrate_renamed_tables(&conn).unwrap();
         let title: String = conn
-            .query_row("SELECT title FROM ai_hub_sessions WHERE id = 's1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT title FROM ai_hub_sessions WHERE id = 's1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(title, "old chat");
         // Second run (already migrated) is a no-op.
@@ -761,7 +825,8 @@ mod tests {
 
     fn mem_conn() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(r#"
+        conn.execute_batch(
+            r#"
             CREATE TABLE git_accounts (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL,
                 color TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -769,7 +834,9 @@ mod tests {
             CREATE TABLE recent_projects (
                 id INTEGER PRIMARY KEY, path TEXT NOT NULL, name TEXT, last_opened_at TEXT NOT NULL
             );
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
         conn
     }
 
@@ -786,7 +853,9 @@ mod tests {
         map.insert("updated_at".into(), "2024-01-01".into());
         insert_row(&tx, DbTable::GitAccounts, &map).unwrap();
         tx.commit().unwrap();
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM git_accounts", [], |r| r.get(0)).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM git_accounts", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(count, 1);
     }
 
@@ -854,13 +923,21 @@ mod tests {
         assert_eq!(read("t1").0, Some(1));
         assert_eq!(read("t1").2.as_deref(), Some("ok"));
         let vision = |id: &str| -> i64 {
-            conn.query_row("SELECT vision FROM ai_models WHERE id = ?1", [id], |row| row.get(0)).unwrap()
+            conn.query_row("SELECT vision FROM ai_models WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap()
         };
         assert_eq!(vision("t1"), 1);
         // Rows saved by an older frontend (no `vision` key) stay off.
         assert_eq!(vision("t3"), 0);
         let vision_mode = |id: &str| -> String {
-            conn.query_row("SELECT vision_mode FROM ai_models WHERE id = ?1", [id], |row| row.get(0)).unwrap()
+            conn.query_row(
+                "SELECT vision_mode FROM ai_models WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
         };
         assert_eq!(vision_mode("t1"), "vision");
         // Older frontend without `vision_mode` falls back to auto.
@@ -889,7 +966,10 @@ mod tests {
         ).unwrap();
         super::migrate_model_budget_columns(&conn).unwrap();
         super::migrate_model_budget_columns(&conn).unwrap();
-        let old = super::load_rows(&conn, DbTable::AiModels).unwrap().remove(0).columns;
+        let old = super::load_rows(&conn, DbTable::AiModels)
+            .unwrap()
+            .remove(0)
+            .columns;
         assert_eq!(old["max_tokens"], 65_000);
         assert_eq!(old["output_budget_mode"], "manual");
         assert!(old["context_window_tokens"].is_null());
@@ -900,18 +980,28 @@ mod tests {
         fresh.insert("model".into(), " gpt-4o ".into());
         fresh.insert("output_budget_mode".into(), "auto".into());
         fresh.insert("context_window_tokens".into(), 70_000.into());
-        fresh.insert("capability_cache".into(), serde_json::json!({
-            "provider":"openai", "baseUrl":" https://api.test/v1/// ", "model":"gpt-4o",
-            "contextWindowTokens":90000, "maxOutputTokens":6000, "apiKey":"must-not-be-stored"
-        }).to_string().into());
+        fresh.insert(
+            "capability_cache".into(),
+            serde_json::json!({
+                "provider":"openai", "baseUrl":" https://api.test/v1/// ", "model":"gpt-4o",
+                "contextWindowTokens":90000, "maxOutputTokens":6000, "apiKey":"must-not-be-stored"
+            })
+            .to_string()
+            .into(),
+        );
         let tx = conn.unchecked_transaction().unwrap();
         insert_row(&tx, DbTable::AiModels, &fresh).unwrap();
         tx.commit().unwrap();
         let rows = super::load_rows(&conn, DbTable::AiModels).unwrap();
-        let saved = &rows.iter().find(|r| r.columns["id"] == "new").unwrap().columns;
+        let saved = &rows
+            .iter()
+            .find(|r| r.columns["id"] == "new")
+            .unwrap()
+            .columns;
         assert_eq!(saved["output_budget_mode"], "auto");
         assert_eq!(saved["context_window_tokens"], 70_000);
-        let cache: serde_json::Value = serde_json::from_str(saved["capability_cache"].as_str().unwrap()).unwrap();
+        let cache: serde_json::Value =
+            serde_json::from_str(saved["capability_cache"].as_str().unwrap()).unwrap();
         assert_eq!(cache["provider"], "openai");
         assert_eq!(cache["baseUrl"], "https://api.test/v1");
         assert_eq!(cache["model"], "gpt-4o");
@@ -920,21 +1010,44 @@ mod tests {
         // A full-table save/reload must retain both old and new budgets.
         let tx = conn.unchecked_transaction().unwrap();
         tx.execute("DELETE FROM ai_models", []).unwrap();
-        for row in &rows { insert_row(&tx, DbTable::AiModels, &row.columns).unwrap(); }
+        for row in &rows {
+            insert_row(&tx, DbTable::AiModels, &row.columns).unwrap();
+        }
         tx.commit().unwrap();
         let rows = super::load_rows(&conn, DbTable::AiModels).unwrap();
-        assert_eq!(rows.iter().find(|r| r.columns["id"] == "old").unwrap().columns["max_tokens"], 65_000);
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.columns["id"] == "old")
+                .unwrap()
+                .columns["max_tokens"],
+            65_000
+        );
         // Changing the connection invalidates the cache on load, even before a save.
-        conn.execute("UPDATE ai_models SET base_url='https://other.test/v1' WHERE id='new'", []).unwrap();
+        conn.execute(
+            "UPDATE ai_models SET base_url='https://other.test/v1' WHERE id='new'",
+            [],
+        )
+        .unwrap();
         let rows = super::load_rows(&conn, DbTable::AiModels).unwrap();
-        assert!(rows.iter().find(|r| r.columns["id"] == "new").unwrap().columns["capability_cache"].is_null());
+        assert!(rows
+            .iter()
+            .find(|r| r.columns["id"] == "new")
+            .unwrap()
+            .columns["capability_cache"]
+            .is_null());
         // Mismatched caches cannot be imported back onto the changed identity.
         fresh.insert("base_url".into(), "https://other.test/v1".into());
         fresh.insert("id".into(), "stale".into());
         let tx = conn.unchecked_transaction().unwrap();
         insert_row(&tx, DbTable::AiModels, &fresh).unwrap();
         tx.commit().unwrap();
-        let raw: Option<String> = conn.query_row("SELECT capability_cache FROM ai_models WHERE id='stale'", [], |r| r.get(0)).unwrap();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT capability_cache FROM ai_models WHERE id='stale'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert!(raw.is_none());
     }
 
@@ -965,7 +1078,10 @@ mod tests {
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM git_accounts", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(count, 0, "transaction should have rolled back the valid row");
+        assert_eq!(
+            count, 0,
+            "transaction should have rolled back the valid row"
+        );
     }
 
     #[test]

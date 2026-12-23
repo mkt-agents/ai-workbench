@@ -30,38 +30,53 @@ pub(super) fn resolve_doc_repo(workspace: &str, doc_dir: &str) -> Result<String,
     };
     let base = canonicalize_for_process(&base).unwrap_or_else(|_| strip_verbatim_prefix(&base));
     let workspace = Path::new(workspace);
-    let workspace = canonicalize_for_process(workspace)
-        .unwrap_or_else(|_| strip_verbatim_prefix(workspace));
-    let mut current = if base.is_dir() { base } else {
-        let Some(parent) = base.parent() else { return Err(format!("文档目录无效：{doc_dir}")); };
+    let workspace =
+        canonicalize_for_process(workspace).unwrap_or_else(|_| strip_verbatim_prefix(workspace));
+    let mut current = if base.is_dir() {
+        base
+    } else {
+        let Some(parent) = base.parent() else {
+            return Err(format!("文档目录无效：{doc_dir}"));
+        };
         parent.to_path_buf()
     };
     loop {
         // `rev-parse` 会向上找到父仓，所以必须从文档目录逐级回退，不能直接
         // 对 doc 路径调用 ensure_git_repo——那会把“文档目录本身”当成仓库根。
         if current.join(".git").exists()
-            || crate::git_commands::git_stdout(current.to_string_lossy().as_ref(), &["rev-parse", "--show-toplevel"])
-                .map(|root| Path::new(&root) == current.as_path())
-                .unwrap_or(false)
+            || crate::git_commands::git_stdout(
+                current.to_string_lossy().as_ref(),
+                &["rev-parse", "--show-toplevel"],
+            )
+            .map(|root| Path::new(&root) == current.as_path())
+            .unwrap_or(false)
         {
-            let current_canon = canonicalize_for_process(&current)
-                .unwrap_or_else(|_| current.clone());
+            let current_canon =
+                canonicalize_for_process(&current).unwrap_or_else(|_| current.clone());
             if current_canon == workspace || current_canon.starts_with(&workspace) {
                 return Ok(strip_verbatim_prefix(&current)
                     .to_string_lossy()
                     .into_owned());
             }
         }
-        if current == workspace { break; }
-        if !current.pop() { break; }
+        if current == workspace {
+            break;
+        }
+        if !current.pop() {
+            break;
+        }
     }
     Err(format!(
         "工作区 {} 下未找到包含文档目录 {} 的 Git 仓库；父目录本身不是仓库时也会跳过未勾选子仓",
-        workspace.display(), doc_dir
+        workspace.display(),
+        doc_dir
     ))
 }
 
-pub(super) struct SourceSnapshot { pub(super) path: String, repo: String }
+pub(super) struct SourceSnapshot {
+    pub(super) path: String,
+    repo: String,
+}
 
 impl Drop for SourceSnapshot {
     fn drop(&mut self) {
@@ -71,18 +86,24 @@ impl Drop for SourceSnapshot {
 
 impl std::ops::Deref for SourceSnapshot {
     type Target = str;
-    fn deref(&self) -> &str { &self.path }
+    fn deref(&self) -> &str {
+        &self.path
+    }
 }
 
 pub(super) fn snapshot_source(repo: &str, head: &str) -> Result<SourceSnapshot, String> {
     let id = NEXT_WORKSPACE.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
         "ai-workbench-docgen-source-{}-{}-{id}",
-        std::process::id(), chrono::Utc::now().timestamp_millis(),
+        std::process::id(),
+        chrono::Utc::now().timestamp_millis(),
     ));
     let path = dir.to_string_lossy().to_string();
     git(repo, &["worktree", "add", "--detach", &path, head])?;
-    Ok(SourceSnapshot { path, repo: repo.into() })
+    Ok(SourceSnapshot {
+        path,
+        repo: repo.into(),
+    })
 }
 
 /// 不解析 porcelain rename 的多字段形式；用 -z 的逐路径 diff + 未跟踪清单。
@@ -98,7 +119,9 @@ pub(super) fn changed_paths(repo: &str) -> Result<Vec<String>, String> {
         }
         for name in out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             let name = String::from_utf8(name.to_vec()).map_err(|_| "文件路径不是 UTF-8")?;
-            if !paths.contains(&name) { paths.push(name); }
+            if !paths.contains(&name) {
+                paths.push(name);
+            }
         }
     }
     Ok(paths)
@@ -112,7 +135,9 @@ pub(super) fn validate_changes(repo: &str, doc_dir: &str) -> Result<(), String> 
     let root_plain = strip_verbatim_prefix(&root);
     for path in changed_paths(repo)? {
         if super::is_outside_doc_dir(&path, doc_dir) {
-            return Err(format!("AI 改动超出文档目录：{path}（未提交，请人工核对工作区）"));
+            return Err(format!(
+                "AI 改动超出文档目录：{path}（未提交，请人工核对工作区）"
+            ));
         }
         let full = root.join(&path);
         // 新文档不能借 symlink / junction 跳到用户目录。
@@ -153,10 +178,14 @@ mod tests {
             git(repo, &["commit", "-m", "initial"]).unwrap();
             Self(p)
         }
-        fn repo(&self) -> &str { self.0.to_str().unwrap() }
+        fn repo(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
     }
     impl Drop for Fixture {
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
@@ -165,7 +194,9 @@ mod tests {
         let root = super::super::collect_delta(f.repo(), None, 0).unwrap();
         assert_eq!(root.files.len(), 2);
         let prev = git(f.repo(), &["rev-parse", "HEAD"]).unwrap();
-        for n in 0..161 { std::fs::write(f.0.join(format!("doc/{n}.md")), "new").unwrap(); }
+        for n in 0..161 {
+            std::fs::write(f.0.join(format!("doc/{n}.md")), "new").unwrap();
+        }
         git(f.repo(), &["add", "doc"]).unwrap();
         git(f.repo(), &["commit", "-m", "many docs"]).unwrap();
         let delta = super::super::collect_delta(f.repo(), Some(&prev), 0).unwrap();
@@ -183,15 +214,30 @@ mod tests {
         super::super::commit_docs(f.repo(), "doc", "release", 1).unwrap();
         let sha = git(f.repo(), &["rev-parse", "HEAD"]).unwrap();
         let pending = super::super::PendingPublication {
-            workspace: f.repo().into(), branch: "release".into(), head: sha.clone(),
-            sources: Vec::new(), changed_files: Vec::new(), summary: "done".into(),
+            workspace: f.repo().into(),
+            branch: "release".into(),
+            head: sha.clone(),
+            sources: Vec::new(),
+            changed_files: Vec::new(),
+            summary: "done".into(),
         };
         assert!(super::super::retry_publication(&pending).is_err()); // 无 remote
         let remote = f.0.join("remote.git");
         git(f.repo(), &["init", "--bare", remote.to_str().unwrap()]).unwrap();
-        git(f.repo(), &["remote", "add", "origin", remote.to_str().unwrap()]).unwrap();
+        git(
+            f.repo(),
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        )
+        .unwrap();
         super::super::retry_publication(&pending).unwrap();
-        assert_eq!(git(remote.to_str().unwrap(), &["rev-parse", "refs/heads/release"]).unwrap(), sha);
+        assert_eq!(
+            git(
+                remote.to_str().unwrap(),
+                &["rev-parse", "refs/heads/release"]
+            )
+            .unwrap(),
+            sha
+        );
         std::fs::write(f.0.join("doc/a.md"), "user next change").unwrap();
         git(f.repo(), &["add", "doc"]).unwrap();
         git(f.repo(), &["commit", "-m", "user next commit"]).unwrap();
@@ -200,7 +246,11 @@ mod tests {
 
     #[test]
     fn parent_directory_resolves_to_repo_containing_doc_dir() {
-        let root = std::env::temp_dir().join(format!("docgen-parent-{}-{}", std::process::id(), NEXT_WORKSPACE.fetch_add(1, Ordering::Relaxed)));
+        let root = std::env::temp_dir().join(format!(
+            "docgen-parent-{}-{}",
+            std::process::id(),
+            NEXT_WORKSPACE.fetch_add(1, Ordering::Relaxed)
+        ));
         let repo = root.join("pmys.saas.parent.pom");
         let doc = repo.join("doc");
         // 父目录不是仓库；文档目录位于子仓中。
@@ -209,13 +259,15 @@ mod tests {
         std::fs::write(repo.join("README.md"), "x").unwrap();
         git(&repo.to_str().unwrap(), &["add", "."]).unwrap();
         git(&repo.to_str().unwrap(), &["commit", "-m", "init"]).unwrap();
-        let resolved = super::resolve_doc_repo(root.to_str().unwrap(), "pmys.saas.parent.pom/doc").unwrap();
+        let resolved =
+            super::resolve_doc_repo(root.to_str().unwrap(), "pmys.saas.parent.pom/doc").unwrap();
         // 返回值必须可直接当 CreateProcess cwd：不能带 `\\?\`
         assert!(
             !resolved.contains(r"\\?\"),
             "resolve_doc_repo returned verbatim path: {resolved}"
         );
-        let resolved_canon = crate::git_commands::canonicalize_for_process(&resolved).unwrap_or_default();
+        let resolved_canon =
+            crate::git_commands::canonicalize_for_process(&resolved).unwrap_or_default();
         let repo_canon = crate::git_commands::canonicalize_for_process(&repo).unwrap_or_default();
         assert_eq!(resolved_canon, repo_canon);
         let _ = std::fs::remove_dir_all(&root);
@@ -230,11 +282,15 @@ mod tests {
         git(f.repo(), &["commit", "-m", "later"]).unwrap();
         let snap = super::snapshot_source(f.repo(), &head).unwrap();
         assert_eq!(git(&snap.path, &["rev-parse", "HEAD"]).unwrap(), head);
-        assert!(!std::path::Path::new(&snap.path).join("doc/later.md").exists());
+        assert!(!std::path::Path::new(&snap.path)
+            .join("doc/later.md")
+            .exists());
         let path = snap.path.clone();
         drop(snap);
         assert!(!std::path::Path::new(&path).exists());
-        assert!(!git(f.repo(), &["worktree", "list"]).unwrap().contains(&path));
+        assert!(!git(f.repo(), &["worktree", "list"])
+            .unwrap()
+            .contains(&path));
     }
 
     #[test]

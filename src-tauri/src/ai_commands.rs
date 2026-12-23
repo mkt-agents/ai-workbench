@@ -1,11 +1,11 @@
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 pub use crate::model_capability::ModelCapabilityCache;
+use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    ErrorCode, GENERATE_CONNECT_TIMEOUT_SECS, GENERATE_STREAM_IDLE_SECS, GENERATE_TEXT_TIMEOUT_SECS,
-    MODEL_LIST_TIMEOUT_SECS, MODEL_TEST_TIMEOUT_SECS,
+    ErrorCode, GENERATE_CONNECT_TIMEOUT_SECS, GENERATE_STREAM_IDLE_SECS,
+    GENERATE_TEXT_TIMEOUT_SECS, MODEL_LIST_TIMEOUT_SECS, MODEL_TEST_TIMEOUT_SECS,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,7 +55,12 @@ pub fn resolve_model_budget(
     context_tokens: Option<usize>,
     thinking: Option<String>,
 ) -> Result<crate::model_budget::ModelBudget, String> {
-    crate::model_budget::resolve_budget(&config, context_tokens.unwrap_or(0), 0, thinking.as_deref())
+    crate::model_budget::resolve_budget(
+        &config,
+        context_tokens.unwrap_or(0),
+        0,
+        thinking.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -264,12 +269,11 @@ fn parse_openai_models_response(text: &str, provider: &str) -> Vec<ListedModel> 
             }
             // 优先采信厂商返回的 capabilities/modalities（部分 OpenAI 兼容网关会带），
             // 没有再回落到离线名称规则。
-            let modality = modality_from_item(&item)
-                .unwrap_or_else(|| {
-                    crate::model_capability::infer_modality(provider, &id)
-                        .as_str()
-                        .to_string()
-                });
+            let modality = modality_from_item(&item).unwrap_or_else(|| {
+                crate::model_capability::infer_modality(provider, &id)
+                    .as_str()
+                    .to_string()
+            });
             let max_output_tokens = max_output_tokens_from_item(&item);
             Some(ListedModel {
                 id,
@@ -291,7 +295,12 @@ fn parse_openai_models_response(text: &str, provider: &str) -> Vec<ListedModel> 
 fn modality_from_item(item: &serde_json::Value) -> Option<String> {
     // 常见位置：architecture.input_modalities (OpenRouter)、input_modalities、modalities、capabilities
     let mut buckets: Vec<String> = Vec::new();
-    for key in ["input_modalities", "modalities", "capabilities", "supported_modalities"] {
+    for key in [
+        "input_modalities",
+        "modalities",
+        "capabilities",
+        "supported_modalities",
+    ] {
         collect_strings(item.get(key), &mut buckets);
     }
     if let Some(arch) = item.get("architecture") {
@@ -377,10 +386,21 @@ fn max_output_tokens_from_item(item: &serde_json::Value) -> Option<u32> {
 }
 
 fn context_window_tokens_from_item(item: &serde_json::Value) -> Option<usize> {
-    for source in [Some(item), item.get("top_provider"), item.get("limits")].into_iter().flatten() {
-        for key in ["context_window_tokens", "context_length", "context_window", "max_context_tokens", "max_context_length"] {
-            if let Some(tokens) = json_positive_u32(source.get(key)).map(|n| n as usize)
-                .filter(|n| crate::model_capability::valid_context_window(*n)) {
+    for source in [Some(item), item.get("top_provider"), item.get("limits")]
+        .into_iter()
+        .flatten()
+    {
+        for key in [
+            "context_window_tokens",
+            "context_length",
+            "context_window",
+            "max_context_tokens",
+            "max_context_length",
+        ] {
+            if let Some(tokens) = json_positive_u32(source.get(key))
+                .map(|n| n as usize)
+                .filter(|n| crate::model_capability::valid_context_window(*n))
+            {
                 return Some(tokens);
             }
         }
@@ -585,7 +605,8 @@ fn text_client() -> &'static reqwest::Client {
 #[tauri::command]
 pub async fn generate_text(req: GenerateTextRequest) -> Result<String, String> {
     if req.config.base_url.trim().is_empty() || req.config.model.trim().is_empty() {
-        let msg = ErrorCode::AiModelNotConfigured.as_str().to_string() + " 模型 Base URL 或模型名未配置";
+        let msg =
+            ErrorCode::AiModelNotConfigured.as_str().to_string() + " 模型 Base URL 或模型名未配置";
         return Err(msg);
     }
     if req.user.trim().is_empty() {
@@ -762,7 +783,10 @@ pub async fn generate_text_stream(
     };
 
     if req.config.base_url.trim().is_empty() || req.config.model.trim().is_empty() {
-        let e = format!("[{}] 模型 Base URL 或模型名未配置", ErrorCode::AiModelNotConfigured.as_str());
+        let e = format!(
+            "[{}] 模型 Base URL 或模型名未配置",
+            ErrorCode::AiModelNotConfigured.as_str()
+        );
         emit_err(&app, e.clone());
         return Err(e);
     }
@@ -930,7 +954,10 @@ pub async fn generate_text_stream(
                     error: format!("[{}] 已取消", ErrorCode::AiRequestCancelled.as_str()),
                 },
             );
-            return Err(format!("[{}] 已取消", ErrorCode::AiRequestCancelled.as_str()));
+            return Err(format!(
+                "[{}] 已取消",
+                ErrorCode::AiRequestCancelled.as_str()
+            ));
         }
         let bytes = match item {
             Ok(b) => b,
@@ -959,7 +986,10 @@ pub async fn generate_text_stream(
     }
 
     if !saw_text {
-        let msg = format!("[{}] 模型未返回有效文本", ErrorCode::AiEmptyResponse.as_str());
+        let msg = format!(
+            "[{}] 模型未返回有效文本",
+            ErrorCode::AiEmptyResponse.as_str()
+        );
         emit_err(&app, msg.clone());
         return Err(msg);
     }
@@ -1016,11 +1046,7 @@ pub async fn detect_local_ai_endpoints() -> Result<Vec<LocalAiEndpoint>, String>
                 }
                 // Ollama native /api/tags fallback when /v1/models is empty
                 if models.is_empty() && kind == "ollama" {
-                    if let Ok(tags) = client
-                        .get("http://127.0.0.1:11434/api/tags")
-                        .send()
-                        .await
-                    {
+                    if let Ok(tags) = client.get("http://127.0.0.1:11434/api/tags").send().await {
                         if let Ok(json) = tags.json::<serde_json::Value>().await {
                             if let Some(arr) = json.get("models").and_then(|m| m.as_array()) {
                                 for item in arr {
@@ -1083,11 +1109,23 @@ mod tests {
             r#"{"data":[{"id":"b","top_provider":{"context_length":1000000,"max_completion_tokens":384000}},{"id":"a","context_window_tokens":" 64000 ","max_output_tokens":" 2048 "},{"id":"c","context_length":2048,"max_tokens":10000},{"id":"d","per_request_limits":{"completion_tokens":"4000"}},{"id":"e","context_length":1000000}] }"#,
             "custom",
         );
-        assert_eq!((models[0].context_window_tokens, models[0].max_output_tokens), (Some(64_000), Some(2048)));
-        assert_eq!((models[1].context_window_tokens, models[1].max_output_tokens), (Some(1_000_000), Some(384_000)));
-        assert_eq!((models[2].context_window_tokens, models[2].max_output_tokens), (None, None));
+        assert_eq!(
+            (models[0].context_window_tokens, models[0].max_output_tokens),
+            (Some(64_000), Some(2048))
+        );
+        assert_eq!(
+            (models[1].context_window_tokens, models[1].max_output_tokens),
+            (Some(1_000_000), Some(384_000))
+        );
+        assert_eq!(
+            (models[2].context_window_tokens, models[2].max_output_tokens),
+            (None, None)
+        );
         assert_eq!(models[3].max_output_tokens, Some(4000));
-        assert_eq!((models[4].context_window_tokens, models[4].max_output_tokens), (Some(1_000_000), None));
+        assert_eq!(
+            (models[4].context_window_tokens, models[4].max_output_tokens),
+            (Some(1_000_000), None)
+        );
     }
 
     #[test]
@@ -1095,11 +1133,19 @@ mod tests {
         let config: super::AIModelConfig = serde_json::from_value(serde_json::json!({
             "name":"legacy", "provider":"custom", "apiKey":"", "baseUrl":"https://example.test/v1",
             "model":"unknown", "temperature":0.7, "maxTokens":12000, "isDefault":false
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(config.output_budget_mode.is_none());
         assert!(config.capability_cache.is_none());
         let budget = super::resolve_model_budget(config, Some(24000), None).unwrap();
-        assert_eq!((budget.effective_window, budget.output_reserve, budget.input_budget), (24_000, 12_000, 12_000));
+        assert_eq!(
+            (
+                budget.effective_window,
+                budget.output_reserve,
+                budget.input_budget
+            ),
+            (24_000, 12_000, 12_000)
+        );
         let value = serde_json::to_value(budget).unwrap();
         assert_eq!(value["outputMode"], "manual");
         assert_eq!(value["windowSource"], "fallback");
@@ -1116,7 +1162,10 @@ mod tests {
         // 没闭合 = 后面全是思考
         assert_eq!(strip_think_tags("答案<think>还在想"), "答案");
         assert_eq!(strip_think_tags("<THINK>x</THINK>好的"), "好的");
-        assert_eq!(strip_think_tags("a<think>1</think>b<think>2</think>c"), "abc");
+        assert_eq!(
+            strip_think_tags("a<think>1</think>b<think>2</think>c"),
+            "abc"
+        );
         // 普通文本原样返回
         assert_eq!(strip_think_tags("  缩进保留"), "  缩进保留");
     }

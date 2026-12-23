@@ -21,8 +21,8 @@ use tauri::{
     AppHandle, Emitter, Manager, Runtime,
 };
 
-use crate::config::TRAY_POLL_INTERVAL_SECS;
 use crate::cloudflared_commands::CloudflaredState;
+use crate::config::TRAY_POLL_INTERVAL_SECS;
 
 #[derive(Default)]
 pub struct TrayTunnelUrls(pub Mutex<HashMap<String, String>>);
@@ -121,7 +121,8 @@ fn apply_tray_menu<R: Runtime>(
     }
 
     let sep3 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>).map_err(|e| e.to_string())?;
+    let quit =
+        MenuItem::with_id(app, "quit", "退出", true, None::<&str>).map_err(|e| e.to_string())?;
 
     let mut refs: Vec<&dyn tauri::menu::IsMenuItem<R>> =
         vec![&show_main, &ai_hub, &pet_toggle, &sep1, &dsh_toggle, &sep2];
@@ -161,10 +162,19 @@ pub fn init_tray(app: &AppHandle) -> Result<(), String> {
     let dsh_toggle = MenuItem::with_id(app, "dsh_toggle", "启动 DeepSeek", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let sep2 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>).map_err(|e| e.to_string())?;
+    let quit =
+        MenuItem::with_id(app, "quit", "退出", true, None::<&str>).map_err(|e| e.to_string())?;
     let menu = Menu::with_items(
         app,
-        &[&show_main, &ai_hub, &pet_toggle, &sep1, &dsh_toggle, &sep2, &quit],
+        &[
+            &show_main,
+            &ai_hub,
+            &pet_toggle,
+            &sep1,
+            &dsh_toggle,
+            &sep2,
+            &quit,
+        ],
     )
     .map_err(|e| e.to_string())?;
 
@@ -301,8 +311,7 @@ pub fn refresh_tray_status(app: &AppHandle) -> Result<(), String> {
     };
 
     let tunnels: Vec<(String, Option<String>)> = {
-        let list =
-            crate::cloudflared_commands::cloudflared_tunnel_status(app.state());
+        let list = crate::cloudflared_commands::cloudflared_tunnel_status(app.state());
         list.into_iter()
             .filter(|t| t.running)
             .map(|t| {
@@ -335,10 +344,14 @@ pub fn open_ai_hub_with_text(
     bubble::show_ai_hub(&app);
     // Emit to both ai-hub windows with a unique event ID so each frontend
     // instance can deduplicate (they run in separate processes).
-    let event_id = format!("{}-{}", std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis(), text.len());
+    let event_id = format!(
+        "{}-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+        text.len()
+    );
     let mut payload = serde_json::json!({ "id": event_id, "text": text });
     if let Some(task) = task {
         payload["task"] = serde_json::Value::String(task);
@@ -454,9 +467,6 @@ mod tests {
         let b = tray_menu_fingerprint(&[3080], &[("t1".into(), Some("https://x".into()))]);
         assert_eq!(a, b);
         assert_ne!(a, tray_menu_fingerprint(&[], &[]));
-        assert_ne!(
-            a,
-            tray_menu_fingerprint(&[3080], &[("t1".into(), None)])
-        );
+        assert_ne!(a, tray_menu_fingerprint(&[3080], &[("t1".into(), None)]));
     }
 }

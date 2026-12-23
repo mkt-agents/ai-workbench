@@ -127,11 +127,14 @@ fn cache_put(id: String, entry: CacheEntry) {
 
 fn cache_get(id: &str) -> Option<CacheEntry> {
     let cache = REPORT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache.iter().find(|(key, _)| key == id).map(|(_, entry)| CacheEntry {
-        repo_name: entry.repo_name.clone(),
-        report: entry.report.clone(),
-        ai_patch: entry.ai_patch.clone(),
-    })
+    cache
+        .iter()
+        .find(|(key, _)| key == id)
+        .map(|(_, entry)| CacheEntry {
+            repo_name: entry.repo_name.clone(),
+            report: entry.report.clone(),
+            ai_patch: entry.ai_patch.clone(),
+        })
 }
 
 /// Reject anything git would read as an option rather than a revision. The value is
@@ -141,7 +144,11 @@ fn validate_ref(value: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("基准不能为空".to_string());
     }
-    if trimmed.len() > 200 || trimmed.starts_with('-') || trimmed.contains("..|") || trimmed.contains(char::is_whitespace) {
+    if trimmed.len() > 200
+        || trimmed.starts_with('-')
+        || trimmed.contains("..|")
+        || trimmed.contains(char::is_whitespace)
+    {
         return Err(format!("无法识别的基准：{}", trimmed));
     }
     Ok(trimmed.to_string())
@@ -178,12 +185,19 @@ fn scoped<'a>(base: Vec<&'a str>, extra: &'a [&'static str]) -> Vec<&'a str> {
 }
 
 fn split_z(raw: &str) -> Vec<String> {
-    raw.split('\0').map(|s| s.trim_matches('\n').trim().to_string()).filter(|s| !s.is_empty()).collect()
+    raw.split('\0')
+        .map(|s| s.trim_matches('\n').trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// Repo-root-relative `.rs` paths whose own content declares tests. Diff paths come
 /// back root-relative even from a subdirectory, hence `repo_root`.
-fn inline_test_sources(repo_root: &str, name_status_z: &str, untracked_z: &str) -> std::collections::HashSet<String> {
+fn inline_test_sources(
+    repo_root: &str,
+    name_status_z: &str,
+    untracked_z: &str,
+) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     let mut check = |path: &str| {
         let key = path.replace('\\', "/").to_lowercase();
@@ -191,7 +205,10 @@ fn inline_test_sources(repo_root: &str, name_status_z: &str, untracked_z: &str) 
             return;
         }
         let full = Path::new(repo_root).join(path);
-        if fs::metadata(&full).map(|m| m.len() > 2 * 1024 * 1024).unwrap_or(true) {
+        if fs::metadata(&full)
+            .map(|m| m.len() > 2 * 1024 * 1024)
+            .unwrap_or(true)
+        {
             return;
         }
         let content = match fs::read_to_string(&full) {
@@ -215,7 +232,13 @@ fn inline_test_sources(repo_root: &str, name_status_z: &str, untracked_z: &str) 
 /// path -> short-sha attribution that lets the UI answer "which commit is this
 /// file from". The raw `log -z` output is gathered by the caller (concurrently
 /// with the other git reads); \x02/\x01 are ours.
-fn commit_records(raw_log: &str) -> (Vec<String>, Vec<change_report::CommitBrief>, std::collections::BTreeMap<String, Vec<String>>) {
+fn commit_records(
+    raw_log: &str,
+) -> (
+    Vec<String>,
+    Vec<change_report::CommitBrief>,
+    std::collections::BTreeMap<String, Vec<String>>,
+) {
     let (details, by_file) = change_report::parse_log_z(raw_log);
     let subjects = details.iter().map(|c| c.subject.clone()).collect();
     // Log paths are repo-root relative, like the report's diff paths.
@@ -287,7 +310,10 @@ fn scope_of(
 /// cosmetic: the value ends up in git's argv, and git would read anything
 /// starting with `-` as one of its own options.
 fn date_bound(value: Option<String>) -> Result<Option<String>, String> {
-    match value.map(|raw| raw.trim().to_string()).filter(|text| !text.is_empty()) {
+    match value
+        .map(|raw| raw.trim().to_string())
+        .filter(|text| !text.is_empty())
+    {
         None => Ok(None),
         Some(text) if is_iso_date(&text) => Ok(Some(text)),
         Some(text) => Err(format!("日期格式应为 YYYY-MM-DD：{}", text)),
@@ -329,8 +355,12 @@ fn resolve_date_window(
 ) -> Result<(String, String), String> {
     // Both ends are inclusive. `--until=<date>` alone resolves to midnight, which
     // would silently drop everything committed on the closing day.
-    let since_arg = since.as_ref().map(|value| format!("--since={} 00:00:00", value));
-    let until_arg = until.as_ref().map(|value| format!("--until={} 23:59:59", value));
+    let since_arg = since
+        .as_ref()
+        .map(|value| format!("--since={} 00:00:00", value));
+    let until_arg = until
+        .as_ref()
+        .map(|value| format!("--until={} 23:59:59", value));
 
     let mut args: Vec<&str> = vec!["log", "--no-merges", "--format=%H"];
     if let Some(value) = since_arg.as_deref() {
@@ -342,7 +372,11 @@ fn resolve_date_window(
     args.push("HEAD");
 
     let raw = git_lines(dir, &args)?;
-    let commits: Vec<&str> = raw.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let commits: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
     if commits.is_empty() {
         return Err("该时间区间内没有提交，请调整日期或改用其它基准".to_string());
     }
@@ -362,11 +396,16 @@ fn resolve_date_window(
 
 /// Join a scoped worker thread. The git reads are written not to panic, but a
 /// stray panic must surface as an error instead of unwinding the process.
-fn joined(result: Result<Result<String, String>, Box<dyn std::any::Any + Send>>) -> Result<String, String> {
+fn joined(
+    result: Result<Result<String, String>, Box<dyn std::any::Any + Send>>,
+) -> Result<String, String> {
     result.unwrap_or_else(|_| Err("分析任务已中止".to_string()))
 }
 
-pub(crate) fn collect_sync(repo_path: &str, scope: ChangeScope) -> Result<TestReportBundle, String> {
+pub(crate) fn collect_sync(
+    repo_path: &str,
+    scope: ChangeScope,
+) -> Result<TestReportBundle, String> {
     let dir = Path::new(repo_path);
     if !dir.exists() {
         return Err(format!("路径不存在: {}", repo_path));
@@ -382,32 +421,38 @@ pub(crate) fn collect_sync(repo_path: &str, scope: ChangeScope) -> Result<TestRe
     };
 
     // Which git range describes this report.
-    let (range, base_label, source, commit_range): (Vec<String>, String, String, Option<String>) = match &scope {
-        ChangeScope::Uncommitted => (vec![], String::new(), "uncommitted".to_string(), None),
-        ChangeScope::Ref(_) => {
-            let value = base_ref.clone().unwrap_or_default();
-            (
-                vec![value.clone()],
-                value.clone(),
-                "base".to_string(),
-                Some(format!("{}..HEAD", value)),
-            )
-        }
-        ChangeScope::Commits(count) => {
-            let count = (*count).clamp(1, MAX_RECENT_COMMITS);
-            let from = format!("HEAD~{}", count);
-            (vec![from.clone(), "HEAD".to_string()], from, "commits".to_string(), Some(format!("HEAD~{}..HEAD", count)))
-        }
-        ChangeScope::Since { since, until } => {
-            let (from, tip) = resolve_date_window(dir, since, until)?;
-            (
-                vec![from.clone(), tip.clone()],
-                date_window_label(since, until),
-                "since".to_string(),
-                Some(format!("{}..{}", from, tip)),
-            )
-        }
-    };
+    let (range, base_label, source, commit_range): (Vec<String>, String, String, Option<String>) =
+        match &scope {
+            ChangeScope::Uncommitted => (vec![], String::new(), "uncommitted".to_string(), None),
+            ChangeScope::Ref(_) => {
+                let value = base_ref.clone().unwrap_or_default();
+                (
+                    vec![value.clone()],
+                    value.clone(),
+                    "base".to_string(),
+                    Some(format!("{}..HEAD", value)),
+                )
+            }
+            ChangeScope::Commits(count) => {
+                let count = (*count).clamp(1, MAX_RECENT_COMMITS);
+                let from = format!("HEAD~{}", count);
+                (
+                    vec![from.clone(), "HEAD".to_string()],
+                    from,
+                    "commits".to_string(),
+                    Some(format!("HEAD~{}..HEAD", count)),
+                )
+            }
+            ChangeScope::Since { since, until } => {
+                let (from, tip) = resolve_date_window(dir, since, until)?;
+                (
+                    vec![from.clone(), tip.clone()],
+                    date_window_label(since, until),
+                    "since".to_string(),
+                    Some(format!("{}..{}", from, tip)),
+                )
+            }
+        };
 
     // `git diff <anchor>` compares the working tree with that point, so staged and
     // unstaged edits land in one authoritative list instead of two overlapping ones.
@@ -432,45 +477,68 @@ pub(crate) fn collect_sync(repo_path: &str, scope: ChangeScope) -> Result<TestRe
     // at once: on Windows each git spawn costs tens of milliseconds and a sequential
     // pass used to pay that ~10× per repo. The patch diff is the heaviest single
     // call, so it keeps a thread of its own.
-    let (top, branch, head, base_ok, name_status, numstat, untracked, patch, known_raw, log_raw) = std::thread::scope(|s| {
-        let h_top = s.spawn(|| git_lines(dir, &["rev-parse", "--show-toplevel"]));
-        let h_branch = s.spawn(|| git_lines(dir, &["rev-parse", "--abbrev-ref", "HEAD"]));
-        let h_head = s.spawn(|| git_lines(dir, &["rev-parse", "--short", "HEAD"]));
-        let h_base = s.spawn(|| match base_ref.as_deref() {
-            Some(value) => git_lines(dir, &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", value)]).unwrap_or_default(),
-            None => String::new(),
+    let (top, branch, head, base_ok, name_status, numstat, untracked, patch, known_raw, log_raw) =
+        std::thread::scope(|s| {
+            let h_top = s.spawn(|| git_lines(dir, &["rev-parse", "--show-toplevel"]));
+            let h_branch = s.spawn(|| git_lines(dir, &["rev-parse", "--abbrev-ref", "HEAD"]));
+            let h_head = s.spawn(|| git_lines(dir, &["rev-parse", "--short", "HEAD"]));
+            let h_base = s.spawn(|| match base_ref.as_deref() {
+                Some(value) => git_lines(
+                    dir,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        &format!("{}^{{commit}}", value),
+                    ],
+                )
+                .unwrap_or_default(),
+                None => String::new(),
+            });
+            let h_names = s.spawn(|| git_lines(dir, &scoped(name_args, &[])));
+            let h_nums = s.spawn(|| git_lines(dir, &scoped(num_args, &[])));
+            let h_patch = s.spawn(|| git_lines(dir, &scoped(patch_args, &[])));
+            let h_others = s.spawn(|| {
+                if uncommitted {
+                    git_lines(
+                        dir,
+                        &scoped(
+                            vec!["ls-files", "--others", "--exclude-standard", "-z"],
+                            &[],
+                        ),
+                    )
+                } else {
+                    Ok(String::new())
+                }
+            });
+            let h_tests = s.spawn(|| git_lines(dir, &scoped(vec!["ls-files", "-z"], TEST_PATHS)));
+            let h_log = s.spawn(|| match commit_range.as_deref() {
+                Some(range) => git_lines(
+                    dir,
+                    &[
+                        "log",
+                        "--no-merges",
+                        "--format=%x02%H%x00%h%x00%an%x00%aI%x00%s%x00%b%x01",
+                        "--name-only",
+                        "-z",
+                        range,
+                    ],
+                ),
+                None => Ok(String::new()),
+            });
+            (
+                joined(h_top.join()),
+                joined(h_branch.join()).unwrap_or_default(),
+                joined(h_head.join()).unwrap_or_default(),
+                h_base.join().unwrap_or_default(),
+                joined(h_names.join()),
+                joined(h_nums.join()),
+                joined(h_others.join()),
+                joined(h_patch.join()),
+                joined(h_tests.join()),
+                joined(h_log.join()).unwrap_or_default(),
+            )
         });
-        let h_names = s.spawn(|| git_lines(dir, &scoped(name_args, &[])));
-        let h_nums = s.spawn(|| git_lines(dir, &scoped(num_args, &[])));
-        let h_patch = s.spawn(|| git_lines(dir, &scoped(patch_args, &[])));
-        let h_others = s.spawn(|| {
-            if uncommitted {
-                git_lines(dir, &scoped(vec!["ls-files", "--others", "--exclude-standard", "-z"], &[]))
-            } else {
-                Ok(String::new())
-            }
-        });
-        let h_tests = s.spawn(|| git_lines(dir, &scoped(vec!["ls-files", "-z"], TEST_PATHS)));
-        let h_log = s.spawn(|| match commit_range.as_deref() {
-            Some(range) => git_lines(
-                dir,
-                &["log", "--no-merges", "--format=%x02%H%x00%h%x00%an%x00%aI%x00%s%x00%b%x01", "--name-only", "-z", range],
-            ),
-            None => Ok(String::new()),
-        });
-        (
-            joined(h_top.join()),
-            joined(h_branch.join()).unwrap_or_default(),
-            joined(h_head.join()).unwrap_or_default(),
-            h_base.join().unwrap_or_default(),
-            joined(h_names.join()),
-            joined(h_nums.join()),
-            joined(h_others.join()),
-            joined(h_patch.join()),
-            joined(h_tests.join()),
-            joined(h_log.join()).unwrap_or_default(),
-        )
-    });
 
     // `--show-toplevel` doubles as the repo check; its failure text tells a
     // non-repo apart from anything else.
@@ -487,13 +555,22 @@ pub(crate) fn collect_sync(repo_path: &str, scope: ChangeScope) -> Result<TestRe
     let branch = branch.trim().to_string();
     let head = head.trim().to_string();
     let subdir = !repo_root.is_empty() && {
-        let normalized_root = repo_root.replace('\\', "/").trim_end_matches('/').to_lowercase();
-        let normalized_dir = repo_path.replace('\\', "/").trim_end_matches('/').to_lowercase();
+        let normalized_root = repo_root
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase();
+        let normalized_dir = repo_path
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase();
         normalized_root != normalized_dir
     };
     if let Some(value) = &base_ref {
         if base_ok.trim().is_empty() {
-            return Err(format!("找不到基准：{}（分支/tag/commit 是否存在？）", value));
+            return Err(format!(
+                "找不到基准：{}（分支/tag/commit 是否存在？）",
+                value
+            ));
         }
     }
 
@@ -501,7 +578,9 @@ pub(crate) fn collect_sync(repo_path: &str, scope: ChangeScope) -> Result<TestRe
     let numstat = numstat?;
     let untracked = untracked?;
     // A huge or broken patch must not cost the tester the whole report.
-    let patch = patch.map(|p| truncate_bytes(&p, MAX_PATCH_BYTES)).unwrap_or_default();
+    let patch = patch
+        .map(|p| truncate_bytes(&p, MAX_PATCH_BYTES))
+        .unwrap_or_default();
 
     // Rust keeps its tests inline (`#[cfg(test)] mod tests`), which no path convention
     // can see, so the changed sources themselves are read for it.
@@ -650,31 +729,30 @@ pub async fn collect_folder_report(
     // be re-sorted into tree order after the unordered finish.
     use futures_util::stream::{self, StreamExt};
     let finished = AtomicUsize::new(0);
-    let mut outcomes: Vec<(usize, String, Result<TestReportBundle, String>)> = stream::iter(
-        repo_paths.into_iter().enumerate(),
-    )
-    .map(|(index, path)| {
-        let scope = scope.clone();
-        let app = app.clone();
-        let folder_name = folder_name.clone();
-        let finished = &finished;
-        async move {
-            let name = repo_display_name(&path);
-            let outcome = tokio::task::spawn_blocking(move || collect_sync(&path, scope))
-                .await
-                .map_err(|e| format!("分析任务已中止: {}", e))
-                .and_then(|r| r);
-            let done = finished.fetch_add(1, Ordering::Relaxed) + 1;
-            let _ = app.emit(
-                "test-report-collect-progress",
-                serde_json::json!({ "folder": folder_name, "done": done, "total": total }),
-            );
-            (index, name, outcome)
-        }
-    })
-    .buffer_unordered(FOLDER_COLLECT_CONCURRENCY)
-    .collect::<Vec<_>>()
-    .await;
+    let mut outcomes: Vec<(usize, String, Result<TestReportBundle, String>)> =
+        stream::iter(repo_paths.into_iter().enumerate())
+            .map(|(index, path)| {
+                let scope = scope.clone();
+                let app = app.clone();
+                let folder_name = folder_name.clone();
+                let finished = &finished;
+                async move {
+                    let name = repo_display_name(&path);
+                    let outcome = tokio::task::spawn_blocking(move || collect_sync(&path, scope))
+                        .await
+                        .map_err(|e| format!("分析任务已中止: {}", e))
+                        .and_then(|r| r);
+                    let done = finished.fetch_add(1, Ordering::Relaxed) + 1;
+                    let _ = app.emit(
+                        "test-report-collect-progress",
+                        serde_json::json!({ "folder": folder_name, "done": done, "total": total }),
+                    );
+                    (index, name, outcome)
+                }
+            })
+            .buffer_unordered(FOLDER_COLLECT_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
     outcomes.sort_by_key(|(index, _, _)| *index);
 
     let mut collected: Vec<(String, TestReportBundle)> = Vec::new();
@@ -726,7 +804,12 @@ pub async fn collect_folder_report(
             ai_patch,
         },
     );
-    Ok(FolderReportBundle { report, report_id: id, folder_name, repos: rows })
+    Ok(FolderReportBundle {
+        report,
+        report_id: id,
+        folder_name,
+        repos: rows,
+    })
 }
 
 fn emit_ai_progress(app: &AppHandle, report_id: &str, done: usize, total: usize) {
@@ -734,7 +817,8 @@ fn emit_ai_progress(app: &AppHandle, report_id: &str, done: usize, total: usize)
         "test-report-ai-progress",
         serde_json::json!({ "reportId": report_id, "done": done, "total": total }),
     );
-}/// Ask the chosen model for the test-facing half of the report: which functions are
+}
+/// Ask the chosen model for the test-facing half of the report: which functions are
 /// affected and what must be re-tested. Works from the cached analysis plus a bounded
 /// patch, so it always matches what the panel just showed. `requirement` is the
 /// requirement/acceptance text the tester pasted in (optional) — with it the answer
@@ -772,7 +856,11 @@ fn is_retryable(err: &str) -> bool {
 
 /// One model call with retries. Shared by the single/reduce path and every map
 /// brief, so both obey exactly one retry policy.
-async fn send_with_retry(config: AIModelConfig, system: String, user: String) -> Result<String, String> {
+async fn send_with_retry(
+    config: AIModelConfig,
+    system: String,
+    user: String,
+) -> Result<String, String> {
     let mut attempt = 0usize;
     loop {
         let result = generate_text(GenerateTextRequest {
@@ -789,7 +877,10 @@ async fn send_with_retry(config: AIModelConfig, system: String, user: String) ->
                     return Err(err);
                 }
                 attempt += 1;
-                tokio::time::sleep(std::time::Duration::from_millis(AI_RETRY_BASE_MS * attempt as u64)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    AI_RETRY_BASE_MS * attempt as u64,
+                ))
+                .await;
             }
         }
     }
@@ -811,7 +902,11 @@ pub async fn generate_test_report_ai(
     let project_name = entry.repo_name;
     let report = entry.report;
     let patch = entry.ai_patch;
-    let requirement: String = requirement.unwrap_or_default().chars().take(MAX_REQUIREMENT_CHARS).collect();
+    let requirement: String = requirement
+        .unwrap_or_default()
+        .chars()
+        .take(MAX_REQUIREMENT_CHARS)
+        .collect();
 
     let mut config = config;
     config.temperature = 0.2;
@@ -819,7 +914,11 @@ pub async fn generate_test_report_ai(
 
     let chunks = change_report::plan_ai_chunks(&report, AI_CHUNK_FILES, AI_CHUNK_APIS);
     // Every map call plus the final reduce; a single-pass report is just "the call".
-    let total = if chunks.len() <= 1 { 1 } else { chunks.len() + 1 };
+    let total = if chunks.len() <= 1 {
+        1
+    } else {
+        chunks.len() + 1
+    };
     emit_ai_progress(&app, &report_id, 0, total);
 
     let markdown = if chunks.len() <= 1 {
@@ -866,7 +965,8 @@ pub async fn generate_test_report_ai(
             })
             .buffer_unordered(concurrency);
         while let Some((index, module, result)) = briefs.next().await {
-            let brief = result.map_err(|e| format!("{} 生成失败（模块 {}）：{}", project_name, module, e))?;
+            let brief = result
+                .map_err(|e| format!("{} 生成失败（模块 {}）：{}", project_name, module, e))?;
             done += 1;
             emit_ai_progress(&app, &report_id, done, total);
             summaries[index] = Some(format!("【{}】\n{}", module, brief.trim()));
@@ -973,7 +1073,11 @@ fn build_ai_section_prompt(
          {}",
         full,
         section,
-        if ask.is_empty() { "" } else { "若该章节是「需求覆盖对照」，务必对照粘贴的需求逐条判断。" }
+        if ask.is_empty() {
+            ""
+        } else {
+            "若该章节是「需求覆盖对照」，务必对照粘贴的需求逐条判断。"
+        }
     )
 }
 
@@ -1004,7 +1108,11 @@ fn requirement_block(requirement: &str, limit: Option<usize>) -> String {
     format!(
         "需求与验收标准（由产品/测试提供，是判断「该测什么」的主要依据）：\n{}\n{}\n",
         body,
-        if cut { "（以上为节选，完整需求见最终汇总）" } else { "" }
+        if cut {
+            "（以上为节选，完整需求见最终汇总）"
+        } else {
+            ""
+        }
     )
 }
 
@@ -1017,7 +1125,8 @@ fn output_rules(has_requirement: bool) -> String {
     // program-computed scope chips right above the AI output, so asking the model
     // to restate them was pure output-token cost — and output is what a local
     // model is slowest at.
-    let mut sections = "## 受影响功能点\n## 必测场景\n## 兼容性与数据风险\n## 验收清单\n".to_string();
+    let mut sections =
+        "## 受影响功能点\n## 必测场景\n## 兼容性与数据风险\n## 验收清单\n".to_string();
     if has_requirement {
         sections.push_str("## 需求覆盖对照\n");
     }
@@ -1040,7 +1149,12 @@ fn output_rules(has_requirement: bool) -> String {
     rules
 }
 
-fn build_ai_prompt(project_name: &str, report: &ChangeReport, patch: &str, requirement: &str) -> String {
+fn build_ai_prompt(
+    project_name: &str,
+    report: &ChangeReport,
+    patch: &str,
+    requirement: &str,
+) -> String {
     let mut files = String::new();
     for file in report.files.iter().take(80) {
         files.push_str(&format!(
@@ -1051,7 +1165,11 @@ fn build_ai_prompt(project_name: &str, report: &ChangeReport, patch: &str, requi
             file.dels,
             file.layer,
             file.module,
-            if file.risks.is_empty() { "-".to_string() } else { file.risks.join(",") },
+            if file.risks.is_empty() {
+                "-".to_string()
+            } else {
+                file.risks.join(",")
+            },
             if file.has_test { "是" } else { "否" },
             if file.commits.is_empty() {
                 String::new()
@@ -1062,9 +1180,16 @@ fn build_ai_prompt(project_name: &str, report: &ChangeReport, patch: &str, requi
     }
     let mut api = String::new();
     for change in report.api_changes.iter().take(40) {
-        api.push_str(&format!("- [{}] {} @ {}\n", change.kind, change.name, change.path));
+        api.push_str(&format!(
+            "- [{}] {} @ {}\n",
+            change.kind, change.name, change.path
+        ));
     }
-    let base = if report.base.is_empty() { "未提交改动（相对 HEAD）".to_string() } else { report.base.clone() };
+    let base = if report.base.is_empty() {
+        "未提交改动（相对 HEAD）".to_string()
+    } else {
+        report.base.clone()
+    };
     let commits = commits_block(report);
     let ask = requirement_block(requirement, None);
     let rules = output_rules(!ask.is_empty());
@@ -1086,12 +1211,28 @@ fn build_ai_prompt(project_name: &str, report: &ChangeReport, patch: &str, requi
         report.stats.dels,
         report.stats.modules,
         report.stats.untested,
-        if report.scope.is_empty() { "-".to_string() } else { report.scope.join(",") },
+        if report.scope.is_empty() {
+            "-".to_string()
+        } else {
+            report.scope.join(",")
+        },
         ask,
-        if commits.is_empty() { "- 无（未提交改动）\n".to_string() } else { commits },
+        if commits.is_empty() {
+            "- 无（未提交改动）\n".to_string()
+        } else {
+            commits
+        },
         files,
-        if api.is_empty() { "- 无\n".to_string() } else { api },
-        if patch.is_empty() { "（无补丁文本）".to_string() } else { patch.to_string() },
+        if api.is_empty() {
+            "- 无\n".to_string()
+        } else {
+            api
+        },
+        if patch.is_empty() {
+            "（无补丁文本）".to_string()
+        } else {
+            patch.to_string()
+        },
         rules,
     )
 }
@@ -1114,10 +1255,17 @@ fn commits_block(report: &ChangeReport) -> String {
             detail.subject,
             detail.author,
             detail.date,
-            if touched.is_empty() { "-".to_string() } else { touched.join(", ") }
+            if touched.is_empty() {
+                "-".to_string()
+            } else {
+                touched.join(", ")
+            }
         ));
         if !detail.body.trim().is_empty() {
-            commits.push_str(&format!("  正文：{}\n", detail.body.trim().replace('\n', " ")));
+            commits.push_str(&format!(
+                "  正文：{}\n",
+                detail.body.trim().replace('\n', " ")
+            ));
         }
     }
     commits
@@ -1135,9 +1283,17 @@ fn file_line(file: &change_report::FileChange) -> String {
         file.adds,
         file.dels,
         file.layer,
-        if file.risks.is_empty() { "-".to_string() } else { file.risks.join(",") },
+        if file.risks.is_empty() {
+            "-".to_string()
+        } else {
+            file.risks.join(",")
+        },
         if file.has_test { "是" } else { "否" },
-        if file.commits.is_empty() { String::new() } else { format!(" 提交={}", file.commits.join(",")) },
+        if file.commits.is_empty() {
+            String::new()
+        } else {
+            format!(" 提交={}", file.commits.join(","))
+        },
     )
 }
 
@@ -1164,7 +1320,10 @@ fn build_ai_chunk_prompt(
     let files: String = chunk.files.iter().map(file_line).collect();
     let mut api = String::new();
     for change in &chunk.api {
-        api.push_str(&format!("- [{}] {} @ {}\n", change.kind, change.name, change.path));
+        api.push_str(&format!(
+            "- [{}] {} @ {}\n",
+            change.kind, change.name, change.path
+        ));
     }
     let ask = requirement_block(requirement, Some(AI_MAP_REQUIREMENT_CHARS));
     let modules = if chunk.modules.is_empty() {
@@ -1205,7 +1364,11 @@ fn build_ai_reduce_prompt(
     summaries: &[String],
     requirement: &str,
 ) -> String {
-    let base = if report.base.is_empty() { "未提交改动（相对 HEAD）".to_string() } else { report.base.clone() };
+    let base = if report.base.is_empty() {
+        "未提交改动（相对 HEAD）".to_string()
+    } else {
+        report.base.clone()
+    };
     let commits = commits_block(report);
     let ask = requirement_block(requirement, None);
     let rules = output_rules(!ask.is_empty());
@@ -1224,9 +1387,17 @@ fn build_ai_reduce_prompt(
         report.stats.dels,
         report.stats.modules,
         report.stats.untested,
-        if report.scope.is_empty() { "-".to_string() } else { report.scope.join(",") },
+        if report.scope.is_empty() {
+            "-".to_string()
+        } else {
+            report.scope.join(",")
+        },
         ask,
-        if commits.is_empty() { "- 无（未提交改动）\n".to_string() } else { commits },
+        if commits.is_empty() {
+            "- 无（未提交改动）\n".to_string()
+        } else {
+            commits
+        },
         summaries.join("\n\n"),
         rules,
     )
@@ -1295,14 +1466,25 @@ mod tests {
 
     #[test]
     fn scope_prefers_ref_then_count_then_window() {
-        let by_ref = scope_of(Some("main".to_string()), Some(5), Some("2026-09-01".to_string()), None).unwrap();
+        let by_ref = scope_of(
+            Some("main".to_string()),
+            Some(5),
+            Some("2026-09-01".to_string()),
+            None,
+        )
+        .unwrap();
         assert!(matches!(by_ref, ChangeScope::Ref(value) if value == "main"));
 
         let by_count = scope_of(None, Some(3), Some("2026-09-01".to_string()), None).unwrap();
         assert!(matches!(by_count, ChangeScope::Commits(3)));
 
-        let by_window =
-            scope_of(None, None, Some("2026-09-01".to_string()), Some("2026-09-23".to_string())).unwrap();
+        let by_window = scope_of(
+            None,
+            None,
+            Some("2026-09-01".to_string()),
+            Some("2026-09-23".to_string()),
+        )
+        .unwrap();
         match by_window {
             ChangeScope::Since { since, until } => {
                 assert_eq!(since.as_deref(), Some("2026-09-01"));
@@ -1314,13 +1496,21 @@ mod tests {
 
     #[test]
     fn scope_without_any_baseline_is_the_working_tree() {
-        assert!(matches!(scope_of(None, None, None, None).unwrap(), ChangeScope::Uncommitted));
+        assert!(matches!(
+            scope_of(None, None, None, None).unwrap(),
+            ChangeScope::Uncommitted
+        ));
     }
 
     #[test]
     fn a_backwards_window_is_rejected() {
-        let err = scope_of(None, None, Some("2026-09-23".to_string()), Some("2026-09-01".to_string()))
-            .expect_err("a window ending before it starts must not be accepted");
+        let err = scope_of(
+            None,
+            None,
+            Some("2026-09-23".to_string()),
+            Some("2026-09-01".to_string()),
+        )
+        .expect_err("a window ending before it starts must not be accepted");
         assert!(err.contains("晚于"), "unexpected message: {}", err);
     }
 
@@ -1330,8 +1520,14 @@ mod tests {
             date_window_label(&Some("2026-09-01".into()), &Some("2026-09-23".into())),
             "2026-09-01 ~ 2026-09-23"
         );
-        assert_eq!(date_window_label(&Some("2026-09-01".into()), &None), ">= 2026-09-01");
-        assert_eq!(date_window_label(&None, &Some("2026-09-23".into())), "<= 2026-09-23");
+        assert_eq!(
+            date_window_label(&Some("2026-09-01".into()), &None),
+            ">= 2026-09-01"
+        );
+        assert_eq!(
+            date_window_label(&None, &Some("2026-09-23".into())),
+            "<= 2026-09-23"
+        );
     }
 
     #[test]

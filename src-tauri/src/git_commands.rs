@@ -156,10 +156,7 @@ pub(crate) fn strip_verbatim_prefix(path: impl AsRef<Path>) -> PathBuf {
     let mut s = path.to_string_lossy().replace('/', "\\");
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         s = format!(r"\\{rest}");
-    } else if let Some(rest) = s
-        .strip_prefix(r"\\?\")
-        .or_else(|| s.strip_prefix(r"\\.\"))
-    {
+    } else if let Some(rest) = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix(r"\\.\")) {
         s = rest.to_string();
     }
     PathBuf::from(s)
@@ -167,9 +164,7 @@ pub(crate) fn strip_verbatim_prefix(path: impl AsRef<Path>) -> PathBuf {
 
 /// `canonicalize` 后再剥设备前缀，供进程 cwd / 对外路径字符串使用。
 pub(crate) fn canonicalize_for_process(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
-    path.as_ref()
-        .canonicalize()
-        .map(strip_verbatim_prefix)
+    path.as_ref().canonicalize().map(strip_verbatim_prefix)
 }
 
 fn paths_equal_norm(a: &Path, b: &Path) -> bool {
@@ -306,7 +301,9 @@ pub(crate) fn git_stdout(repo_path: &str, args: &[&str]) -> Result<String, Strin
     }
     // Prefer trim_end: porcelain lines may start with a significant space (e.g. " M file").
     // Full trim() would corrupt status XY columns and make unstaged-only changes disappear.
-    Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_string())
 }
 
 /// How long a single git call may run inside the batch summary before it is
@@ -385,7 +382,10 @@ fn parse_proxy_server(raw: &str) -> Option<(String, String)> {
         }
     }
     let fallback = socks.clone().or(http.clone()).or(https.clone())?;
-    Some((http.or(socks.clone()).unwrap_or_else(|| fallback.clone()), https.unwrap_or(fallback)))
+    Some((
+        http.or(socks.clone()).unwrap_or_else(|| fallback.clone()),
+        https.unwrap_or(fallback),
+    ))
 }
 
 fn proxy_url(value: &str, scheme: &str) -> String {
@@ -398,9 +398,20 @@ fn proxy_url(value: &str, scheme: &str) -> String {
 }
 
 fn proxy_env_present() -> bool {
-    ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"]
-        .iter()
-        .any(|key| std::env::var(key).map(|v| !v.trim().is_empty()).unwrap_or(false))
+    [
+        "http_proxy",
+        "https_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|key| {
+        std::env::var(key)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    })
 }
 
 fn git_config_has_proxy(repo_path: &str) -> bool {
@@ -429,14 +440,19 @@ fn system_proxy_for_git(repo_path: &str) -> Option<(String, String)> {
 
 #[cfg(target_os = "windows")]
 fn windows_system_proxy() -> Option<(String, String)> {
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
     use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    };
 
     let path: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let enable_name: Vec<u16> = "ProxyEnable".encode_utf16().chain(std::iter::once(0)).collect();
+    let enable_name: Vec<u16> = "ProxyEnable"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut enabled: u32 = 0;
     let mut bytes: u32 = 4;
     let status = unsafe {
@@ -453,7 +469,10 @@ fn windows_system_proxy() -> Option<(String, String)> {
     if status.is_err() || enabled == 0 {
         return None;
     }
-    let server_name: Vec<u16> = "ProxyServer".encode_utf16().chain(std::iter::once(0)).collect();
+    let server_name: Vec<u16> = "ProxyServer"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut size: u32 = 0;
     let status = unsafe {
         RegGetValueW(
@@ -651,27 +670,26 @@ fn summarize_repo_sync(repo_path: String) -> GitRepoSummary {
         };
     }
 
-    let branch = git_stdout(&repo_path, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|_| "HEAD".into());
+    let branch = git_stdout(&repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_else(|_| "HEAD".into());
 
     let dirty_count = git_porcelain_status(&repo_path)
-        .map(|s| {
-            s.lines()
-                .filter(|l| !l.trim().is_empty())
-                .count() as u32
-        })
+        .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count() as u32)
         .unwrap_or(0);
 
-    let (ahead, behind, has_upstream) =
-        match git_stdout(&repo_path, &["rev-list", "--left-right", "--count", "@{upstream}...HEAD"]) {
-            Ok(s) => {
-                // left = commits on upstream not in HEAD (behind), right = commits on HEAD not in upstream (ahead)
-                let mut parts = s.split_whitespace();
-                let left: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-                let right: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-                (right, left, true)
-            }
-            Err(_) => (0, 0, false),
-        };
+    let (ahead, behind, has_upstream) = match git_stdout(
+        &repo_path,
+        &["rev-list", "--left-right", "--count", "@{upstream}...HEAD"],
+    ) {
+        Ok(s) => {
+            // left = commits on upstream not in HEAD (behind), right = commits on HEAD not in upstream (ahead)
+            let mut parts = s.split_whitespace();
+            let left: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            let right: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            (right, left, true)
+        }
+        Err(_) => (0, 0, false),
+    };
 
     let user_name = git_stdout(&repo_path, &["config", "user.name"]).unwrap_or_default();
     let user_email = git_stdout(&repo_path, &["config", "user.email"]).unwrap_or_default();
@@ -856,10 +874,10 @@ fn parse_status_v2_z(raw: &str) -> V2Status {
         //  many further path tokens `-z` split onto their own lines).
         let (fields, trailing_paths) = match kind {
             '1' => (9, 0usize), // 1 XY sub mH mI mW hH hI <path>
-            '2' => (10, 1),    // 2 XY sub mH mI mW hH hI X<score> <path> + <origPath>
-            'u' => (11, 0),    // u XY sub m1 m2 m3 mW h1 h2 h3 <path>
-            '?' => (2, 0),     // ? <path>  — no XY field at all
-            _ => continue,     // '!' ignored submodule, or anything unknown
+            '2' => (10, 1),     // 2 XY sub mH mI mW hH hI X<score> <path> + <origPath>
+            'u' => (11, 0),     // u XY sub m1 m2 m3 mW h1 h2 h3 <path>
+            '?' => (2, 0),      // ? <path>  — no XY field at all
+            _ => continue,      // '!' ignored submodule, or anything unknown
         };
         let pieces: Vec<&str> = token.splitn(fields, ' ').collect();
         if pieces.len() < fields {
@@ -990,7 +1008,11 @@ fn collect_repo_batch_item(
         .as_deref()
         .and_then(crate::git_merge::repo_operation)
         .map(str::to_string);
-    let conflict_count = v2.entries.iter().filter(|e| e.group == "conflicted").count() as u32;
+    let conflict_count = v2
+        .entries
+        .iter()
+        .filter(|e| e.group == "conflicted")
+        .count() as u32;
 
     let status: Vec<GitStatusEntry> = if include_status {
         v2.entries
@@ -1143,9 +1165,7 @@ fn unquote_porcelain_path(raw: &str) -> String {
                     let mut val: u8 = 0;
                     let mut n = 0;
                     while n < 3 && i + 1 + n < bytes.len() && bytes[i + 1 + n].is_ascii_digit() {
-                        val = val
-                            .wrapping_mul(8)
-                            .wrapping_add(bytes[i + 1 + n] - b'0');
+                        val = val.wrapping_mul(8).wrapping_add(bytes[i + 1 + n] - b'0');
                         n += 1;
                     }
                     out.push(val);
@@ -1271,7 +1291,10 @@ fn git_stage_sync(repo_path: String, files: Vec<String>) -> Result<String, Strin
     let hit: Vec<String> = if files.is_empty() {
         unmerged
     } else {
-        unmerged.into_iter().filter(|p| files.iter().any(|f| f == p)).collect()
+        unmerged
+            .into_iter()
+            .filter(|p| files.iter().any(|f| f == p))
+            .collect()
     };
     if !hit.is_empty() {
         return Err(crate::git_merge::code_err(
@@ -1313,7 +1336,11 @@ fn git_unstage_sync(repo_path: String, files: Vec<String>) -> Result<String, Str
         }
         return Ok("已取消全部暂存".into());
     }
-    let mut args = vec!["restore".to_string(), "--staged".to_string(), "--".to_string()];
+    let mut args = vec![
+        "restore".to_string(),
+        "--staged".to_string(),
+        "--".to_string(),
+    ];
     args.extend(files.iter().cloned());
     let str_args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let output = git_output(&repo_path, &str_args)?;
@@ -1338,7 +1365,8 @@ fn git_commit_sync(repo_path: String, message: String, amend: bool) -> Result<St
     let state = crate::git_merge::conflict_state(&repo_path);
     // Concluding a merge is the one commit allowed mid-operation, and only once
     // every conflict is resolved; amend / rebase / cherry-pick stay blocked.
-    let concluding_merge = state.operation == Some("merge") && state.conflicted.is_empty() && !amend;
+    let concluding_merge =
+        state.operation == Some("merge") && state.conflicted.is_empty() && !amend;
     if !concluding_merge {
         if let Some(reason) = crate::git_merge::blocked_reason(&state, "提交") {
             let code = if state.operation.is_some() {
@@ -1404,7 +1432,16 @@ fn tip_is_published(repo_path: &str) -> bool {
 }
 
 fn has_upstream(repo_path: &str) -> bool {
-    git_stdout(repo_path, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).is_ok()
+    git_stdout(
+        repo_path,
+        &[
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+        ],
+    )
+    .is_ok()
 }
 
 fn has_remote(repo_path: &str, name: &str) -> bool {
@@ -1441,7 +1478,9 @@ fn friendly_push_error(raw: &str) -> String {
             .map(str::trim)
             .find(|line| {
                 let line = line.to_ascii_lowercase();
-                line.contains("fatal:") || line.contains("unable to access") || line.contains("timed out")
+                line.contains("fatal:")
+                    || line.contains("unable to access")
+                    || line.contains("timed out")
             })
             .unwrap_or("")
             .chars()
@@ -1450,9 +1489,7 @@ fn friendly_push_error(raw: &str) -> String {
         return if detail.is_empty() {
             "推送失败：无法连接远程仓库（网络不通、超时或被墙）。请检查网络/代理；若仓库配置了其它远程，可改推那个远程，本地提交不受影响。".into()
         } else {
-            format!(
-                "推送失败：无法连接远程仓库。{detail} 请检查网络或系统代理，本地提交不受影响。"
-            )
+            format!("推送失败：无法连接远程仓库。{detail} 请检查网络或系统代理，本地提交不受影响。")
         };
     }
     if lower.contains("non-fast-forward")
@@ -1578,7 +1615,9 @@ fn friendly_pull_error(raw: &str) -> String {
             "拉取失败：本地与远程已分叉，无法快进。可以选择「合并远程」把远程改动合进来，有冲突时会停下来交给你处理。",
         );
     }
-    if lower.contains("would be overwritten by merge") || lower.contains("your local changes to the following files") {
+    if lower.contains("would be overwritten by merge")
+        || lower.contains("your local changes to the following files")
+    {
         // git lists the files between its "...following files ...:" line and "Please commit".
         let files: Vec<&str> = raw
             .lines()
@@ -1644,7 +1683,11 @@ mod truncation_tests {
     fn truncation_marker_matches_the_frontend_guard() {
         let cut = truncate_diff_text("x".repeat(200_001));
         assert!(cut.ends_with(DIFF_TRUNCATED_MARK), "截断标记必须收尾");
-        assert!(cut.len() < 200_100, "只该多出一小段标记，实际 {}", cut.len());
+        assert!(
+            cut.len() < 200_100,
+            "只该多出一小段标记，实际 {}",
+            cut.len()
+        );
         let short = truncate_diff_text("keep me".to_string());
         assert_eq!(short, "keep me");
         assert!(!short.contains(DIFF_TRUNCATED_MARK));
@@ -1724,7 +1767,10 @@ pub(crate) fn resolve_branch_base(
         return Ok(("HEAD".to_string(), short(&sha)));
     }
     validate_branch_name(raw)?;
-    for cand in [format!("refs/remotes/origin/{raw}"), format!("refs/heads/{raw}")] {
+    for cand in [
+        format!("refs/remotes/origin/{raw}"),
+        format!("refs/heads/{raw}"),
+    ] {
         if let Ok(sha) = git_stdout(repo_path, &["rev-parse", "--verify", &cand]) {
             return Ok((cand, short(&sha)));
         }
@@ -1772,7 +1818,9 @@ fn friendly_fetch_error(raw: &str, name: &str) -> String {
 
 fn friendly_publish_error(raw: &str, name: &str) -> String {
     let lower = raw.to_ascii_lowercase();
-    if lower.contains("non-fast-forward") || (lower.contains("! [rejected]") && lower.contains("fetch first")) {
+    if lower.contains("non-fast-forward")
+        || (lower.contains("! [rejected]") && lower.contains("fetch first"))
+    {
         return format!("origin 上已有一条不同的 {name}，不会覆盖：先确认远端那条分支怎么处理");
     }
     if lower.contains("permission denied")
@@ -1804,8 +1852,16 @@ fn git_create_branch_sync(
     ensure_git_repo(&repo_path)?;
     let (base_ref, sha) = resolve_branch_base(&repo_path, base.as_deref())?;
 
-    if git_stdout(&repo_path, &["rev-parse", "--verify", &format!("refs/heads/{}", name)]).is_ok() {
-        return Err(format!("本地已存在分支 {}，如需切换请使用「批量切换分支」", name));
+    if git_stdout(
+        &repo_path,
+        &["rev-parse", "--verify", &format!("refs/heads/{}", name)],
+    )
+    .is_ok()
+    {
+        return Err(format!(
+            "本地已存在分支 {}，如需切换请使用「批量切换分支」",
+            name
+        ));
     }
 
     let output = git_output(&repo_path, &["checkout", "-b", &name, &base_ref])?;
@@ -1844,7 +1900,14 @@ fn git_fetch_branch_sync(repo_path: String, name: String) -> Result<String, Stri
         );
         return Err(friendly_fetch_error(&combined, &name));
     }
-    let sha = git_stdout(&repo_path, &["rev-parse", "--verify", &format!("refs/remotes/origin/{name}")])?;
+    let sha = git_stdout(
+        &repo_path,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("refs/remotes/origin/{name}"),
+        ],
+    )?;
     Ok(format!(
         "已取到 origin/{name}（{}）",
         sha.trim().chars().take(7).collect::<String>()
@@ -1913,12 +1976,12 @@ fn git_publish_branch_sync(
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     if !output.status.success() {
-        return Err(friendly_publish_error(
-            &format!("{stderr} {stdout}"),
-            &name,
-        ));
+        return Err(friendly_publish_error(&format!("{stderr} {stdout}"), &name));
     }
-    if format!("{stderr} {stdout}").to_ascii_lowercase().contains("everything up-to-date") {
+    if format!("{stderr} {stdout}")
+        .to_ascii_lowercase()
+        .contains("everything up-to-date")
+    {
         return Ok(format!("origin 上已有同一个 {name}，未重复创建"));
     }
     Ok(format!(
@@ -1982,7 +2045,8 @@ fn indented_paths(raw: &str, after: &str) -> String {
 
 /// git checkout 失败的英文原文 → 中文原因 + 下一步。认不出的原样附在「切换分支失败」后面。
 fn describe_checkout_error(name: &str, raw: &str) -> String {
-    const LOCAL: &str = "Your local changes to the following files would be overwritten by checkout:";
+    const LOCAL: &str =
+        "Your local changes to the following files would be overwritten by checkout:";
     const UNTRACKED: &str =
         "The following untracked working tree files would be overwritten by checkout:";
     if raw.contains(LOCAL) {
@@ -2035,7 +2099,11 @@ fn git_list_branches_sync(repo_path: String) -> Result<GitBranchList, String> {
     .collect();
     let mut remote: Vec<String> = git_stdout(
         &repo_path,
-        &["for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes"],
+        &[
+            "for-each-ref",
+            "--format=%(refname:lstrip=3)",
+            "refs/remotes",
+        ],
     )
     .unwrap_or_default()
     .lines()
@@ -2047,7 +2115,11 @@ fn git_list_branches_sync(repo_path: String) -> Result<GitBranchList, String> {
     // The same branch on several remotes (origin/x + upstream/x) collapses to one name.
     local.dedup();
     remote.dedup();
-    Ok(GitBranchList { current, local, remote })
+    Ok(GitBranchList {
+        current,
+        local,
+        remote,
+    })
 }
 
 /// 一次预览最多列几条提交（`total` 仍是真实数，前端据此说「只列前 N」）
@@ -2098,7 +2170,11 @@ pub(crate) fn pending_commit_scope(
     PendingScope {
         kind: "unpushed",
         basis: String::new(),
-        log_args: vec!["HEAD".to_string(), "--not".to_string(), "--remotes".to_string()],
+        log_args: vec![
+            "HEAD".to_string(),
+            "--not".to_string(),
+            "--remotes".to_string(),
+        ],
     }
 }
 
@@ -2176,7 +2252,12 @@ fn git_pending_commits_sync(repo_path: String) -> Result<GitPendingCommits, Stri
     }
     let upstream = git_stdout(
         &repo_path,
-        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+        &[
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+        ],
     )
     .ok()
     .map(|s| s.trim().to_string())
@@ -2202,9 +2283,10 @@ fn git_pending_commits_sync(repo_path: String) -> Result<GitPendingCommits, Stri
         "--no-merges".to_string(),
     ];
     log_args.extend(scope.log_args.iter().cloned());
-    let commits = parse_pending_log(
-        &git_stdout(&repo_path, &log_args.iter().map(String::as_str).collect::<Vec<&str>>())?,
-    );
+    let commits = parse_pending_log(&git_stdout(
+        &repo_path,
+        &log_args.iter().map(String::as_str).collect::<Vec<&str>>(),
+    )?);
     let mut count_args = vec![
         "rev-list".to_string(),
         "--count".to_string(),
@@ -2239,7 +2321,11 @@ mod pending_commits_tests {
 
     #[test]
     fn upstream_is_the_first_choice() {
-        let s = pending_commit_scope(Some("origin/main"), "main", &refs(&["refs/remotes/origin/main"]));
+        let s = pending_commit_scope(
+            Some("origin/main"),
+            "main",
+            &refs(&["refs/remotes/origin/main"]),
+        );
         assert_eq!(s.kind, "upstream");
         assert_eq!(s.basis, "origin/main");
         assert_eq!(s.log_args, vec!["@{upstream}..HEAD".to_string()]);
@@ -2271,7 +2357,11 @@ mod pending_commits_tests {
     fn detached_head_never_matches_a_remote_ref_by_suffix() {
         // `refs/remotes/origin/HEAD` 会被 `!/HEAD` 过滤掉，但 detached HEAD 的分支名正好是 "HEAD"，
         // 后缀匹配会把任何 origin/* 认错，所以这一档必须靠分支名守卫。
-        let s = pending_commit_scope(None, "HEAD", &refs(&["refs/remotes/origin/HEAD", "refs/remotes/origin/main"]));
+        let s = pending_commit_scope(
+            None,
+            "HEAD",
+            &refs(&["refs/remotes/origin/HEAD", "refs/remotes/origin/main"]),
+        );
         assert_eq!(s.kind, "unpushed");
         assert!(s.basis.is_empty());
     }
@@ -2290,7 +2380,10 @@ mod pending_commits_tests {
         assert_eq!(got[0].hash, "a1b2c3d");
         assert_eq!(got[0].subject, "feat: 加推送预览");
         assert_eq!(got[0].when, "3 hours ago");
-        assert_eq!(got[0].files, vec!["src/a.ts".to_string(), "src/b.ts".to_string()]);
+        assert_eq!(
+            got[0].files,
+            vec!["src/a.ts".to_string(), "src/b.ts".to_string()]
+        );
         assert!(got[1].files.is_empty());
         assert!(parse_pending_log("").is_empty());
     }
@@ -2322,8 +2415,16 @@ mod pending_commits_tests {
         let repo = root.join("r");
         std::fs::create_dir_all(&repo).unwrap();
         let sh = |args: &[&str]| {
-            let out = git_command().args(args).current_dir(&repo).output().expect("git");
-            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            let out = git_command()
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
         sh(&["init", "-q", "-b", "main"]);
@@ -2370,7 +2471,6 @@ mod pending_commits_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
-
 
 /// Most context lines a diff view may ask for (`-U`): enough for a whole file.
 const DIFF_CONTEXT_MAX: u32 = 100_000;
@@ -2420,9 +2520,11 @@ fn git_diff_sync(
         });
     }
 
-    let porcelain =
-        git_stdout(&repo_path, &["status", "--porcelain=v1", "-uall", "--", &file_path])
-            .unwrap_or_default();
+    let porcelain = git_stdout(
+        &repo_path,
+        &["status", "--porcelain=v1", "-uall", "--", &file_path],
+    )
+    .unwrap_or_default();
     let is_untracked = porcelain.lines().any(|l| l.starts_with("??"));
 
     if is_untracked {
@@ -2482,7 +2584,10 @@ fn git_discard_sync(
     ensure_git_repo(&repo_path)?;
     validate_repo_rel_path(&file_path)?;
     // Restoring an unmerged path from HEAD would silently resolve it as "ours".
-    if crate::git_merge::unmerged_paths(&repo_path).iter().any(|p| p == &file_path) {
+    if crate::git_merge::unmerged_paths(&repo_path)
+        .iter()
+        .any(|p| p == &file_path)
+    {
         return Err(crate::git_merge::code_err(
             crate::config::ErrorCode::GitConflict,
             format!("{file_path} 有冲突，不能直接回滚。请在冲突面板里选择保留哪一边。"),
@@ -2507,7 +2612,14 @@ fn git_discard_sync(
         // index untouched and, for a mixed file, deletes unstaged hunks instead.
         let output = git_output(
             &repo_path,
-            &["restore", "--source=HEAD", "--staged", "--worktree", "--", &file_path],
+            &[
+                "restore",
+                "--source=HEAD",
+                "--staged",
+                "--worktree",
+                "--",
+                &file_path,
+            ],
         )?;
         if !output.status.success() {
             let output2 = git_output(&repo_path, &["checkout", "HEAD", "--", &file_path])?;
@@ -2567,15 +2679,17 @@ fn git_undo_last_commit_sync(repo_path: String) -> Result<String, String> {
             // can decide what to do instead of being stuck in REVERT_HEAD.
             let _ = git_output(&repo_path, &["revert", "--abort"]);
             let lower = stderr.to_lowercase();
-            return Err(if lower.contains("local changes") || lower.contains("would be overwritten") {
-                "工作区有未提交的改动，请先提交或暂存后再回滚已推送的提交。".into()
-            } else if lower.contains("conflict") {
-                "反向提交产生冲突，已自动取消；请手动处理该提交。".into()
-            } else if stderr.is_empty() {
-                "生成回滚提交失败".into()
-            } else {
-                stderr
-            });
+            return Err(
+                if lower.contains("local changes") || lower.contains("would be overwritten") {
+                    "工作区有未提交的改动，请先提交或暂存后再回滚已推送的提交。".into()
+                } else if lower.contains("conflict") {
+                    "反向提交产生冲突，已自动取消；请手动处理该提交。".into()
+                } else if stderr.is_empty() {
+                    "生成回滚提交失败".into()
+                } else {
+                    stderr
+                },
+            );
         }
         return Ok("已生成反向提交撤销该改动（历史未被改写，可直接推送）".into());
     }
@@ -2621,7 +2735,8 @@ fn git_commit_context_sync(repo_path: String) -> Result<GitCommitContext, String
     ensure_git_repo(&repo_path)?;
     const MAX: usize = 12 * 1024;
 
-    let staged_names = git_stdout(&repo_path, &["diff", "--cached", "--name-only"]).unwrap_or_default();
+    let staged_names =
+        git_stdout(&repo_path, &["diff", "--cached", "--name-only"]).unwrap_or_default();
     let staged_files: Vec<String> = staged_names
         .lines()
         .map(|l| l.trim().to_string())
@@ -2674,7 +2789,9 @@ fn git_commit_context_sync(repo_path: String) -> Result<GitCommitContext, String
     let untracked: Vec<&str> = files
         .iter()
         .filter(|f| {
-            porcelain.lines().any(|l| l.starts_with("??") && l.get(3..).map(|p| p.trim() == f.as_str()).unwrap_or(false))
+            porcelain.lines().any(|l| {
+                l.starts_with("??") && l.get(3..).map(|p| p.trim() == f.as_str()).unwrap_or(false)
+            })
         })
         .map(|s| s.as_str())
         .collect();
@@ -2725,7 +2842,10 @@ pub async fn git_unstage(path: String, files: Vec<String>) -> Result<String, Str
 /// Reject patches that would leave the repository (`..` or an absolute path).
 pub(crate) fn patch_stays_in_repo(patch: &str) -> bool {
     for line in patch.lines() {
-        let Some(rest) = line.strip_prefix("+++ ").or_else(|| line.strip_prefix("--- ")) else {
+        let Some(rest) = line
+            .strip_prefix("+++ ")
+            .or_else(|| line.strip_prefix("--- "))
+        else {
             continue;
         };
         let token = rest.split_whitespace().next().unwrap_or("");
@@ -2766,7 +2886,12 @@ fn patch_files(patch: &str) -> Vec<String> {
 
 /// Apply a hunk / block patch to the index (`--cached`) or to the working
 /// file (`worktree`: reverting a block in the diff view, or undoing that).
-fn git_apply_cached_sync(repo_path: String, patch: String, reverse: bool, worktree: bool) -> Result<String, String> {
+fn git_apply_cached_sync(
+    repo_path: String,
+    patch: String,
+    reverse: bool,
+    worktree: bool,
+) -> Result<String, String> {
     ensure_git_repo(&repo_path)?;
     if patch.trim().is_empty() {
         return Err("没有可暂存的代码块".into());
@@ -2776,7 +2901,10 @@ fn git_apply_cached_sync(repo_path: String, patch: String, reverse: bool, worktr
     }
     // An unmerged file is the resolver's: a patch would quietly pick its content.
     let unmerged = crate::git_merge::unmerged_paths(&repo_path);
-    if let Some(hit) = patch_files(&patch).into_iter().find(|f| unmerged.contains(f)) {
+    if let Some(hit) = patch_files(&patch)
+        .into_iter()
+        .find(|f| unmerged.contains(f))
+    {
         return Err(crate::git_merge::code_err(
             crate::config::ErrorCode::GitConflict,
             format!("{hit} 有冲突，请在冲突面板里解决。"),
@@ -2799,13 +2927,19 @@ fn git_apply_cached_sync(repo_path: String, patch: String, reverse: bool, worktr
     let mut child = cmd.spawn().map_err(map_git_spawn_err)?;
     if let Some(mut stdin) = child.stdin.take() {
         use std::io::Write;
-        stdin.write_all(patch.as_bytes()).map_err(|e| e.to_string())?;
+        stdin
+            .write_all(patch.as_bytes())
+            .map_err(|e| e.to_string())?;
     }
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
-            if worktree { "还原失败".into() } else { "按块暂存失败".into() }
+            if worktree {
+                "还原失败".into()
+            } else {
+                "按块暂存失败".into()
+            }
         } else if worktree {
             format!("还原失败：{stderr}（文件可能在打开差异后又被改过，请刷新后再试）")
         } else {
@@ -2860,10 +2994,7 @@ fn git_stash_push_sync(repo_path: String, message: String) -> Result<String, Str
 
 fn git_stash_list_sync(repo_path: String) -> Result<Vec<GitStashEntry>, String> {
     ensure_git_repo(&repo_path)?;
-    let output = git_output(
-        &repo_path,
-        &["stash", "list", "--pretty=format:%gd%x1f%s"],
-    )?;
+    let output = git_output(&repo_path, &["stash", "list", "--pretty=format:%gd%x1f%s"])?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
@@ -2929,7 +3060,11 @@ fn git_stash_apply_sync(repo_path: String, index: u32, drop: bool) -> Result<Str
 }
 
 #[tauri::command]
-pub async fn git_commit(path: String, message: String, amend: Option<bool>) -> Result<String, String> {
+pub async fn git_commit(
+    path: String,
+    message: String,
+    amend: Option<bool>,
+) -> Result<String, String> {
     let amend = amend.unwrap_or(false);
     tokio::task::spawn_blocking(move || git_commit_sync(path, message, amend))
         .await
@@ -3034,18 +3169,32 @@ pub async fn git_diff(
     context_lines: Option<u32>,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        git_diff_sync(path, file_path, staged, ignore_whitespace.unwrap_or(false), context_lines)
+        git_diff_sync(
+            path,
+            file_path,
+            staged,
+            ignore_whitespace.unwrap_or(false),
+            context_lines,
+        )
     })
-        .await
-        .map_err(|e| format!("Task failed: {}", e))?
+    .await
+    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 /// `git log --since` only accepts a calendar stamp we generate (`YYYY-MM-DD` or with time).
 fn git_since_arg(since: &str) -> Result<String, String> {
     let s = since.trim();
     let ok = s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-'
-        || (s.len() >= 19 && s.len() <= 19 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' && (s.as_bytes()[10] == b' ' || s.as_bytes()[10] == b'T'));
-    if !ok || !s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b' ' | b'T')) {
+        || (s.len() >= 19
+            && s.len() <= 19
+            && s.as_bytes()[4] == b'-'
+            && s.as_bytes()[7] == b'-'
+            && (s.as_bytes()[10] == b' ' || s.as_bytes()[10] == b'T'));
+    if !ok
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b' ' | b'T'))
+    {
         return Err("invalid since".to_string());
     }
     Ok(format!("--since={s}"))
@@ -3060,7 +3209,10 @@ mod checkout_error_tests {
         let raw = "error: Your local changes to the following files would be overwritten by checkout:\n\tsrc/components/GitCommitPanel.tsx\n\tsrc/styles/changelog.css\nPlease commit your changes or stash them before you switch branches.\nAborting";
         let msg = describe_checkout_error("dev", raw);
         assert!(msg.starts_with("无法切换到 dev"), "{msg}");
-        assert!(msg.contains("\n  src/components/GitCommitPanel.tsx\n  src/styles/changelog.css\n"), "{msg}");
+        assert!(
+            msg.contains("\n  src/components/GitCommitPanel.tsx\n  src/styles/changelog.css\n"),
+            "{msg}"
+        );
         assert!(!msg.contains("Please commit"), "{msg}");
         assert!(msg.contains("储藏改动"), "{msg}");
     }
@@ -3069,10 +3221,19 @@ mod checkout_error_tests {
     fn untracked_and_missing_and_unknown() {
         let raw = "error: The following untracked working tree files would be overwritten by checkout:\n\ta.txt\nPlease move or remove them before you switch branches.\nAborting";
         let msg = describe_checkout_error("dev", raw);
-        assert!(msg.contains("未跟踪文件") && msg.contains("\n  a.txt\n"), "{msg}");
-        assert!(describe_checkout_error("x", "error: pathspec 'x' did not match any file(s) known to git")
-            .contains("不存在"));
-        assert_eq!(describe_checkout_error("x", "fatal: boom"), "切换到 x 失败：fatal: boom");
+        assert!(
+            msg.contains("未跟踪文件") && msg.contains("\n  a.txt\n"),
+            "{msg}"
+        );
+        assert!(describe_checkout_error(
+            "x",
+            "error: pathspec 'x' did not match any file(s) known to git"
+        )
+        .contains("不存在"));
+        assert_eq!(
+            describe_checkout_error("x", "fatal: boom"),
+            "切换到 x 失败：fatal: boom"
+        );
     }
 }
 
@@ -3093,11 +3254,15 @@ mod since_tests {
 
     #[test]
     fn log_files_parse_subject_and_paths() {
-        let raw = "\u{1e}fix ask\u{1f}2 hours ago\nsrc/a.ts\nsrc/b.rs\n\n\u{1e}wip\u{1f}3 hours ago\n";
+        let raw =
+            "\u{1e}fix ask\u{1f}2 hours ago\nsrc/a.ts\nsrc/b.rs\n\n\u{1e}wip\u{1f}3 hours ago\n";
         let rows = super::parse_log_files(raw);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].subject, "fix ask");
-        assert_eq!(rows[0].files, vec!["src/a.ts".to_string(), "src/b.rs".to_string()]);
+        assert_eq!(
+            rows[0].files,
+            vec!["src/a.ts".to_string(), "src/b.rs".to_string()]
+        );
         assert_eq!(rows[1].subject, "wip");
         assert!(rows[1].files.is_empty());
     }
@@ -3106,7 +3271,11 @@ mod since_tests {
 /// Get recent commits (short format: hash + subject + relative date).
 /// `since` limits the walk to a local calendar start, e.g. `2026-10-17 00:00:00`.
 #[tauri::command]
-pub async fn git_log(path: String, count: i64, since: Option<String>) -> Result<Vec<Vec<String>>, String> {
+pub async fn git_log(
+    path: String,
+    count: i64,
+    since: Option<String>,
+) -> Result<Vec<Vec<String>>, String> {
     tokio::task::spawn_blocking(move || {
         ensure_git_repo(&path)?;
         let count = count.clamp(1, 50);
@@ -3171,7 +3340,11 @@ fn parse_log_files(text: &str) -> Vec<GitCommitFiles> {
             .filter(|l| !l.is_empty())
             .map(str::to_string)
             .collect();
-        out.push(GitCommitFiles { subject, when, files });
+        out.push(GitCommitFiles {
+            subject,
+            when,
+            files,
+        });
     }
     out
 }
@@ -3366,11 +3539,17 @@ fn is_git_dir_entry(path: &Path) -> bool {
 
 /// 递归扫描目录下的 Git 仓库（找到含 .git 的目录即停，不继续深入）。
 /// max_depth=1 表示只检查 root 的直接子目录；2 表示再往下看一层（如 packages/*/xxx）。
-fn scan_git_repos_recursive(root: &Path, depth: u32, max_depth: u32, out: &mut Vec<GitScannedRepo>) -> Result<(), String> {
+fn scan_git_repos_recursive(
+    root: &Path,
+    depth: u32,
+    max_depth: u32,
+    out: &mut Vec<GitScannedRepo>,
+) -> Result<(), String> {
     if depth >= max_depth {
         return Ok(());
     }
-    let entries = std::fs::read_dir(root).map_err(|e| format!("读取目录失败 {}: {}", root.display(), e))?;
+    let entries =
+        std::fs::read_dir(root).map_err(|e| format!("读取目录失败 {}: {}", root.display(), e))?;
     let mut child_dirs: Vec<std::path::PathBuf> = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("读取目录项失败: {}", e))?;
@@ -3430,11 +3609,7 @@ mod resolve_workspace_tests {
     }
 
     fn tmp(name: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!(
-            "resolve_ws_{}_{}",
-            name,
-            std::process::id()
-        ));
+        let p = std::env::temp_dir().join(format!("resolve_ws_{}_{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p
@@ -3446,11 +3621,9 @@ mod resolve_workspace_tests {
         let child = root.join("pmys");
         mk_git(&child);
         std::fs::create_dir_all(child.join("doc")).unwrap();
-        let got = resolve_git_workspace(
-            root.to_str().unwrap(),
-            child.join("doc").to_str().unwrap(),
-        )
-        .unwrap();
+        let got =
+            resolve_git_workspace(root.to_str().unwrap(), child.join("doc").to_str().unwrap())
+                .unwrap();
         assert!(
             Path::new(&got).ends_with("pmys") || got.contains("pmys"),
             "expected child repo, got {got}"
@@ -3466,11 +3639,8 @@ mod resolve_workspace_tests {
         mk_git(&a);
         mk_git(&b);
         std::fs::create_dir_all(b.join("doc")).unwrap();
-        let got = resolve_git_workspace(
-            root.to_str().unwrap(),
-            b.join("doc").to_str().unwrap(),
-        )
-        .unwrap();
+        let got =
+            resolve_git_workspace(root.to_str().unwrap(), b.join("doc").to_str().unwrap()).unwrap();
         assert!(
             Path::new(&got).ends_with("repoB") || got.replace('\\', "/").ends_with("repoB"),
             "expected repoB, got {got}"
@@ -3483,8 +3653,7 @@ mod resolve_workspace_tests {
         let root = tmp("multi_nodoc");
         mk_git(&root.join("alpha"));
         mk_git(&root.join("beta"));
-        let err = resolve_git_workspace(root.to_str().unwrap(), "")
-            .unwrap_err();
+        let err = resolve_git_workspace(root.to_str().unwrap(), "").unwrap_err();
         assert!(err.contains("多个 Git 子仓"), "{err}");
         assert!(err.contains("alpha") && err.contains("beta"), "{err}");
         assert!(!err.contains('\\'), "通知友好路径不应含反斜杠: {err}");
@@ -3495,8 +3664,7 @@ mod resolve_workspace_tests {
     fn resolve_no_child_keeps_not_git_message() {
         let root = tmp("empty");
         std::fs::create_dir_all(root.join("plain")).unwrap();
-        let err = resolve_git_workspace(root.to_str().unwrap(), "")
-            .unwrap_err();
+        let err = resolve_git_workspace(root.to_str().unwrap(), "").unwrap_err();
         assert!(err.contains("不是 Git 仓库"), "{err}");
         assert!(!err.contains('\\'), "{err}");
         let _ = std::fs::remove_dir_all(&root);
@@ -3533,7 +3701,12 @@ mod scan_tests {
         let mut out = Vec::new();
         scan_git_repos_recursive(&tmp, 0, 1, &mut out).unwrap();
         let names: Vec<&str> = out.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, vec!["repoA"], "depth1 只应找到直接子目录 repoA，实际: {:?}", names);
+        assert_eq!(
+            names,
+            vec!["repoA"],
+            "depth1 只应找到直接子目录 repoA，实际: {:?}",
+            names
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -3553,7 +3726,12 @@ mod scan_tests {
         scan_git_repos_recursive(&tmp, 0, 2, &mut out).unwrap();
         let mut names: Vec<&str> = out.iter().map(|r| r.name.as_str()).collect();
         names.sort();
-        assert_eq!(names, vec!["repoA", "repoB"], "depth2 应找到 repoA+repoB，实际: {:?}", names);
+        assert_eq!(
+            names,
+            vec!["repoA", "repoB"],
+            "depth2 应找到 repoA+repoB，实际: {:?}",
+            names
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -3569,24 +3747,50 @@ mod scan_tests {
         let mut out = Vec::new();
         scan_git_repos_recursive(&tmp, 0, 2, &mut out).unwrap();
         let names: Vec<&str> = out.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, vec!["repoX"], "仓库内部不应再深入，实际: {:?}", names);
+        assert_eq!(
+            names,
+            vec!["repoX"],
+            "仓库内部不应再深入，实际: {:?}",
+            names
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn extract_host_https() {
-        assert_eq!(extract_host("https://github.com/user/repo.git"), Some("github.com".to_string()));
-        assert_eq!(extract_host("https://gitlab.company.com/group/project.git"), Some("gitlab.company.com".to_string()));
-        assert_eq!(extract_host("http://gitea.local:3000/user/repo.git"), Some("gitea.local".to_string()));
+        assert_eq!(
+            extract_host("https://github.com/user/repo.git"),
+            Some("github.com".to_string())
+        );
+        assert_eq!(
+            extract_host("https://gitlab.company.com/group/project.git"),
+            Some("gitlab.company.com".to_string())
+        );
+        assert_eq!(
+            extract_host("http://gitea.local:3000/user/repo.git"),
+            Some("gitea.local".to_string())
+        );
     }
 
     #[test]
     fn extract_host_ssh() {
-        assert_eq!(extract_host("git@github.com:user/repo.git"), Some("github.com".to_string()));
-        assert_eq!(extract_host("git@gitlab.company.com:group/project.git"), Some("gitlab.company.com".to_string()));
-        assert_eq!(extract_host("ssh://git@gitlab.company.com/user/repo.git"), Some("gitlab.company.com".to_string()));
-        assert_eq!(extract_host("ssh://git@gitea.local:2222/user/repo.git"), Some("gitea.local".to_string()));
+        assert_eq!(
+            extract_host("git@github.com:user/repo.git"),
+            Some("github.com".to_string())
+        );
+        assert_eq!(
+            extract_host("git@gitlab.company.com:group/project.git"),
+            Some("gitlab.company.com".to_string())
+        );
+        assert_eq!(
+            extract_host("ssh://git@gitlab.company.com/user/repo.git"),
+            Some("gitlab.company.com".to_string())
+        );
+        assert_eq!(
+            extract_host("ssh://git@gitea.local:2222/user/repo.git"),
+            Some("gitea.local".to_string())
+        );
     }
 
     #[test]
@@ -3845,8 +4049,12 @@ mod tests {
         let inside = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n";
         assert!(patch_stays_in_repo(inside));
         assert!(patch_stays_in_repo("--- /dev/null\n+++ b/src/new.rs\n"));
-        assert!(!patch_stays_in_repo("--- a/../outside.rs\n+++ b/../outside.rs\n"));
-        assert!(!patch_stays_in_repo("--- a/C:/Windows/x.rs\n+++ b/C:/Windows/x.rs\n"));
+        assert!(!patch_stays_in_repo(
+            "--- a/../outside.rs\n+++ b/../outside.rs\n"
+        ));
+        assert!(!patch_stays_in_repo(
+            "--- a/C:/Windows/x.rs\n+++ b/C:/Windows/x.rs\n"
+        ));
         assert!(!patch_stays_in_repo("--- /etc/passwd\n+++ /etc/passwd\n"));
     }
 
@@ -3898,7 +4106,8 @@ mod tests {
 
     #[test]
     fn push_error_keeps_authentication_branch_before_generic_text() {
-        let msg = friendly_push_error("fatal: Authentication failed for 'https://github.com/x.git/'");
+        let msg =
+            friendly_push_error("fatal: Authentication failed for 'https://github.com/x.git/'");
         assert!(msg.contains("认证失败"), "got: {msg}");
     }
 
@@ -3969,8 +4178,8 @@ mod tests {
 #[cfg(test)]
 mod v2_tests {
     use super::{
-        diff_view_args, expand_porcelain_entry, is_not_a_git_repo, is_unknown_option, parse_config_pairs,
-        parse_porcelain_line, parse_status_v2_z, status_group,
+        diff_view_args, expand_porcelain_entry, is_not_a_git_repo, is_unknown_option,
+        parse_config_pairs, parse_porcelain_line, parse_status_v2_z, status_group,
     };
 
     const NUL: char = '\0';
@@ -4007,9 +4216,16 @@ mod v2_tests {
         assert_eq!(status_group('?', '?'), "untracked");
         for xy in ["UU", "AA", "DD", "AU", "UA", "DU", "UD"] {
             let mut c = xy.chars();
-            assert_eq!(status_group(c.next().unwrap(), c.next().unwrap()), "conflicted", "{xy}");
+            assert_eq!(
+                status_group(c.next().unwrap(), c.next().unwrap()),
+                "conflicted",
+                "{xy}"
+            );
         }
-        assert_eq!(parse_porcelain_line("UU a.txt").unwrap().group, "conflicted");
+        assert_eq!(
+            parse_porcelain_line("UU a.txt").unwrap().group,
+            "conflicted"
+        );
     }
 
     #[test]
@@ -4033,8 +4249,14 @@ mod v2_tests {
     #[test]
     fn diff_view_flags_cap_context() {
         assert!(diff_view_args(false, None).is_empty());
-        assert_eq!(diff_view_args(true, Some(3)), vec!["-w".to_string(), "-U3".to_string()]);
-        assert_eq!(diff_view_args(false, Some(u32::MAX)), vec!["-U100000".to_string()]);
+        assert_eq!(
+            diff_view_args(true, Some(3)),
+            vec!["-w".to_string(), "-U3".to_string()]
+        );
+        assert_eq!(
+            diff_view_args(false, Some(u32::MAX)),
+            vec!["-U100000".to_string()]
+        );
     }
 
     #[test]
@@ -4118,7 +4340,9 @@ mod v2_tests {
         ));
         // A permission or lock failure must NOT become is_git=false: the UI
         // would then offer "remove" for a perfectly good repository.
-        assert!(!is_not_a_git_repo("error: could not open directory: Permission denied"));
+        assert!(!is_not_a_git_repo(
+            "error: could not open directory: Permission denied"
+        ));
         assert!(!is_not_a_git_repo(
             "fatal: Unable to create 'X/.git/index.lock': File exists."
         ));
@@ -4170,7 +4394,12 @@ mod v2_tests {
                 return None;
             }
 
-            let v1 = git_output_timed(&dir, &["status", "--porcelain=v1", "-uall"], Duration::from_secs(20)).ok()?;
+            let v1 = git_output_timed(
+                &dir,
+                &["status", "--porcelain=v1", "-uall"],
+                Duration::from_secs(20),
+            )
+            .ok()?;
             let v2 = git_output_timed(
                 &dir,
                 &["status", "--porcelain=v2", "-z", "--branch", "-uall"],
@@ -4218,12 +4447,38 @@ mod branch_tests {
 
     #[test]
     fn branch_name_validation_rules() {
-        for ok in ["main", "feature/x", "release-1.2", "v2.0.1", "user@host", "a/b/c"] {
+        for ok in [
+            "main",
+            "feature/x",
+            "release-1.2",
+            "v2.0.1",
+            "user@host",
+            "a/b/c",
+        ] {
             assert!(validate_branch_name(ok).is_ok(), "{ok} 应当合法");
         }
         for bad in [
-            "", "  ", "-lead", "lead/", "/root", "a//b", "hot.fix.lock", "a..b", "a@{x", "@",
-            "a b", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b", ".dot", "dot.", "a/.b",
+            "",
+            "  ",
+            "-lead",
+            "lead/",
+            "/root",
+            "a//b",
+            "hot.fix.lock",
+            "a..b",
+            "a@{x",
+            "@",
+            "a b",
+            "a~b",
+            "a^b",
+            "a:b",
+            "a?b",
+            "a*b",
+            "a[b",
+            "a\\b",
+            ".dot",
+            "dot.",
+            "a/.b",
         ] {
             assert!(validate_branch_name(bad).is_err(), "{bad} 应当被拒绝");
         }
@@ -4291,7 +4546,10 @@ mod branch_tests {
         git_run(&empty, &["config", "user.name", "Branch Test"]).unwrap();
         let err = git_create_branch_sync(empty.to_string_lossy().to_string(), "x".into(), None)
             .unwrap_err();
-        assert!(err.contains("没有任何提交"), "unborn HEAD 应报无提交，实际: {err}");
+        assert!(
+            err.contains("没有任何提交"),
+            "unborn HEAD 应报无提交，实际: {err}"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -4315,15 +4573,21 @@ mod branch_tests {
             Some("release/1.0".into()),
         )
         .expect("publish from remote base");
-        assert!(msg.contains("origin/release/1.0"), "应写明基点，实际: {msg}");
+        assert!(
+            msg.contains("origin/release/1.0"),
+            "应写明基点，实际: {msg}"
+        );
 
         let on_origin = git_stdout(
             &origin.to_string_lossy(),
             &["rev-parse", "--verify", "refs/heads/feature/from-remote"],
         )
         .expect("branch must exist on origin");
-        let base =
-            git_stdout(&dir, &["rev-parse", "--verify", "refs/remotes/origin/release/1.0"]).unwrap();
+        let base = git_stdout(
+            &dir,
+            &["rev-parse", "--verify", "refs/remotes/origin/release/1.0"],
+        )
+        .unwrap();
         assert_eq!(
             on_origin.trim(),
             base.trim(),
@@ -4331,7 +4595,9 @@ mod branch_tests {
         );
 
         assert_eq!(
-            git_stdout(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap().trim(),
+            git_stdout(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+                .unwrap()
+                .trim(),
             "master",
             "HEAD 不许动"
         );
@@ -4343,15 +4609,27 @@ mod branch_tests {
             "本地不该出现这个分支"
         );
 
-        let again =
-            git_publish_branch_sync(dir.clone(), "feature/from-remote".into(), Some("release/1.0".into()))
-                .unwrap();
-        assert!(again.contains("未重复创建"), "重复发布应报无需重复，实际: {again}");
+        let again = git_publish_branch_sync(
+            dir.clone(),
+            "feature/from-remote".into(),
+            Some("release/1.0".into()),
+        )
+        .unwrap();
+        assert!(
+            again.contains("未重复创建"),
+            "重复发布应报无需重复，实际: {again}"
+        );
 
-        let missing =
-            git_publish_branch_sync(dir.clone(), "feature/nope".into(), Some("no/such/base".into()))
-                .unwrap_err();
-        assert!(missing.contains("找不到基点"), "缺基点应报找不到，实际: {missing}");
+        let missing = git_publish_branch_sync(
+            dir.clone(),
+            "feature/nope".into(),
+            Some("no/such/base".into()),
+        )
+        .unwrap_err();
+        assert!(
+            missing.contains("找不到基点"),
+            "缺基点应报找不到，实际: {missing}"
+        );
 
         // No origin → plain refusal before any network call.
         let lone = root.join("lone");
@@ -4363,7 +4641,8 @@ mod branch_tests {
         git_run(&lone, &["add", "-A"]).unwrap();
         git_run(&lone, &["commit", "-q", "-m", "seed"]).unwrap();
         let no_remote =
-            git_publish_branch_sync(lone.to_string_lossy().to_string(), "x".into(), None).unwrap_err();
+            git_publish_branch_sync(lone.to_string_lossy().to_string(), "x".into(), None)
+                .unwrap_err();
         assert!(no_remote.contains("origin"), "实际: {no_remote}");
 
         let _ = std::fs::remove_dir_all(&root);
@@ -4383,18 +4662,27 @@ mod branch_tests {
         git_run(&work1, &["commit", "-q", "-m", "second"]).unwrap();
         git_run(&work1, &["push", "-q", "origin", "master"]).unwrap();
 
-        let stale =
-            git_stdout(&dir2, &["rev-parse", "--verify", "refs/remotes/origin/master"]).unwrap();
+        let stale = git_stdout(
+            &dir2,
+            &["rev-parse", "--verify", "refs/remotes/origin/master"],
+        )
+        .unwrap();
         // work2's local master is behind: a base that preferred local would fork
         // off the wrong commit.
         let (r, sha) = resolve_branch_base(&dir2, Some("master")).expect("base resolves");
-        assert_eq!(r, "refs/remotes/origin/master", "基点必须走远端引用，实际: {r}");
+        assert_eq!(
+            r, "refs/remotes/origin/master",
+            "基点必须走远端引用，实际: {r}"
+        );
         assert_eq!(sha, stale.trim().chars().take(7).collect::<String>());
 
         let msg = git_fetch_branch_sync(dir2.clone(), "master".into()).expect("fetch");
         assert!(msg.contains("已取到 origin/master"), "实际: {msg}");
-        let fresh =
-            git_stdout(&dir2, &["rev-parse", "--verify", "refs/remotes/origin/master"]).unwrap();
+        let fresh = git_stdout(
+            &dir2,
+            &["rev-parse", "--verify", "refs/remotes/origin/master"],
+        )
+        .unwrap();
         assert_ne!(fresh, stale, "跟踪引用应被推进");
         let (_, sha2) = resolve_branch_base(&dir2, Some("master")).unwrap();
         assert_eq!(sha2, fresh.trim().chars().take(7).collect::<String>());
@@ -4403,14 +4691,22 @@ mod branch_tests {
         assert!(none.contains("远端没有分支"), "实际: {none}");
 
         // The fresh commit is what lands on origin — no checkout involved.
-        git_publish_branch_sync(dir2.clone(), "feature/off-fresh".into(), Some("master".into()))
-            .expect("publish fresh");
+        git_publish_branch_sync(
+            dir2.clone(),
+            "feature/off-fresh".into(),
+            Some("master".into()),
+        )
+        .expect("publish fresh");
         let on_origin = git_stdout(
             &origin.to_string_lossy(),
             &["rev-parse", "--verify", "refs/heads/feature/off-fresh"],
         )
         .unwrap();
-        assert_eq!(on_origin.trim(), fresh.trim(), "远端新分支应指向刚取到的提交");
+        assert_eq!(
+            on_origin.trim(),
+            fresh.trim(),
+            "远端新分支应指向刚取到的提交"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -4429,12 +4725,18 @@ mod branch_tests {
         git_run(&work1, &["commit", "-q", "-m", "second"]).unwrap();
         git_run(&work1, &["push", "-q", "origin", "master"]).unwrap();
 
-        let stale =
-            git_stdout(&dir2, &["rev-parse", "--verify", "refs/remotes/origin/master"]).unwrap();
+        let stale = git_stdout(
+            &dir2,
+            &["rev-parse", "--verify", "refs/remotes/origin/master"],
+        )
+        .unwrap();
         let msg = git_fetch_sync(dir2.clone()).expect("fetch origin");
         assert!(msg.contains("已从 origin 提取"), "实际: {msg}");
-        let fresh =
-            git_stdout(&dir2, &["rev-parse", "--verify", "refs/remotes/origin/master"]).unwrap();
+        let fresh = git_stdout(
+            &dir2,
+            &["rev-parse", "--verify", "refs/remotes/origin/master"],
+        )
+        .unwrap();
         assert_ne!(fresh, stale, "跟踪引用应被推进");
         assert_eq!(
             git_stdout(&dir2, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -4475,9 +4777,15 @@ mod branch_tests {
         assert!(after.local.contains(&"feature/x".to_string()));
 
         // A branch nobody has anywhere must say so plainly.
-        let missing = git_switch_branch_sync(root.join("work2").to_string_lossy().to_string(), "nope".into())
-            .unwrap_err();
-        assert!(missing.contains("不存在"), "缺失分支应报不存在，实际: {missing}");
+        let missing = git_switch_branch_sync(
+            root.join("work2").to_string_lossy().to_string(),
+            "nope".into(),
+        )
+        .unwrap_err();
+        assert!(
+            missing.contains("不存在"),
+            "缺失分支应报不存在，实际: {missing}"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -4520,8 +4828,16 @@ mod conflict_flow_tests {
     use std::path::PathBuf;
 
     fn sh(dir: &Path, args: &[&str]) {
-        let out = git_command().args(args).current_dir(dir).output().expect("git");
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = git_command()
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     fn clone_into(root: &Path, remote: &Path, name: &str) -> PathBuf {
@@ -4557,10 +4873,19 @@ mod conflict_flow_tests {
         // block's new line stays as context: what diffRows.blockPatch("new") builds.
         let patch = "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1,10 +1,10 @@\n l1\n-l2\n+L2\n l3\n l4\n l5\n l6\n l7\n L8\n l9\n l10\n";
         let rp = root.to_string_lossy().into_owned();
-        assert_eq!(git_apply_cached_sync(rp.clone(), patch.into(), true, true).unwrap(), "已还原所选改动");
-        assert_eq!(std::fs::read_to_string(root.join("f.txt")).unwrap(), original.replace("l8\n", "L8\n"));
+        assert_eq!(
+            git_apply_cached_sync(rp.clone(), patch.into(), true, true).unwrap(),
+            "已还原所选改动"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("f.txt")).unwrap(),
+            original.replace("l8\n", "L8\n")
+        );
         git_apply_cached_sync(rp.clone(), patch.into(), false, true).unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("f.txt")).unwrap(), changed);
+        assert_eq!(
+            std::fs::read_to_string(root.join("f.txt")).unwrap(),
+            changed
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4575,7 +4900,17 @@ mod conflict_flow_tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let remote = root.join("remote.git");
-        sh(&root, &["init", "-q", "--bare", "-b", "main", &remote.to_string_lossy()]);
+        sh(
+            &root,
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                &remote.to_string_lossy(),
+            ],
+        );
         let a = clone_into(&root, &remote, "a");
         std::fs::write(a.join("f.txt"), "one\nbase\nthree\n").unwrap();
         sh(&a, &["add", "-A"]);
@@ -4596,22 +4931,37 @@ mod conflict_flow_tests {
         assert!(diverged.starts_with("[GIT_DIVERGED]"), "{diverged}");
 
         let err = git_pull_sync(bp.clone(), true).unwrap_err();
-        assert!(err.starts_with("[GIT_CONFLICT]") && err.contains("f.txt"), "{err}");
+        assert!(
+            err.starts_with("[GIT_CONFLICT]") && err.contains("f.txt"),
+            "{err}"
+        );
         let state = crate::git_merge::conflict_state(&bp);
         assert_eq!(state.operation, Some("merge"), "merge state must be kept");
         assert_eq!(state.conflicted, vec!["f.txt".to_string()]);
 
-        assert!(git_commit_sync(bp.clone(), "x".into(), false).unwrap_err().contains("冲突"));
-        assert!(git_push_sync(bp.clone()).unwrap_err().starts_with("[GIT_OPERATION_IN_PROGRESS]"));
-        assert!(git_stage_sync(bp.clone(), vec![]).unwrap_err().starts_with("[GIT_CONFLICT]"));
+        assert!(git_commit_sync(bp.clone(), "x".into(), false)
+            .unwrap_err()
+            .contains("冲突"));
+        assert!(git_push_sync(bp.clone())
+            .unwrap_err()
+            .starts_with("[GIT_OPERATION_IN_PROGRESS]"));
+        assert!(git_stage_sync(bp.clone(), vec![])
+            .unwrap_err()
+            .starts_with("[GIT_CONFLICT]"));
         assert!(git_discard_sync(bp.clone(), "f.txt".into(), false, false).is_err());
         // 批量切换分支走同一条门：不给原始 checkout 报错，而是指回提交页。
         let switched = git_switch_branch_sync(bp.clone(), "main".into()).unwrap_err();
-        assert!(switched.starts_with("[GIT_OPERATION_IN_PROGRESS]"), "{switched}");
+        assert!(
+            switched.starts_with("[GIT_OPERATION_IN_PROGRESS]"),
+            "{switched}"
+        );
 
         let file = crate::git_merge::git_conflict_file_sync(bp.clone(), "f.txt".into()).unwrap();
         assert_eq!(file.kind, "content");
-        assert!(file.segments.iter().any(|s| matches!(s, crate::git_merge::MergeSegment::Conflict { .. })));
+        assert!(file
+            .segments
+            .iter()
+            .any(|s| matches!(s, crate::git_merge::MergeSegment::Conflict { .. })));
         let marked = crate::git_merge::git_resolve_conflict_sync(
             bp.clone(),
             "f.txt".into(),
@@ -4619,8 +4969,13 @@ mod conflict_flow_tests {
             None,
         );
         assert!(marked.is_err(), "markers must be refused");
-        crate::git_merge::git_resolve_conflict_sync(bp.clone(), "f.txt".into(), Some("one\nfrom a and b\nthree\n".into()), None)
-            .unwrap();
+        crate::git_merge::git_resolve_conflict_sync(
+            bp.clone(),
+            "f.txt".into(),
+            Some("one\nfrom a and b\nthree\n".into()),
+            None,
+        )
+        .unwrap();
 
         let merge = crate::git_merge::git_merge_state_sync(bp.clone()).unwrap();
         assert!(merge.conflicted.is_empty());

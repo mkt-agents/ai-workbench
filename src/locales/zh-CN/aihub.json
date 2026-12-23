@@ -146,7 +146,7 @@
   "openPlaceholder": "选择要打开的项，Enter 打开",
   "openGroup": {
     "page": "页面",
-    "tool": "工具箱",
+    "tool": "开发工具",
     "installed": "已安装应用"
   },
   "task": {
@@ -670,7 +670,7 @@
   "petOverpetHi1": "适可而止呀…再摸也行。",
   "petOverpetHi2": "摸头额度用完了！",
   "modeAsk": "AI 助手",
-  "modeTools": "工具箱",
+  "modeTools": "开发工具",
   "chip": {
     "workspace": "仓库与分支",
     "git": "Git 身份",

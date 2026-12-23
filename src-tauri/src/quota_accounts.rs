@@ -167,7 +167,16 @@ pub fn upsert_account(
     refresh_token: &str,
     now: i64,
 ) -> Result<i64, String> {
-    upsert_account_at(conn, provider, subject, label, access_token, refresh_token, "", now)
+    upsert_account_at(
+        conn,
+        provider,
+        subject,
+        label,
+        access_token,
+        refresh_token,
+        "",
+        now,
+    )
 }
 
 /// 同 `upsert_account`，额外写接口地址（自定义中转站用；其余服务商传空串）。
@@ -213,7 +222,10 @@ pub fn upsert_account_at(
     Ok(conn.last_insert_rowid())
 }
 
-pub fn list_accounts(conn: &Connection, provider: Option<Provider>) -> Result<Vec<QuotaAccountDto>, String> {
+pub fn list_accounts(
+    conn: &Connection,
+    provider: Option<Provider>,
+) -> Result<Vec<QuotaAccountDto>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT id, provider, label, tag, created_at, base_url FROM quota_accounts
@@ -233,7 +245,8 @@ pub fn list_accounts(conn: &Connection, provider: Option<Provider>) -> Result<Ve
             })
         })
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 pub fn set_account_tag(conn: &Connection, id: i64, tag: Option<String>) -> Result<(), String> {
@@ -249,7 +262,11 @@ pub fn set_account_tag(conn: &Connection, id: i64, tag: Option<String>) -> Resul
     Ok(())
 }
 
-pub(crate) fn load_token(conn: &Connection, id: i64, provider: Provider) -> Result<StoredToken, String> {
+pub(crate) fn load_token(
+    conn: &Connection,
+    id: i64,
+    provider: Provider,
+) -> Result<StoredToken, String> {
     conn.query_row(
         "SELECT label, access_token, refresh_token, expires_at, base_url
            FROM quota_accounts WHERE id = ?1 AND provider = ?2",
@@ -348,7 +365,14 @@ pub(crate) fn random_uuid() -> String {
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
 pub(crate) fn email_field(v: &serde_json::Value) -> Option<String> {
@@ -392,7 +416,11 @@ pub(crate) fn arm_login_cancel() -> tokio::sync::oneshot::Receiver<()> {
     rx
 }
 
-async fn poll_cursor_login(client: &reqwest::Client, uuid: &str, verifier: &str) -> (String, String) {
+async fn poll_cursor_login(
+    client: &reqwest::Client,
+    uuid: &str,
+    verifier: &str,
+) -> (String, String) {
     loop {
         tokio::time::sleep(POLL_INTERVAL).await;
         let resp = client
@@ -425,7 +453,10 @@ pub async fn cursor_oauth_start(
 
     let verifier = random_b64(32);
     let uuid = random_uuid();
-    crate::cloudflared_commands::open_in_browser(cursor_login_url(&pkce_challenge(&verifier), &uuid))?;
+    crate::cloudflared_commands::open_in_browser(cursor_login_url(
+        &pkce_challenge(&verifier),
+        &uuid,
+    ))?;
 
     let client = http_client()?;
     let (access, refresh) = tokio::select! {
@@ -439,7 +470,15 @@ pub async fn cursor_oauth_start(
         .unwrap_or_default();
 
     with_db(Arc::clone(&state.conn), move |c| {
-        let id = upsert_account(c, provider, &subject, email.as_deref(), &access, &refresh, now_unix())?;
+        let id = upsert_account(
+            c,
+            provider,
+            &subject,
+            email.as_deref(),
+            &access,
+            &refresh,
+            now_unix(),
+        )?;
         list_accounts(c, Some(provider))?
             .into_iter()
             .find(|a| a.id == id)
@@ -486,7 +525,15 @@ pub async fn deepseek_add_key(
     crate::deepseek_quota::request_balance(&http_client()?, &key).await?;
     let masked = mask_api_key(&key);
     with_db(Arc::clone(&state.conn), move |c| {
-        let id = upsert_account(c, Provider::DeepSeek, &masked, Some(&masked), &key, "", now_unix())?;
+        let id = upsert_account(
+            c,
+            Provider::DeepSeek,
+            &masked,
+            Some(&masked),
+            &key,
+            "",
+            now_unix(),
+        )?;
         list_accounts(c, Some(Provider::DeepSeek))?
             .into_iter()
             .find(|a| a.id == id)
@@ -500,7 +547,9 @@ pub async fn deepseek_add_key(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn quota_accounts_list(state: tauri::State<'_, DbState>) -> Result<Vec<QuotaAccountDto>, String> {
+pub async fn quota_accounts_list(
+    state: tauri::State<'_, DbState>,
+) -> Result<Vec<QuotaAccountDto>, String> {
     with_db(Arc::clone(&state.conn), |c| list_accounts(c, None)).await
 }
 
@@ -515,7 +564,10 @@ pub async fn quota_account_set_tag(
     id: i64,
     tag: Option<String>,
 ) -> Result<(), String> {
-    with_db(Arc::clone(&state.conn), move |c| set_account_tag(c, id, tag)).await
+    with_db(Arc::clone(&state.conn), move |c| {
+        set_account_tag(c, id, tag)
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -560,7 +612,10 @@ pub async fn quota_card_order_load(state: State<'_, DbState>) -> Result<Vec<Stri
 }
 
 #[tauri::command]
-pub async fn quota_card_order_save(state: State<'_, DbState>, keys: Vec<String>) -> Result<(), String> {
+pub async fn quota_card_order_save(
+    state: State<'_, DbState>,
+    keys: Vec<String>,
+) -> Result<(), String> {
     let json = serde_json::to_string(&keys).map_err(|e| e.to_string())?;
     with_db(Arc::clone(&state.conn), move |conn| {
         conn.execute(
@@ -602,11 +657,29 @@ mod tests {
     #[test]
     fn set_tag_normalizes_and_survives_upsert() {
         let c = mem();
-        let id = upsert_account(&c, Provider::Cursor, "sub-tag", Some("a@b.com"), "t1", "r1", 1).unwrap();
+        let id = upsert_account(
+            &c,
+            Provider::Cursor,
+            "sub-tag",
+            Some("a@b.com"),
+            "t1",
+            "r1",
+            1,
+        )
+        .unwrap();
         set_account_tag(&c, id, Some("  公司账号  ".into())).unwrap();
         let listed = list_accounts(&c, Some(Provider::Cursor)).unwrap();
         assert_eq!(listed[0].tag.as_deref(), Some("公司账号"));
-        upsert_account(&c, Provider::Cursor, "sub-tag", Some("a@b.com"), "t2", "r2", 2).unwrap();
+        upsert_account(
+            &c,
+            Provider::Cursor,
+            "sub-tag",
+            Some("a@b.com"),
+            "t2",
+            "r2",
+            2,
+        )
+        .unwrap();
         let listed = list_accounts(&c, Some(Provider::Cursor)).unwrap();
         assert_eq!(listed[0].tag.as_deref(), Some("公司账号"));
         set_account_tag(&c, id, Some("   ".into())).unwrap();
@@ -617,8 +690,20 @@ mod tests {
     #[test]
     fn upsert_dedupes_per_provider_and_subject() {
         let c = mem();
-        let a = upsert_account(&c, Provider::Cursor, "sub-1", Some("a@b.com"), "t1", "r1", 1).unwrap();
-        assert_eq!(upsert_account(&c, Provider::Cursor, "sub-1", None, "t2", "r2", 2).unwrap(), a);
+        let a = upsert_account(
+            &c,
+            Provider::Cursor,
+            "sub-1",
+            Some("a@b.com"),
+            "t1",
+            "r1",
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            upsert_account(&c, Provider::Cursor, "sub-1", None, "t2", "r2", 2).unwrap(),
+            a
+        );
         // 同一个 Cursor 账号也可以单独授权给 Grok Bot 卡。
         let g = upsert_account(&c, Provider::Grok, "sub-1", Some("a@b.com"), "t3", "", 3).unwrap();
         assert_ne!(g, a);
@@ -626,7 +711,10 @@ mod tests {
         let tok = load_token(&c, a, Provider::Cursor).unwrap();
         assert_eq!(tok.access_token, "t2");
         assert_eq!(tok.label.as_deref(), Some("a@b.com"));
-        assert!(load_token(&c, a, Provider::Grok).is_err(), "provider 不匹配不能取到令牌");
+        assert!(
+            load_token(&c, a, Provider::Grok).is_err(),
+            "provider 不匹配不能取到令牌"
+        );
 
         assert_eq!(list_accounts(&c, Some(Provider::Cursor)).unwrap().len(), 1);
         assert_eq!(list_accounts(&c, None).unwrap().len(), 2);
@@ -643,7 +731,14 @@ mod tests {
         let id = upsert_account(&c, Provider::Qoder, "u1", Some("q@x.cn"), "a", "r", 1).unwrap();
         update_tokens(&c, id, "a2", "r2", 3600).unwrap();
         let tok = load_token(&c, id, Provider::Qoder).unwrap();
-        assert_eq!((tok.access_token.as_str(), tok.refresh_token.as_str(), tok.expires_at), ("a2", "r2", 3600));
+        assert_eq!(
+            (
+                tok.access_token.as_str(),
+                tok.refresh_token.as_str(),
+                tok.expires_at
+            ),
+            ("a2", "r2", 3600)
+        );
     }
 
     #[test]
@@ -651,7 +746,17 @@ mod tests {
         let c = mem();
         let base = "https://relay.example.com";
         let subject = "sk-abc…wxyz@https://relay.example.com";
-        let id = upsert_account_at(&c, Provider::Custom, subject, Some("relay"), "k1", "", base, 1).unwrap();
+        let id = upsert_account_at(
+            &c,
+            Provider::Custom,
+            subject,
+            Some("relay"),
+            "k1",
+            "",
+            base,
+            1,
+        )
+        .unwrap();
         let tok = load_token(&c, id, Provider::Custom).unwrap();
         assert_eq!(tok.base_url, base);
 
@@ -662,22 +767,49 @@ mod tests {
         assert_eq!(tok.label.as_deref(), Some("relay"));
 
         // 不同站点同 Key 是两个账号
-        let other = upsert_account_at(&c, Provider::Custom, "sk-abc…wxyz@https://other.example.com", None, "k1", "", "https://other.example.com", 3)
-            .unwrap();
+        let other = upsert_account_at(
+            &c,
+            Provider::Custom,
+            "sk-abc…wxyz@https://other.example.com",
+            None,
+            "k1",
+            "",
+            "https://other.example.com",
+            3,
+        )
+        .unwrap();
         assert_ne!(other, id);
         let listed = list_accounts(&c, Some(Provider::Custom)).unwrap();
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].base_url, base);
 
         // 其余服务商不写接口地址
-        let ds = upsert_account(&c, Provider::DeepSeek, "sk-x", Some("sk-x"), "SECRET", "", 4).unwrap();
+        let ds = upsert_account(
+            &c,
+            Provider::DeepSeek,
+            "sk-x",
+            Some("sk-x"),
+            "SECRET",
+            "",
+            4,
+        )
+        .unwrap();
         assert_eq!(load_token(&c, ds, Provider::DeepSeek).unwrap().base_url, "");
     }
 
     #[test]
     fn dto_never_serializes_tokens() {
         let c = mem();
-        upsert_account(&c, Provider::DeepSeek, "sk-abc…wxyz", Some("sk-abc…wxyz"), "SECRET_KEY", "", 1).unwrap();
+        upsert_account(
+            &c,
+            Provider::DeepSeek,
+            "sk-abc…wxyz",
+            Some("sk-abc…wxyz"),
+            "SECRET_KEY",
+            "",
+            1,
+        )
+        .unwrap();
         let json = serde_json::to_string(&list_accounts(&c, None).unwrap()).unwrap();
         assert!(!json.contains("SECRET"), "{json}");
     }

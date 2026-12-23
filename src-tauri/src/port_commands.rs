@@ -115,7 +115,10 @@ pub(crate) fn listener_pids(ports: &[u16]) -> Vec<(u16, u32)> {
 /// The PID listening on `port`, if any. PIDs are recycled by the OS, so callers must
 /// treat the answer as "who held it when we looked", not as a stable handle.
 pub(crate) fn find_pid_by_port(port: u16) -> Option<u32> {
-    listener_pids(&[port]).into_iter().next().map(|(_, pid)| pid)
+    listener_pids(&[port])
+        .into_iter()
+        .next()
+        .map(|(_, pid)| pid)
 }
 
 /// Kill a PID (and its process tree on Windows via `taskkill /T`).
@@ -226,8 +229,9 @@ pub struct PortKillResult {
 
 /// Image names this tool must never terminate. The name from a fresh `tasklist`
 /// snapshot decides, not the PID — PIDs are recycled by the OS.
-const CRITICAL_PROCESSES: [&str; 7] =
-    ["smss", "csrss", "wininit", "services", "lsass", "winlogon", "svchost"];
+const CRITICAL_PROCESSES: [&str; 7] = [
+    "smss", "csrss", "wininit", "services", "lsass", "winlogon", "svchost",
+];
 
 /// 0 is Idle (it owns every TIME_WAIT row), 4 is System — and SMB sits on 445 under
 /// PID 4, which makes "kill 445" the most likely accidental hit on a dev box.
@@ -319,10 +323,7 @@ pub async fn find_port_listeners(ports: Vec<u16>) -> Result<Vec<PortListener>, S
 /// minutes after the process exited — and its PID was recycled — would otherwise kill
 /// an unrelated process.
 #[tauri::command]
-pub async fn kill_port_listeners(
-    port: u16,
-    pids: Vec<u32>,
-) -> Result<PortKillResult, String> {
+pub async fn kill_port_listeners(port: u16, pids: Vec<u32>) -> Result<PortKillResult, String> {
     tokio::task::spawn_blocking(move || kill_port_listeners_inner(port, pids))
         .await
         .map_err(|e| format!("任务执行失败: {e}"))?
@@ -349,7 +350,11 @@ fn kill_port_listeners_inner(port: u16, pids: Vec<u32>) -> Result<PortKillResult
             _ => {
                 failed.push(format!(
                     "PID {pid}{} 是系统关键进程，已拒绝结束",
-                    if name.is_empty() { String::new() } else { format!(" · {name}") }
+                    if name.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {name}")
+                    }
                 ));
                 continue;
             }
@@ -380,7 +385,10 @@ fn kill_port_listeners_inner(port: u16, pids: Vec<u32>) -> Result<PortKillResult
 #[cfg(target_os = "windows")]
 fn tasklist_names() -> std::collections::HashMap<u32, String> {
     let mut map = std::collections::HashMap::new();
-    let Ok(output) = hidden_command("tasklist").args(["/FO", "CSV", "/NH"]).output() else {
+    let Ok(output) = hidden_command("tasklist")
+        .args(["/FO", "CSV", "/NH"])
+        .output()
+    else {
         return map;
     };
     if !output.status.success() {
@@ -389,7 +397,8 @@ fn tasklist_names() -> std::collections::HashMap<u32, String> {
     for line in decode_gbk(&output.stdout).lines() {
         // CSV row: "node.exe","26108","Console","1","123,456 K"
         let fields = parse_csv_fields(line);
-        if let (Some(name), Some(Ok(pid))) = (fields.first(), fields.get(1).map(|v| v.parse::<u32>()))
+        if let (Some(name), Some(Ok(pid))) =
+            (fields.first(), fields.get(1).map(|v| v.parse::<u32>()))
         {
             map.insert(pid, name.clone());
         }
@@ -440,8 +449,12 @@ fn exe_path_for_pid(pid: u32) -> String {
         let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return String::new();
         };
-        let queried =
-            QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size);
+        let queried = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        );
         let _ = CloseHandle(handle);
         match queried {
             Ok(()) => String::from_utf16_lossy(&buffer[..size as usize]),
@@ -460,25 +473,45 @@ mod tests {
     use super::*;
 
     // Byte-accurate to a real Chinese Windows `netstat -ano`.
-    const TCP_V4: &str = "  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       26108";
-    const TCP_V6_WILDCARD: &str = "  TCP    [::]:135               [::]:0                 LISTENING       1724";
-    const TCP_V6_LOOPBACK: &str = "  TCP    [::1]:1420             [::]:0                 LISTENING       37180";
-    const UDP_ROW: &str = "  UDP    0.0.0.0:123            *:*                                    35684";
-    const ESTABLISHED: &str = "  TCP    10.16.50.30:56486      157.255.219.80:8080    ESTABLISHED     7988";
-    const TIME_WAIT: &str = "  TCP    10.16.50.30:60138      122.96.99.72:8080      TIME_WAIT       0";
+    const TCP_V4: &str =
+        "  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       26108";
+    const TCP_V6_WILDCARD: &str =
+        "  TCP    [::]:135               [::]:0                 LISTENING       1724";
+    const TCP_V6_LOOPBACK: &str =
+        "  TCP    [::1]:1420             [::]:0                 LISTENING       37180";
+    const UDP_ROW: &str =
+        "  UDP    0.0.0.0:123            *:*                                    35684";
+    const ESTABLISHED: &str =
+        "  TCP    10.16.50.30:56486      157.255.219.80:8080    ESTABLISHED     7988";
+    const TIME_WAIT: &str =
+        "  TCP    10.16.50.30:60138      122.96.99.72:8080      TIME_WAIT       0";
 
     #[test]
     fn parses_tcp_v4_and_v6_with_the_right_port() {
         let row = parse_netstat_line(TCP_V4).unwrap();
-        assert_eq!((row.proto.as_str(), row.local_addr.as_str(), row.local_port, row.pid), ("TCP", "0.0.0.0", 8080, 26108));
+        assert_eq!(
+            (
+                row.proto.as_str(),
+                row.local_addr.as_str(),
+                row.local_port,
+                row.pid
+            ),
+            ("TCP", "0.0.0.0", 8080, 26108)
+        );
         assert_eq!(row.state, "LISTENING");
         assert!(!row.local_addr.starts_with('['));
 
         // The port comes from after the last colon, not from inside "[::]".
         let v6 = parse_netstat_line(TCP_V6_WILDCARD).unwrap();
-        assert_eq!((v6.local_addr.as_str(), v6.local_port, v6.pid), ("[::]", 135, 1724));
+        assert_eq!(
+            (v6.local_addr.as_str(), v6.local_port, v6.pid),
+            ("[::]", 135, 1724)
+        );
         assert!(v6.local_addr.starts_with('['));
-        assert_eq!(parse_netstat_line(TCP_V6_LOOPBACK).unwrap().local_port, 1420);
+        assert_eq!(
+            parse_netstat_line(TCP_V6_LOOPBACK).unwrap().local_port,
+            1420
+        );
     }
 
     #[test]
@@ -491,11 +524,16 @@ mod tests {
 
     #[test]
     fn header_and_garbage_lines_are_not_rows() {
-        assert!(parse_netstat_line("  Proto  Local Address          Foreign Address        State           PID").is_none());
+        assert!(parse_netstat_line(
+            "  Proto  Local Address          Foreign Address        State           PID"
+        )
+        .is_none());
         assert!(parse_netstat_line("").is_none());
         assert!(parse_netstat_line("  TCP    bad").is_none());
         // A non-numeric PID is not a row either.
-        assert!(parse_netstat_line("  TCP    0.0.0.0:80    0.0.0.0:0    LISTENING    abc").is_none());
+        assert!(
+            parse_netstat_line("  TCP    0.0.0.0:80    0.0.0.0:0    LISTENING    abc").is_none()
+        );
     }
 
     #[test]
@@ -527,14 +565,21 @@ mod tests {
         let hits = matching_listeners(&text, &[8080], false);
         assert_eq!(hits.len(), 2, "both families are reported…");
         let pids: Vec<u32> = hits.iter().map(|r| r.pid).collect();
-        assert_eq!(pids, vec![26108, 26108], "…and the caller dedupes by PID so one process is killed once");
+        assert_eq!(
+            pids,
+            vec![26108, 26108],
+            "…and the caller dedupes by PID so one process is killed once"
+        );
     }
 
     #[test]
     fn multi_port_query_matches_either_port() {
         let text = format!("{TCP_V4}\n{TCP_V6_LOOPBACK}\n");
         let hits = matching_listeners(&text, &[8080, 1420], false);
-        assert_eq!(hits.iter().map(|h| h.local_port).collect::<Vec<_>>(), vec![8080, 1420]);
+        assert_eq!(
+            hits.iter().map(|h| h.local_port).collect::<Vec<_>>(),
+            vec![8080, 1420]
+        );
         assert_eq!(matching_listeners(&text, &[9999], false).len(), 0);
     }
 
@@ -542,7 +587,11 @@ mod tests {
     fn dual_stack_rows_become_one_listener_with_both_addresses() {
         let text = format!("{TCP_V4}\n  TCP    [::]:8080            [::]:0                 LISTENING       26108\n");
         let listeners = listeners_from_text(&text, &[8080]);
-        assert_eq!(listeners.len(), 1, "one card, one kill — not two rows for the same process");
+        assert_eq!(
+            listeners.len(),
+            1,
+            "one card, one kill — not two rows for the same process"
+        );
         assert_eq!(listeners[0].local_addrs, vec!["0.0.0.0", "[::]"]);
         // No protection assertion here: `listeners_from_text` resolves the pid
         // against the LIVE process table and 26108 gets recycled by Windows
@@ -559,8 +608,16 @@ mod tests {
         assert_eq!(protection_for(1724, "svchost.exe"), "critical-process");
         assert_eq!(protection_for(1234, "CSRSS.EXE"), "critical-process");
         assert_eq!(protection_for(26108, "node.exe"), "");
-        assert_eq!(protection_for(3001, "java"), "", "a bare stem without .exe is still recognised");
-        assert_eq!(protection_for(4321, "explorer.exe"), "", "recoverable, and a plausible accidental holder — warned, not blocked");
+        assert_eq!(
+            protection_for(3001, "java"),
+            "",
+            "a bare stem without .exe is still recognised"
+        );
+        assert_eq!(
+            protection_for(4321, "explorer.exe"),
+            "",
+            "recoverable, and a plausible accidental holder — warned, not blocked"
+        );
     }
 
     #[test]
@@ -571,7 +628,10 @@ mod tests {
         );
         // The embedded comma inside the memory column must not shift the PID.
         let fields = parse_csv_fields("\"python.exe\",\"9\",\"Services\",\"0\",\"1,234 K\"");
-        assert_eq!((fields[0].as_str(), fields[1].as_str()), ("python.exe", "9"));
+        assert_eq!(
+            (fields[0].as_str(), fields[1].as_str()),
+            ("python.exe", "9")
+        );
     }
 
     /// End-to-end on the kill path, against a throwaway listener — never a real dev
@@ -619,15 +679,34 @@ mod tests {
             "netstat should report exactly the child we spawned"
         );
         assert_eq!(found[0].protection, "");
-        assert!(!found[0].exe_path.is_empty(), "the image path is what makes a kill safe");
+        assert!(
+            !found[0].exe_path.is_empty(),
+            "the image path is what makes a kill safe"
+        );
 
-        let result = kill_port_listeners_inner(port, found.iter().map(|l| l.pid).collect()).unwrap();
+        let result =
+            kill_port_listeners_inner(port, found.iter().map(|l| l.pid).collect()).unwrap();
         let _ = child.wait();
 
-        assert!(result.failed.is_empty(), "kill reported failures: {:?}", result.failed);
-        assert_eq!(result.killed_pids, vec![child.id()], "the killed PID should be the child we spawned");
-        assert!(result.port_released, "port {port} should be free: {:?}", result.still_listening);
-        assert!(find_pid_by_port(port).is_none(), "netstat should no longer report a holder");
+        assert!(
+            result.failed.is_empty(),
+            "kill reported failures: {:?}",
+            result.failed
+        );
+        assert_eq!(
+            result.killed_pids,
+            vec![child.id()],
+            "the killed PID should be the child we spawned"
+        );
+        assert!(
+            result.port_released,
+            "port {port} should be free: {:?}",
+            result.still_listening
+        );
+        assert!(
+            find_pid_by_port(port).is_none(),
+            "netstat should no longer report a holder"
+        );
     }
 
     #[test]
@@ -647,7 +726,10 @@ mod tests {
         assert_eq!(listener.proto, "TCP");
         assert_eq!(listener.state, "LISTENING");
         assert_eq!(listener.local_addrs, vec!["127.0.0.1"]);
-        assert_eq!(listener.protection, "", "the test binary is killable, not a system PID");
+        assert_eq!(
+            listener.protection, "",
+            "the test binary is killable, not a system PID"
+        );
         assert!(
             listener.exe_path.to_ascii_lowercase().ends_with(".exe"),
             "image path should resolve for our own process, got {:?}",
@@ -657,9 +739,15 @@ mod tests {
 
     #[test]
     fn port_lists_are_deduped_zero_dropped_and_capped() {
-        assert_eq!(sanitize_ports(vec![8080, 8080, 0, 3000]).unwrap(), vec![8080, 3000]);
+        assert_eq!(
+            sanitize_ports(vec![8080, 8080, 0, 3000]).unwrap(),
+            vec![8080, 3000]
+        );
         assert!(sanitize_ports(vec![0]).is_err());
         assert!(sanitize_ports(Vec::new()).is_err());
-        assert!(sanitize_ports((1..=65).collect()).is_err(), "one netstat spawn is cheap, a 65-port loop is not");
+        assert!(
+            sanitize_ports((1..=65).collect()).is_err(),
+            "one netstat spawn is cheap, a 65-port loop is not"
+        );
     }
 }

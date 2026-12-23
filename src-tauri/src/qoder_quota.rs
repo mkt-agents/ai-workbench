@@ -10,11 +10,13 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
-use crate::codex_quota::{http_client, now_unix, pkce_challenge, random_b64, with_db, REAUTH_MESSAGE};
+use crate::codex_quota::{
+    http_client, now_unix, pkce_challenge, random_b64, with_db, REAUTH_MESSAGE,
+};
 use crate::daily_schedule::{self, ScheduleState};
 use crate::quota_accounts::{
-    arm_login_cancel, list_accounts, random_uuid, token_for, update_tokens, upsert_account, Provider,
-    QuotaAccountDto,
+    arm_login_cancel, list_accounts, random_uuid, token_for, update_tokens, upsert_account,
+    Provider, QuotaAccountDto,
 };
 use crate::DbState;
 
@@ -52,7 +54,10 @@ pub fn qoder_login_url(challenge: &str, nonce: &str, machine_id: &str) -> String
     .unwrap_or_default();
     url::Url::parse_with_params(
         &format!("{AUTH_BASE}/users/sign-in"),
-        &[("biz_variant", BIZ_VARIANT), ("oauth_callback", device.as_str())],
+        &[
+            ("biz_variant", BIZ_VARIANT),
+            ("oauth_callback", device.as_str()),
+        ],
     )
     .map(|u| u.to_string())
     .unwrap_or_default()
@@ -76,7 +81,8 @@ fn str_field<'a>(v: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
 fn num_field(v: &serde_json::Value, keys: &[&str]) -> Option<f64> {
     keys.iter().find_map(|k| {
         let x = v.get(*k)?;
-        x.as_f64().or_else(|| x.as_str().and_then(|s| s.trim().parse().ok()))
+        x.as_f64()
+            .or_else(|| x.as_str().and_then(|s| s.trim().parse().ok()))
     })
 }
 
@@ -130,7 +136,9 @@ pub fn parse_userinfo(body: &str) -> Option<(String, Option<String>)> {
     let v = unwrap_data(serde_json::from_str(body).ok()?);
     let id = ["id", "user_id", "uid"].iter().find_map(|k| {
         let x = v.get(*k)?;
-        x.as_str().map(str::to_string).or_else(|| x.as_i64().map(|n| n.to_string()))
+        x.as_str()
+            .map(str::to_string)
+            .or_else(|| x.as_i64().map(|n| n.to_string()))
     })?;
     let label = str_field(&v, &["email"])
         .filter(|s| s.contains('@'))
@@ -194,7 +202,10 @@ pub fn parse_usage(body: &str) -> Option<QoderUsage> {
         let url = str_field(e, &["detailUrl", "detail_url"])
             .filter(|u| u.starts_with("https://"))
             .map(str::to_string);
-        return Some(QoderUsage { enterprise_url: url, ..Default::default() });
+        return Some(QoderUsage {
+            enterprise_url: url,
+            ..Default::default()
+        });
     }
     let q = pick(&v, &["qoderUsage", "qoder_usage"]).filter(|x| x.is_object())?;
     let expires_at_ms = num_field(q, &["expiresAt", "expires_at"])
@@ -211,7 +222,15 @@ pub fn parse_usage(body: &str) -> Option<QoderUsage> {
         user: parse_quota(pick(q, &["userQuota", "user_quota"]), &["total"]),
         add_on: parse_quota(pick(q, &["addOnQuota", "add_on_quota"]), &["total"]),
         org: parse_quota(
-            pick(q, &["orgResourcePackage", "org_resource_package", "sharedQuota", "shared_quota"]),
+            pick(
+                q,
+                &[
+                    "orgResourcePackage",
+                    "org_resource_package",
+                    "sharedQuota",
+                    "shared_quota",
+                ],
+            ),
             &["cap", "total"],
         ),
         enterprise_url: None,
@@ -276,7 +295,13 @@ pub struct QoderClaimResult {
 
 impl QoderClaimResult {
     fn success() -> Self {
-        Self { ok: true, error_code: None, message: None, risk: false, needs_reauth: false }
+        Self {
+            ok: true,
+            error_code: None,
+            message: None,
+            risk: false,
+            needs_reauth: false,
+        }
     }
 
     fn fail(message: impl Into<String>) -> Self {
@@ -314,7 +339,13 @@ pub fn parse_claim_error(status: u16, body: &str) -> QoderClaimResult {
         "REDEMPTION_CODE_OUT_OF_STOCK" => "已领完".to_string(),
         other => format!("领取失败（{other}）"),
     };
-    QoderClaimResult { ok: false, error_code: Some(code), message: Some(message), risk, needs_reauth: false }
+    QoderClaimResult {
+        ok: false,
+        error_code: Some(code),
+        message: Some(message),
+        risk,
+        needs_reauth: false,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -390,7 +421,10 @@ enum RefreshError {
     Transient(String),
 }
 
-async fn refresh_tokens(client: &reqwest::Client, refresh: &str) -> Result<TokenPair, RefreshError> {
+async fn refresh_tokens(
+    client: &reqwest::Client,
+    refresh: &str,
+) -> Result<TokenPair, RefreshError> {
     let resp = client
         .post(format!("{OPENAPI_BASE}/api/v1/deviceToken/refresh"))
         .header("Accept", "application/json")
@@ -408,7 +442,8 @@ async fn refresh_tokens(client: &reqwest::Client, refresh: &str) -> Result<Token
         return Err(RefreshError::Transient(format!("续期返回 {status}")));
     }
     let body = resp.text().await.unwrap_or_default();
-    parse_refresh_response(&body, now_unix()).ok_or(RefreshError::Transient("续期响应解析失败".into()))
+    parse_refresh_response(&body, now_unix())
+        .ok_or(RefreshError::Transient("续期响应解析失败".into()))
 }
 
 /// 续期并写回；被拒时返回 `REAUTH_MESSAGE`。
@@ -481,7 +516,10 @@ async fn request_usage_and_campaigns(
     client: &reqwest::Client,
     token: &str,
 ) -> (Result<QoderUsage, UsageError>, Option<QoderCampaign>) {
-    tokio::join!(request_usage(client, token), request_campaigns(client, token))
+    tokio::join!(
+        request_usage(client, token),
+        request_campaigns(client, token)
+    )
 }
 
 /// 读出账号令牌，临近过期先续期；返回 (标签, access token, 刷新令牌, 是否刚续期)。
@@ -504,7 +542,10 @@ async fn usable_token(
 }
 
 #[tauri::command]
-pub async fn qoder_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Result<QoderQuotaDto, String> {
+pub async fn qoder_quota_fetch(
+    state: tauri::State<'_, DbState>,
+    id: i64,
+) -> Result<QoderQuotaDto, String> {
     let client = http_client()?;
     let (label, token, refresh, refreshed) = match usable_token(&state, &client, id).await {
         Ok(t) => t,
@@ -514,7 +555,9 @@ pub async fn qoder_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Res
     match request_usage_and_campaigns(&client, &token).await {
         (Ok(u), c) => Ok(QoderQuotaDto::ok(id, label, u, c)),
         (Err(UsageError::Other(m)), _) => Ok(QoderQuotaDto::err(id, label, m)),
-        (Err(UsageError::Unauthorized), _) if refreshed => Ok(QoderQuotaDto::err(id, label, REAUTH_MESSAGE)),
+        (Err(UsageError::Unauthorized), _) if refreshed => {
+            Ok(QoderQuotaDto::err(id, label, REAUTH_MESSAGE))
+        }
         (Err(UsageError::Unauthorized), _) => {
             let token = match refresh_and_store(&state, &client, id, &refresh).await {
                 Ok(t) => t,
@@ -535,11 +578,17 @@ enum ClaimOutcome {
 }
 
 async fn request_claim(client: &reqwest::Client, token: &str, campaign_id: &str) -> ClaimOutcome {
-    if campaign_id.is_empty() || !campaign_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if campaign_id.is_empty()
+        || !campaign_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return ClaimOutcome::Done(QoderClaimResult::fail("活动 ID 无效"));
     }
     let resp = client
-        .post(format!("{OPENAPI_BASE}/sash/api/v1/me/campaigns/{campaign_id}/claim"))
+        .post(format!(
+            "{OPENAPI_BASE}/sash/api/v1/me/campaigns/{campaign_id}/claim"
+        ))
         .header("Accept", "application/json")
         .header("Authorization", format!("Bearer {token}"))
         .header("Cosy-ClientType", CLIENT_TYPE)
@@ -563,7 +612,10 @@ async fn request_claim(client: &reqwest::Client, token: &str, campaign_id: &str)
     if resp.status().is_success() {
         return ClaimOutcome::Done(QoderClaimResult::success());
     }
-    ClaimOutcome::Done(parse_claim_error(status, &resp.text().await.unwrap_or_default()))
+    ClaimOutcome::Done(parse_claim_error(
+        status,
+        &resp.text().await.unwrap_or_default(),
+    ))
 }
 
 /// 用户点击时直调一次领取；不重试（风控拒绝时反复请求只会更糟），失败由前端回退到 Qoder 客户端。
@@ -605,8 +657,12 @@ pub async fn qoder_launch_app() -> Result<String, String> {
         tokio::task::spawn_blocking(|| {
             let from_registry = crate::app_launcher_commands::find_install_dir(QODER_APP_NAME)
                 .map(|dir| std::path::Path::new(&dir).join(QODER_EXE));
-            let default = std::env::var_os("LOCALAPPDATA")
-                .map(|d| std::path::PathBuf::from(d).join("Programs").join(QODER_APP_NAME).join(QODER_EXE));
+            let default = std::env::var_os("LOCALAPPDATA").map(|d| {
+                std::path::PathBuf::from(d)
+                    .join("Programs")
+                    .join(QODER_APP_NAME)
+                    .join(QODER_EXE)
+            });
             let exe = [from_registry, default]
                 .into_iter()
                 .flatten()
@@ -628,7 +684,11 @@ async fn poll_login(client: &reqwest::Client, nonce: &str, verifier: &str) -> To
         tokio::time::sleep(POLL_INTERVAL).await;
         let resp = client
             .get(format!("{OPENAPI_BASE}/api/v1/deviceToken/poll"))
-            .query(&[("nonce", nonce), ("verifier", verifier), ("challenge_method", "S256")])
+            .query(&[
+                ("nonce", nonce),
+                ("verifier", verifier),
+                ("challenge_method", "S256"),
+            ])
             .header("Accept", "application/json")
             .send()
             .await;
@@ -636,7 +696,8 @@ async fn poll_login(client: &reqwest::Client, nonce: &str, verifier: &str) -> To
         if !resp.status().is_success() {
             continue;
         }
-        if let Some(pair) = parse_poll_response(&resp.text().await.unwrap_or_default(), now_unix()) {
+        if let Some(pair) = parse_poll_response(&resp.text().await.unwrap_or_default(), now_unix())
+        {
             return pair;
         }
     }
@@ -658,13 +719,19 @@ async fn fetch_userinfo(client: &reqwest::Client, token: &str) -> Option<(String
 
 /// 打开 Qoder 登录页并轮询结果；取消走 `cursor_oauth_cancel`（共用取消槽）。
 #[tauri::command]
-pub async fn qoder_oauth_start(state: tauri::State<'_, DbState>) -> Result<QuotaAccountDto, String> {
+pub async fn qoder_oauth_start(
+    state: tauri::State<'_, DbState>,
+) -> Result<QuotaAccountDto, String> {
     let cancel_rx = arm_login_cancel();
     // 64 个 base64url 字符，都在 PKCE 的 unreserved 字符集内。
     let verifier = random_b64(48);
     let nonce = random_uuid();
     let machine_id = random_uuid();
-    crate::cloudflared_commands::open_in_browser(qoder_login_url(&pkce_challenge(&verifier), &nonce, &machine_id))?;
+    crate::cloudflared_commands::open_in_browser(qoder_login_url(
+        &pkce_challenge(&verifier),
+        &nonce,
+        &machine_id,
+    ))?;
 
     let client = http_client()?;
     let pair = tokio::select! {
@@ -672,10 +739,20 @@ pub async fn qoder_oauth_start(state: tauri::State<'_, DbState>) -> Result<Quota
         _ = cancel_rx => return Err("已取消授权".to_string()),
         _ = tokio::time::sleep(LOGIN_TIMEOUT) => return Err("授权超时（5 分钟内未完成登录）".to_string()),
     };
-    let (subject, label) = fetch_userinfo(&client, &pair.access).await.unwrap_or_default();
+    let (subject, label) = fetch_userinfo(&client, &pair.access)
+        .await
+        .unwrap_or_default();
 
     with_db(Arc::clone(&state.conn), move |c| {
-        let id = upsert_account(c, Provider::Qoder, &subject, label.as_deref(), &pair.access, &pair.refresh, now_unix())?;
+        let id = upsert_account(
+            c,
+            Provider::Qoder,
+            &subject,
+            label.as_deref(),
+            &pair.access,
+            &pair.refresh,
+            now_unix(),
+        )?;
         update_tokens(c, id, &pair.access, &pair.refresh, pair.expires_at)?;
         list_accounts(c, Some(Provider::Qoder))?
             .into_iter()
@@ -749,7 +826,10 @@ pub fn get_settings(conn: &Connection) -> Result<QoderSettings, String> {
     .map_err(|e| e.to_string())
 }
 
-pub fn update_settings(conn: &Connection, patch: &QoderSettingsPatch) -> Result<QoderSettings, String> {
+pub fn update_settings(
+    conn: &Connection,
+    patch: &QoderSettingsPatch,
+) -> Result<QoderSettings, String> {
     conn.execute(
         "UPDATE qoder_settings SET
             claim_enabled = COALESCE(?1, claim_enabled),
@@ -836,13 +916,15 @@ async fn claim_account_auto(
     let result = match request_claim(&client, &token, &campaign.campaign_id).await {
         ClaimOutcome::Done(r) => r,
         ClaimOutcome::Unauthorized if refreshed => QoderClaimResult::fail(REAUTH_MESSAGE),
-        ClaimOutcome::Unauthorized => match refresh_and_store(&state, &client, id, &refresh).await {
-            Ok(t) => match request_claim(&client, &t, &campaign.campaign_id).await {
-                ClaimOutcome::Done(r) => r,
-                ClaimOutcome::Unauthorized => QoderClaimResult::fail(REAUTH_MESSAGE),
-            },
-            Err(m) => QoderClaimResult::fail(m),
-        },
+        ClaimOutcome::Unauthorized => {
+            match refresh_and_store(&state, &client, id, &refresh).await {
+                Ok(t) => match request_claim(&client, &t, &campaign.campaign_id).await {
+                    ClaimOutcome::Done(r) => r,
+                    ClaimOutcome::Unauthorized => QoderClaimResult::fail(REAUTH_MESSAGE),
+                },
+                Err(m) => QoderClaimResult::fail(m),
+            }
+        }
     };
     QoderAutoClaimResult {
         id,
@@ -855,7 +937,9 @@ async fn claim_account_auto(
     }
 }
 
-async fn run_auto_claim_round(conn: Arc<Mutex<Connection>>) -> Result<Vec<QoderAutoClaimResult>, String> {
+async fn run_auto_claim_round(
+    conn: Arc<Mutex<Connection>>,
+) -> Result<Vec<QoderAutoClaimResult>, String> {
     let accounts = {
         let guard = conn.lock().map_err(|e| e.to_string())?;
         list_accounts(&guard, Some(Provider::Qoder))?
@@ -872,7 +956,9 @@ async fn run_auto_claim_round(conn: Arc<Mutex<Connection>>) -> Result<Vec<QoderA
 
 /// 手动「领取全部」：对每个账号查活动并尝试领取（风控失败不弹客户端）。
 #[tauri::command]
-pub async fn qoder_claim_all(state: tauri::State<'_, DbState>) -> Result<Vec<QoderAutoClaimResult>, String> {
+pub async fn qoder_claim_all(
+    state: tauri::State<'_, DbState>,
+) -> Result<Vec<QoderAutoClaimResult>, String> {
     run_auto_claim_round(Arc::clone(&state.conn)).await
 }
 
@@ -955,8 +1041,19 @@ mod tests {
 
     #[test]
     fn poll_response_needs_both_tokens() {
-        let p = parse_poll_response(r#"{"token":"a","refresh_token":"r","expires_in":7200}"#, 100).unwrap();
-        assert_eq!(p, TokenPair { access: "a".into(), refresh: "r".into(), expires_at: 7300 });
+        let p = parse_poll_response(
+            r#"{"token":"a","refresh_token":"r","expires_in":7200}"#,
+            100,
+        )
+        .unwrap();
+        assert_eq!(
+            p,
+            TokenPair {
+                access: "a".into(),
+                refresh: "r".into(),
+                expires_at: 7300
+            }
+        );
         assert!(parse_poll_response(r#"{"token":"a"}"#, 0).is_none());
         assert!(parse_poll_response("", 0).is_none());
         let d = parse_poll_response(r#"{"token":"a","refresh_token":"r"}"#, 10).unwrap();
@@ -973,7 +1070,12 @@ mod tests {
         assert_eq!(p.access, "d");
         assert_eq!(p.refresh, "r2");
         assert_eq!(p.expires_at, 1_791_619_200);
-        assert_eq!(parse_refresh_response(r#"{"token":"t","refresh_token":"r"}"#, 0).unwrap().access, "t");
+        assert_eq!(
+            parse_refresh_response(r#"{"token":"t","refresh_token":"r"}"#, 0)
+                .unwrap()
+                .access,
+            "t"
+        );
     }
 
     #[test]
@@ -982,7 +1084,10 @@ mod tests {
             parse_userinfo(r#"{"data":{"uid":42,"name":"n","email":"a@b.cn"}}"#),
             Some(("42".into(), Some("a@b.cn".into())))
         );
-        assert_eq!(parse_userinfo(r#"{"id":"u1","name":"Neo"}"#), Some(("u1".into(), Some("Neo".into()))));
+        assert_eq!(
+            parse_userinfo(r#"{"id":"u1","name":"Neo"}"#),
+            Some(("u1".into(), Some("Neo".into())))
+        );
         assert!(parse_userinfo(r#"{"name":"x"}"#).is_none());
     }
 
@@ -993,7 +1098,10 @@ mod tests {
         assert_eq!(u.user_type.as_deref(), Some("pro"));
         assert_eq!(u.expires_at_ms, Some(1_793_609_325_000));
         let q = u.user.unwrap();
-        assert_eq!((q.total, q.used, q.remaining, q.pct), (2000.0, 500.0, 1500.0, 25.0));
+        assert_eq!(
+            (q.total, q.used, q.remaining, q.pct),
+            (2000.0, 500.0, 1500.0, 25.0)
+        );
         assert_eq!(u.add_on.unwrap().remaining, 300.0);
         assert!(u.org.is_none());
         assert!(u.enterprise_url.is_none());
@@ -1022,7 +1130,10 @@ mod tests {
     #[test]
     fn usage_enterprise_only_keeps_https_link() {
         let u = parse_usage(r#"{"displayMode":"enterprise","enterpriseUsage":{"openMode":"externalBrowser","detailUrl":"https://e.qoder.cn/usage"}}"#).unwrap();
-        assert_eq!(u.enterprise_url.as_deref(), Some("https://e.qoder.cn/usage"));
+        assert_eq!(
+            u.enterprise_url.as_deref(),
+            Some("https://e.qoder.cn/usage")
+        );
         assert!(u.user.is_none());
         let deep = parse_usage(r#"{"displayMode":"enterprise","enterpriseUsage":{"openMode":"systemDeepLink","detailUrl":"dingtalk://x"}}"#).unwrap();
         assert!(deep.enterprise_url.is_none());
@@ -1040,7 +1151,13 @@ mod tests {
         let c = parse_campaigns(CAMPAIGNS).unwrap();
         assert_eq!(
             c,
-            QoderCampaign { campaign_id: "c1".into(), claimable: true, amount: 100.0, end_at: 1_791_686_340, validity_days: Some(30) }
+            QoderCampaign {
+                campaign_id: "c1".into(),
+                claimable: true,
+                amount: 100.0,
+                end_at: 1_791_686_340,
+                validity_days: Some(30)
+            }
         );
     }
 

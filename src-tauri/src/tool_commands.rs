@@ -166,8 +166,8 @@ pub async fn copy_to_clipboard(text: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn read_clipboard() -> Result<String, String> {
     tokio::task::spawn_blocking(|| {
-        let mut clipboard = arboard::Clipboard::new()
-            .map_err(|e| format!("打开剪贴板失败: {e}"))?;
+        let mut clipboard =
+            arboard::Clipboard::new().map_err(|e| format!("打开剪贴板失败: {e}"))?;
         clipboard
             .get_text()
             .map(|s| s.trim_end_matches(['\r', '\n']).to_string())
@@ -485,8 +485,7 @@ fn read_text_file_sync(path: String) -> Result<String, String> {
     let file = std::fs::File::open(&path).map_err(|e| format!("读取失败: {e}"))?;
     let mut reader = std::io::Read::take(file, MAX_SOURCE_BYTES);
     let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut reader, &mut buf)
-        .map_err(|e| format!("读取失败: {e}"))?;
+    std::io::Read::read_to_end(&mut reader, &mut buf).map_err(|e| format!("读取失败: {e}"))?;
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -506,9 +505,15 @@ fn pick_source_file_sync(title: Option<String>) -> Result<String, String> {
         .set_title(title.as_deref().unwrap_or("选择源文件"))
         .add_filter(
             "Source",
-            &["ts", "tsx", "js", "jsx", "mjs", "cjs", "rs", "py", "go", "java", "cs", "cpp", "c", "h"],
+            &[
+                "ts", "tsx", "js", "jsx", "mjs", "cjs", "rs", "py", "go", "java", "cs", "cpp", "c",
+                "h",
+            ],
         )
-        .add_filter("文档", &["docx", "pdf", "xlsx", "xls", "csv", "tsv", "md", "txt"])
+        .add_filter(
+            "文档",
+            &["docx", "pdf", "xlsx", "xls", "csv", "tsv", "md", "txt"],
+        )
         .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif"])
         .add_filter("所有文件", &["*"])
         .pick_file()

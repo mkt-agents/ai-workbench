@@ -122,7 +122,10 @@ pub fn parse_usage(body: &str) -> Option<Vec<ClaudeWindow>> {
     Some(windows)
 }
 
-async fn request_usage(client: &reqwest::Client, access: &str) -> Result<Vec<ClaudeWindow>, String> {
+async fn request_usage(
+    client: &reqwest::Client,
+    access: &str,
+) -> Result<Vec<ClaudeWindow>, String> {
     let resp = client
         .get(USAGE_URL)
         .header("Authorization", format!("Bearer {access}"))
@@ -138,10 +141,14 @@ async fn request_usage(client: &reqwest::Client, access: &str) -> Result<Vec<Cla
     if !(200..300).contains(&status) {
         return Err(format!("上游返回 {status}"));
     }
-    parse_usage(&resp.text().await.unwrap_or_default()).ok_or_else(|| "用量响应解析失败".to_string())
+    parse_usage(&resp.text().await.unwrap_or_default())
+        .ok_or_else(|| "用量响应解析失败".to_string())
 }
 
-async fn refresh_access(client: &reqwest::Client, refresh: &str) -> Result<(String, String, i64), String> {
+async fn refresh_access(
+    client: &reqwest::Client,
+    refresh: &str,
+) -> Result<(String, String, i64), String> {
     if refresh.is_empty() {
         return Err(INVALID_TOKEN.to_string());
     }
@@ -177,15 +184,20 @@ async fn refresh_access(client: &reqwest::Client, refresh: &str) -> Result<(Stri
         .and_then(|v| v.as_str())
         .unwrap_or(refresh)
         .to_string();
-    let expires_in = body.get("expires_in").and_then(|v| v.as_i64()).unwrap_or(3600);
+    let expires_in = body
+        .get("expires_in")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(3600);
     Ok((access, refresh_new, now_unix() + expires_in))
 }
 
 fn read_local_oauth() -> Result<ClaudeOauthBlock, String> {
-    let path = credentials_path().ok_or_else(|| "未找到本机 Claude Code 凭证（~/.claude/credentials.json）".to_string())?;
+    let path = credentials_path()
+        .ok_or_else(|| "未找到本机 Claude Code 凭证（~/.claude/credentials.json）".to_string())?;
     let text = std::fs::read_to_string(&path).map_err(|e| format!("读取凭证失败: {e}"))?;
     // 文件字段是 camelCase；也兼容部分蛇形导出。
-    let root: Value = serde_json::from_str(&text).map_err(|_| "凭证文件不是合法 JSON".to_string())?;
+    let root: Value =
+        serde_json::from_str(&text).map_err(|_| "凭证文件不是合法 JSON".to_string())?;
     let block = root
         .get("claudeAiOauth")
         .or_else(|| root.get("claude_ai_oauth"))
@@ -223,7 +235,9 @@ fn read_local_oauth() -> Result<ClaudeOauthBlock, String> {
 
 /// 从本机 Claude Code 凭证导入（验证用量接口通过才入库）。
 #[tauri::command]
-pub async fn claude_import_local(state: tauri::State<'_, DbState>) -> Result<QuotaAccountDto, String> {
+pub async fn claude_import_local(
+    state: tauri::State<'_, DbState>,
+) -> Result<QuotaAccountDto, String> {
     let oauth = read_local_oauth()?;
     let client = http_client()?;
     let mut access = oauth.access_token.clone();
@@ -304,7 +318,10 @@ pub async fn claude_add_token(
 }
 
 #[tauri::command]
-pub async fn claude_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Result<ClaudeQuotaDto, String> {
+pub async fn claude_quota_fetch(
+    state: tauri::State<'_, DbState>,
+    id: i64,
+) -> Result<ClaudeQuotaDto, String> {
     let stored = match token_for(Arc::clone(&state.conn), id, Provider::Claude).await {
         Ok(t) => t,
         Err(m) => return Ok(ClaudeQuotaDto::err(id, None, m)),

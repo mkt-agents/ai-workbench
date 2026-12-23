@@ -345,7 +345,12 @@ fn http_client(timeout: Duration) -> Result<reqwest::Client, WorkbenchError> {
         .timeout(timeout)
         .user_agent("ai-workbench")
         .build()
-        .map_err(|e| err_code(ErrorCode::InternalError, format!("初始化网络客户端失败: {}", e)))
+        .map_err(|e| {
+            err_code(
+                ErrorCode::InternalError,
+                format!("初始化网络客户端失败: {}", e),
+            )
+        })
 }
 
 /// 取一个 release 详情。`Err(原因)` 同时覆盖"网络废了"与"答了但没这个 release"，
@@ -363,7 +368,10 @@ async fn fetch_release(url: &str) -> Result<GhRelease, String> {
     if !status.is_success() {
         return Err(format!("HTTP {}", status.as_u16()));
     }
-    let text = resp.text().await.map_err(|e| format!("读取响应失败: {}", e))?;
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取响应失败: {}", e))?;
     serde_json::from_str::<GhRelease>(&text).map_err(|e| format!("解析 release 失败: {}", e))
 }
 
@@ -534,9 +542,13 @@ pub async fn update_download(
     url: String,
     window: tauri::Window,
 ) -> Result<DownloadedInstaller, WorkbenchError> {
-    download_installer(&request_id, &url, &mut |stage, percent, downloaded, total| {
-        emit_progress(&window, stage, percent, downloaded, total)
-    })
+    download_installer(
+        &request_id,
+        &url,
+        &mut |stage, percent, downloaded, total| {
+            emit_progress(&window, stage, percent, downloaded, total)
+        },
+    )
     .await
 }
 
@@ -595,12 +607,7 @@ async fn download_installer_to(
         .get(url)
         .send()
         .await
-        .map_err(|e| {
-            err_code(
-                ErrorCode::UpdateDownloadFailed,
-                format!("连接失败: {}", e),
-            )
-        })?;
+        .map_err(|e| err_code(ErrorCode::UpdateDownloadFailed, format!("连接失败: {}", e)))?;
     if !resp.status().is_success() {
         return Err(err_code(
             ErrorCode::UpdateDownloadFailed,
@@ -633,8 +640,10 @@ async fn download_installer_to(
                         downloaded += chunk.len() as u64;
                         if downloaded - reported >= 1_048_576 {
                             reported = downloaded;
-                            let percent =
-                                (downloaded * 100).checked_div(total).map(|p| p.min(99) as u8).unwrap_or(0);
+                            let percent = (downloaded * 100)
+                                .checked_div(total)
+                                .map(|p| p.min(99) as u8)
+                                .unwrap_or(0);
                             on_progress("download", percent, downloaded, total);
                         }
                         None
@@ -658,7 +667,10 @@ async fn download_installer_to(
     if let Err(e) = file.flush().await {
         drop(file);
         let _ = fs::remove_file(&tmp_path);
-        return Err(err_code(ErrorCode::InternalError, format!("写入失败: {}", e)));
+        return Err(err_code(
+            ErrorCode::InternalError,
+            format!("写入失败: {}", e),
+        ));
     }
     drop(file);
 
@@ -675,10 +687,11 @@ async fn download_installer_to(
         ));
     }
     on_progress("verify", 99, downloaded, downloaded);
-    fs::rename(&tmp_path, &final_path).map_err(|e| {
-        err_code(ErrorCode::InternalError, format!("保存安装包失败: {}", e))
-    })?;
-    let size = fs::metadata(&final_path).map(|m| m.len()).unwrap_or(downloaded);
+    fs::rename(&tmp_path, &final_path)
+        .map_err(|e| err_code(ErrorCode::InternalError, format!("保存安装包失败: {}", e)))?;
+    let size = fs::metadata(&final_path)
+        .map(|m| m.len())
+        .unwrap_or(downloaded);
     on_progress("verify", 100, size, size);
     Ok(DownloadedInstaller {
         path: final_path.to_string_lossy().to_string(),
@@ -705,12 +718,21 @@ pub fn update_install(path: String, app: tauri::AppHandle) -> Result<(), Workben
         })
         .unwrap_or(false);
     if !kind_ok {
-        return Err(err_code(ErrorCode::InvalidInput, "只支持 .exe / .msi 安装包"));
+        return Err(err_code(
+            ErrorCode::InvalidInput,
+            "只支持 .exe / .msi 安装包",
+        ));
     }
 
     let script = watchdog_script(installer, std::process::id(), WATCHDOG_MAX_POLLS);
     hidden_cmd("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -761,7 +783,10 @@ mod tests {
     #[test]
     fn source_archives_are_not_picked_as_installers() {
         let assets = vec![
-            asset("source-code.tar.gz", "https://codeload.github.com/x/y/tar.gz/v1"),
+            asset(
+                "source-code.tar.gz",
+                "https://codeload.github.com/x/y/tar.gz/v1",
+            ),
             asset("AI.Workbench_x64_en-US.msi", MSI_URL),
         ];
         assert!(pick_setup_asset(&assets).is_none());
@@ -783,7 +808,9 @@ mod tests {
             .as_deref(),
             Some("0.2.14")
         );
-        assert!(tag_from_releases_url("https://github.com/mkt-agents/ai-workbench/releases").is_none());
+        assert!(
+            tag_from_releases_url("https://github.com/mkt-agents/ai-workbench/releases").is_none()
+        );
     }
 
     #[test]
@@ -792,9 +819,15 @@ mod tests {
         assert!(asset_url_allowed(
             "https://objects.githubusercontent.com/x/AI.Workbench_x64-setup.exe"
         ));
-        assert!(!asset_url_allowed(&SETUP_URL.replace("https://", "http://")));
-        assert!(!asset_url_allowed("https://evil.com/github.com/AI-x64-setup.exe"));
-        assert!(!asset_url_allowed("https://github.com.evil.com/a-setup.exe"));
+        assert!(!asset_url_allowed(
+            &SETUP_URL.replace("https://", "http://")
+        ));
+        assert!(!asset_url_allowed(
+            "https://evil.com/github.com/AI-x64-setup.exe"
+        ));
+        assert!(!asset_url_allowed(
+            "https://github.com.evil.com/a-setup.exe"
+        ));
         assert!(!asset_url_allowed("not-a-url"));
     }
 
@@ -846,10 +879,7 @@ mod tests {
     #[test]
     fn unclosed_markdown_image_is_kept_as_text() {
         assert_eq!(strip_markdown_images("a ![未闭合"), "a ![未闭合");
-        assert_eq!(
-            strip_markdown_images("x ![alt](u.png) y"),
-            "x  y"
-        );
+        assert_eq!(strip_markdown_images("x ![alt](u.png) y"), "x  y");
     }
 
     #[test]
@@ -893,7 +923,13 @@ mod tests {
              | Where-Object DisplayName -like 'AI Workbench*' | Select-Object -First 1; \
              if ($e) { '{0}|{1}' -f $e.InstallLocation.Trim('\\\"'), $e.DisplayVersion }";
         let out = hidden_cmd("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", probe])
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                probe,
+            ])
             .output()
             .ok()?;
         let line = String::from_utf8_lossy(&out.stdout)
@@ -924,9 +960,14 @@ mod tests {
         assert_eq!(info.version, wanted, "应取到请求的版本: {}", info.version);
         let url = info.setup_url.clone().expect("应带 setup.exe 资产");
         let dir = std::env::temp_dir().join("aiwb-update-audit-install");
-        let file = download_installer_to("audit-install", &url, Some(dir.clone()), &mut |_, _, _, _| {})
-            .await
-            .expect("真实下载应成功");
+        let file = download_installer_to(
+            "audit-install",
+            &url,
+            Some(dir.clone()),
+            &mut |_, _, _, _| {},
+        )
+        .await
+        .expect("真实下载应成功");
         assert!(file.path.to_ascii_lowercase().ends_with("-setup.exe"));
 
         let (dir_installed, version_before) =
@@ -945,7 +986,13 @@ mod tests {
             .unwrap_or(u32::MAX);
         let script = watchdog_script(Path::new(&file.path), wait_pid, 2400);
         let status = hidden_cmd("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &script,
+            ])
             .status()
             .expect("powershell 应能启动");
         assert!(status.success(), "看门狗应正常退出");
@@ -991,12 +1038,19 @@ mod tests {
 
     #[test]
     fn msi_fallback_goes_through_msiexec_not_the_file_itself() {
-        let script = watchdog_script(Path::new(r"C:\updates\AI Workbench_0.2.9_x64_en-US.msi"), 77, WATCHDOG_MAX_POLLS);
+        let script = watchdog_script(
+            Path::new(r"C:\updates\AI Workbench_0.2.9_x64_en-US.msi"),
+            77,
+            WATCHDOG_MAX_POLLS,
+        );
         assert!(script.contains("-FilePath 'msiexec.exe'"));
-        assert!(script.contains(r#"-ArgumentList '/i', 'C:\updates\AI Workbench_0.2.9_x64_en-US.msi', '/qb'"#));
+        assert!(script.contains(
+            r#"-ArgumentList '/i', 'C:\updates\AI Workbench_0.2.9_x64_en-US.msi', '/qb'"#
+        ));
         assert!(!script.contains("'/S'"));
         // 回落仍然是那个 .msi（双击走安装向导）
-        assert!(script.contains("Start-Process -FilePath 'C:\\updates\\AI Workbench_0.2.9_x64_en-US.msi' }"));
+        assert!(script
+            .contains("Start-Process -FilePath 'C:\\updates\\AI Workbench_0.2.9_x64_en-US.msi' }"));
         // MSI 静默成功后同样拉起新版
         assert!(script.ends_with(&format!("else {{ {RELAUNCH_SNIPPET} }}")));
     }
@@ -1025,7 +1079,10 @@ mod tests {
             tag_name: Some("v9".to_string()),
             html_url: None,
             body: None,
-            assets: vec![asset("bad-setup.exe", "http://github.com/x/y/bad-setup.exe")],
+            assets: vec![asset(
+                "bad-setup.exe",
+                "http://github.com/x/y/bad-setup.exe",
+            )],
         });
         assert!(info.setup_url.is_none());
         assert!(info.notes.is_none());
@@ -1060,7 +1117,11 @@ mod tests {
             let notes = info.notes.clone().expect("线上 release 写了更新说明");
             assert!(notes.contains('v') || notes.contains('-'), "正文应有内容");
             assert_eq!(info.version, wanted, "应取到请求的那个版本");
-            assert!(info.setup_size > 1_000_000, "setup 应有正常体积: {}", info.setup_size);
+            assert!(
+                info.setup_size > 1_000_000,
+                "setup 应有正常体积: {}",
+                info.setup_size
+            );
         }
         let url = info.setup_url.clone().expect("应拿到 setup.exe 直链");
         assert!(asset_url_allowed(&url));
@@ -1087,7 +1148,11 @@ mod tests {
         }
         assert_eq!(file.size, on_disk);
         assert!(on_disk > 1_000_000, "安装包应有正常体积: {}", on_disk);
-        assert!(file.path.ends_with("-setup.exe"), "命名应保留资产名: {}", file.path);
+        assert!(
+            file.path.ends_with("-setup.exe"),
+            "命名应保留资产名: {}",
+            file.path
+        );
         assert!(
             stages.iter().any(|(s, ..)| s == "verify"),
             "应发出 verify 阶段事件"
@@ -1098,17 +1163,26 @@ mod tests {
             .filter(|(s, ..)| s == "download")
             .map(|(_, p, ..)| *p)
             .collect();
-        assert!(percents.windows(2).all(|w| w[0] <= w[1]), "百分比倒退: {:?}", percents);
+        assert!(
+            percents.windows(2).all(|w| w[0] <= w[1]),
+            "百分比倒退: {:?}",
+            percents
+        );
         assert!(
             stages
                 .iter()
-                .all(|(s, _, downloaded, total)| s != "download" || *downloaded <= *total.max(&file.size)),
+                .all(|(s, _, downloaded, total)| s != "download"
+                    || *downloaded <= *total.max(&file.size)),
             "上报字节数不应超过总大小: {:?}",
             stages
         );
         // 没有留下 .part 半成品
         assert!(fs::read_dir(&dir)
-            .map(|rd| rd.flatten().filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("part")).count() == 0)
+            .map(|rd| rd
+                .flatten()
+                .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("part"))
+                .count()
+                == 0)
             .unwrap_or(true));
 
         let _ = fs::remove_dir_all(&dir);

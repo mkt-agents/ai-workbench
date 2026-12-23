@@ -107,7 +107,11 @@ pub fn set_account_tag(conn: &Connection, id: i64, tag: Option<String>) -> Resul
     let n = conn
         .execute(
             "UPDATE codebuddy_accounts SET tag = ?2, updated_at = ?3 WHERE id = ?1",
-            params![id, normalize_tag(tag), crate::codebuddy::credential::now_unix() * 1000],
+            params![
+                id,
+                normalize_tag(tag),
+                crate::codebuddy::credential::now_unix() * 1000
+            ],
         )
         .map_err(|e| e.to_string())?;
     if n == 0 {
@@ -126,7 +130,11 @@ pub fn list_accounts(conn: &Connection) -> Result<Vec<WbAccountDto>, String> {
     rows
 }
 
-pub fn insert_account(conn: &Connection, input: &AddAccountInput, now_ms: i64) -> Result<i64, String> {
+pub fn insert_account(
+    conn: &Connection,
+    input: &AddAccountInput,
+    now_ms: i64,
+) -> Result<i64, String> {
     let kind = CredentialKind::parse(&input.credential_type);
     let raw = input.credential_raw.trim();
     if raw.is_empty() {
@@ -180,7 +188,8 @@ pub fn update_account(conn: &Connection, id: i64, patch: &AccountPatch) -> Resul
         sets.join(", ")
     );
     let refs: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|v| v.as_ref()).collect();
-    conn.execute(&sql, refs.as_slice()).map_err(|e| e.to_string())?;
+    conn.execute(&sql, refs.as_slice())
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -349,11 +358,16 @@ fn probe_outcome(code: u16, self_expired: bool) -> (&'static str, Option<String>
     }
     if matches!(code, 401 | 403) {
         return if self_expired {
-            ("expired", Some(format!("上游返回 HTTP {code}，且凭证已到期")))
+            (
+                "expired",
+                Some(format!("上游返回 HTTP {code}，且凭证已到期")),
+            )
         } else {
             (
                 "unverified",
-                Some(format!("上游返回 HTTP {code}：凭证本身未到期，更可能是探测端点或凭证类型不匹配")),
+                Some(format!(
+                    "上游返回 HTTP {code}：凭证本身未到期，更可能是探测端点或凭证类型不匹配"
+                )),
             )
         };
     }
@@ -365,7 +379,9 @@ fn probe_outcome(code: u16, self_expired: bool) -> (&'static str, Option<String>
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn wb_list_accounts(state: tauri::State<'_, DbState>) -> Result<Vec<WbAccountDto>, String> {
+pub async fn wb_list_accounts(
+    state: tauri::State<'_, DbState>,
+) -> Result<Vec<WbAccountDto>, String> {
     let conn = std::sync::Arc::clone(&state.conn);
     tokio::task::spawn_blocking(move || {
         let guard = conn.lock().map_err(|e| e.to_string())?;
@@ -458,7 +474,10 @@ pub async fn wb_refresh_account_credential(
 /// the row status. HTTP runs on the async side so the connection lock is only
 /// held for the two short reads/writes around it.
 #[tauri::command]
-pub async fn wb_probe_account(state: tauri::State<'_, DbState>, id: i64) -> Result<ProbeResult, String> {
+pub async fn wb_probe_account(
+    state: tauri::State<'_, DbState>,
+    id: i64,
+) -> Result<ProbeResult, String> {
     let conn = std::sync::Arc::clone(&state.conn);
     // Everything the async half needs is owned (cloned out of the guard): a
     // borrowed MutexGuard would drag the lock across the await and make the
@@ -473,7 +492,10 @@ pub async fn wb_probe_account(state: tauri::State<'_, DbState>, id: i64) -> Resu
         let profile = load_profile(&guard).unwrap_or(None);
         match probe_plan(profile.as_ref(), &parsed) {
             Ok(req) => Plan::Ready(req, parsed.exp_unix),
-            Err(reason) => Plan::NoProbe { reason, expired: parsed.is_expired(credential::now_unix()) },
+            Err(reason) => Plan::NoProbe {
+                reason,
+                expired: parsed.is_expired(credential::now_unix()),
+            },
         }
     };
     let (request, exp_from_credential) = match plan {
@@ -482,7 +504,12 @@ pub async fn wb_probe_account(state: tauri::State<'_, DbState>, id: i64) -> Resu
             // Cannot probe (protocol not configured yet) — record why without
             // flipping an otherwise-plausible account to expired.
             let status = if expired { "expired" } else { "unverified" };
-            return Ok(ProbeResult { ok: false, exp_unix: None, status: status.to_string(), reason: Some(reason) });
+            return Ok(ProbeResult {
+                ok: false,
+                exp_unix: None,
+                status: status.to_string(),
+                reason: Some(reason),
+            });
         }
     };
 
@@ -516,7 +543,12 @@ pub async fn wb_probe_account(state: tauri::State<'_, DbState>, id: i64) -> Resu
     .await
     .map_err(|e| format!("写入失败: {}", e))??;
 
-    Ok(ProbeResult { ok: status == "active", exp_unix: exp, status, reason })
+    Ok(ProbeResult {
+        ok: status == "active",
+        exp_unix: exp,
+        status,
+        reason,
+    })
 }
 
 /// Best-effort: some probe endpoints echo the token expiry in their JSON body.
@@ -563,13 +595,13 @@ pub(crate) async fn execute_outbound(
             request
                 .headers
                 .iter()
-                .filter_map(|(k, v)| {
-                    Some((k.parse().ok()?, v.parse().ok()?))
-                })
+                .filter_map(|(k, v)| Some((k.parse().ok()?, v.parse().ok()?)))
                 .collect::<reqwest::header::HeaderMap>(),
         );
     if let Some(body) = &request.body {
-        req = req.header("content-type", "application/json").body(body.clone());
+        req = req
+            .header("content-type", "application/json")
+            .body(body.clone());
     }
     req.send().await
 }
@@ -663,9 +695,15 @@ mod tests {
         assert_eq!(s.checkin_time, "09:30");
         // 新装即带可用协议，登录窗 / 签到 / 积分开箱可用。
         let profile = load_profile(&conn).unwrap().expect("默认协议应已写入");
-        assert!(profile.login_url.starts_with("https://www.codebuddy.cn/login/"));
+        assert!(profile
+            .login_url
+            .starts_with("https://www.codebuddy.cn/login/"));
         assert!(profile.credential_probe.is_some());
-        assert!(profile.checkin.is_some() && profile.checkin_status.is_some() && profile.credit_summary.is_some());
+        assert!(
+            profile.checkin.is_some()
+                && profile.checkin_status.is_some()
+                && profile.credit_summary.is_some()
+        );
         let json = s.adapter_json.unwrap();
         assert!(!json.contains("eyJ"), "默认协议里不能混进真实 token");
     }
@@ -674,11 +712,28 @@ mod tests {
     fn schema_keeps_user_profile_and_refills_cleared_one() {
         let conn = mem_conn();
         let custom = r#"{ "loginUrl": "https://x.test/login" }"#;
-        update_settings(&conn, &WbSettingsPatch { adapter_json: Some(custom.into()), ..Default::default() }).unwrap();
+        update_settings(
+            &conn,
+            &WbSettingsPatch {
+                adapter_json: Some(custom.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         crate::codebuddy::ensure_schema(&conn).unwrap();
-        assert_eq!(get_settings(&conn).unwrap().adapter_json.as_deref(), Some(custom));
+        assert_eq!(
+            get_settings(&conn).unwrap().adapter_json.as_deref(),
+            Some(custom)
+        );
 
-        update_settings(&conn, &WbSettingsPatch { adapter_json: Some("  ".into()), ..Default::default() }).unwrap();
+        update_settings(
+            &conn,
+            &WbSettingsPatch {
+                adapter_json: Some("  ".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         crate::codebuddy::ensure_schema(&conn).unwrap();
         assert_eq!(
             get_settings(&conn).unwrap().adapter_json.as_deref(),
@@ -691,7 +746,10 @@ mod tests {
         let conn = mem_conn();
         update_settings(
             &conn,
-            &WbSettingsPatch { checkin_time: Some("10:00".into()), ..Default::default() },
+            &WbSettingsPatch {
+                checkin_time: Some("10:00".into()),
+                ..Default::default()
+            },
         )
         .unwrap();
         let s = get_settings(&conn).unwrap();
@@ -713,9 +771,15 @@ mod tests {
     #[test]
     fn insert_rejects_empty_label_or_credential() {
         let conn = mem_conn();
-        let bad = AddAccountInput { label: "  ".into(), ..input("tok") };
+        let bad = AddAccountInput {
+            label: "  ".into(),
+            ..input("tok")
+        };
         assert!(insert_account(&conn, &bad, 1).is_err());
-        let bad2 = AddAccountInput { credential_raw: "".into(), ..input("tok") };
+        let bad2 = AddAccountInput {
+            credential_raw: "".into(),
+            ..input("tok")
+        };
         assert!(insert_account(&conn, &bad2, 1).is_err());
     }
 
@@ -726,7 +790,11 @@ mod tests {
         update_account(
             &conn,
             id,
-            &AccountPatch { label: Some("改名".into()), enabled: Some(false), ..Default::default() },
+            &AccountPatch {
+                label: Some("改名".into()),
+                enabled: Some(false),
+                ..Default::default()
+            },
         )
         .unwrap();
         let row = &list_accounts(&conn).unwrap()[0];
@@ -769,7 +837,9 @@ mod tests {
     #[test]
     fn probe_plan_requires_profile_and_endpoint() {
         let parsed = ParsedCredential::parse(CredentialKind::Token, "tok");
-        assert!(probe_plan(None, &parsed).unwrap_err().contains("未配置协议"));
+        assert!(probe_plan(None, &parsed)
+            .unwrap_err()
+            .contains("未配置协议"));
         let empty = UpstreamProfile {
             login_url: String::new(),
             credential_probe: None,
@@ -778,7 +848,9 @@ mod tests {
             models: None,
             ..Default::default()
         };
-        assert!(probe_plan(Some(&empty), &parsed).unwrap_err().contains("credentialProbe"));
+        assert!(probe_plan(Some(&empty), &parsed)
+            .unwrap_err()
+            .contains("credentialProbe"));
     }
 
     #[test]
@@ -844,7 +916,10 @@ mod tests {
 
     #[test]
     fn body_exp_reads_nested_and_flat_with_millis_normalisation() {
-        assert_eq!(body_exp_unix(r#"{"data":{"expireTime":1800000000000}}"#), Some(1_800_000_000));
+        assert_eq!(
+            body_exp_unix(r#"{"data":{"expireTime":1800000000000}}"#),
+            Some(1_800_000_000)
+        );
         assert_eq!(body_exp_unix(r#"{"exp":1800000000}"#), Some(1_800_000_000));
         assert_eq!(body_exp_unix("not json"), None);
     }

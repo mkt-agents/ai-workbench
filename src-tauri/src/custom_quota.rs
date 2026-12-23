@@ -24,7 +24,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::codex_quota::{http_client, now_unix, with_db};
-use crate::quota_accounts::{mask_api_key, token_for, upsert_account_at, Provider, QuotaAccountDto};
+use crate::quota_accounts::{
+    mask_api_key, token_for, upsert_account_at, Provider, QuotaAccountDto,
+};
 use crate::DbState;
 
 const INVALID_KEY: &str = "API Key 无效或已失效，请检查后重试";
@@ -131,8 +133,16 @@ pub fn normalize_base(raw: &str) -> Result<BaseUrls, String> {
     } else {
         format!("{base}/v1")
     };
-    let root = base.strip_suffix("/v1").unwrap_or(base.as_str()).to_string();
-    Ok(BaseUrls { base, v1, root, host })
+    let root = base
+        .strip_suffix("/v1")
+        .unwrap_or(base.as_str())
+        .to_string();
+    Ok(BaseUrls {
+        base,
+        v1,
+        root,
+        host,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -256,7 +266,10 @@ pub fn parse_gateway_usage(body: &str) -> Option<GatewayUsage> {
     // 关键字段：`remaining` 一直有，`balance` 是 2026-02 起余额模式新增的显式字段。
     let remaining = num_field(root, &["remaining", "balance"])?;
     Some(GatewayUsage {
-        valid: root.get("isValid").and_then(|x| x.as_bool()).unwrap_or(true),
+        valid: root
+            .get("isValid")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(true),
         currency: root
             .get("unit")
             .and_then(|x| x.as_str())
@@ -267,7 +280,9 @@ pub fn parse_gateway_usage(body: &str) -> Option<GatewayUsage> {
             .and_then(|x| x.as_str())
             .map(str::trim)
             // 余额模式的 planName 固定是「钱包余额」，不是套餐名
-            .filter(|s| !s.is_empty() && !matches!(*s, "钱包余额" | "余额" | "Balance" | "Wallet Balance"))
+            .filter(|s| {
+                !s.is_empty() && !matches!(*s, "钱包余额" | "余额" | "Balance" | "Wallet Balance")
+            })
             .map(str::to_string),
         total_cost: root
             .pointer("/usage/total/cost")
@@ -296,8 +311,8 @@ pub fn parse_credit_grants(body: &str) -> Option<CreditGrants> {
     }
     let granted = num_field(&v, &["total_granted"]);
     let used = num_field(&v, &["total_used"]).unwrap_or(0.0);
-    let available = num_field(&v, &["total_available"])
-        .or_else(|| granted.map(|g| (g - used).max(0.0)))?;
+    let available =
+        num_field(&v, &["total_available"]).or_else(|| granted.map(|g| (g - used).max(0.0)))?;
     Some(CreditGrants {
         granted: granted.unwrap_or(available + used),
         used,
@@ -420,7 +435,11 @@ async fn try_credit_grants(
     }))
 }
 
-async fn try_billing(client: &reqwest::Client, urls: &BaseUrls, key: &str) -> Result<Attempt, String> {
+async fn try_billing(
+    client: &reqwest::Client,
+    urls: &BaseUrls,
+    key: &str,
+) -> Result<Attempt, String> {
     let (status, body) = http_get(
         client,
         &format!("{}/dashboard/billing/subscription", urls.v1),
@@ -469,7 +488,11 @@ async fn quota_unit(client: &reqwest::Client, urls: &BaseUrls, key: &str) -> f64
     }
 }
 
-async fn try_token_usage(client: &reqwest::Client, urls: &BaseUrls, key: &str) -> Result<Attempt, String> {
+async fn try_token_usage(
+    client: &reqwest::Client,
+    urls: &BaseUrls,
+    key: &str,
+) -> Result<Attempt, String> {
     let (status, body) = http_get(client, &format!("{}/api/usage/token", urls.root), key).await?;
     if matches!(status, 401 | 403) {
         return Ok(Attempt::Auth);
@@ -489,7 +512,10 @@ async fn try_token_usage(client: &reqwest::Client, urls: &BaseUrls, key: &str) -
         }));
     }
     let unit = quota_unit(client, urls, key).await;
-    let mut balances = vec![money("账户余额", q.available / unit), money("已用", q.used / unit)];
+    let mut balances = vec![
+        money("账户余额", q.available / unit),
+        money("已用", q.used / unit),
+    ];
     if q.granted > 0.0 {
         balances.push(money("总额度", q.granted / unit));
     }
@@ -501,7 +527,11 @@ async fn try_token_usage(client: &reqwest::Client, urls: &BaseUrls, key: &str) -
     }))
 }
 
-async fn try_user_self(client: &reqwest::Client, urls: &BaseUrls, key: &str) -> Result<Attempt, String> {
+async fn try_user_self(
+    client: &reqwest::Client,
+    urls: &BaseUrls,
+    key: &str,
+) -> Result<Attempt, String> {
     let (status, body) = http_get(client, &format!("{}/api/user/self", urls.root), key).await?;
     if matches!(status, 401 | 403) {
         return Ok(Attempt::Auth);
@@ -528,7 +558,11 @@ async fn try_user_self(client: &reqwest::Client, urls: &BaseUrls, key: &str) -> 
     }))
 }
 
-async fn try_models(client: &reqwest::Client, urls: &BaseUrls, key: &str) -> Result<Attempt, String> {
+async fn try_models(
+    client: &reqwest::Client,
+    urls: &BaseUrls,
+    key: &str,
+) -> Result<Attempt, String> {
     let (status, body) = http_get(client, &format!("{}/models", urls.v1), key).await?;
     if matches!(status, 401 | 403) {
         return Ok(Attempt::Auth);
@@ -549,7 +583,11 @@ async fn try_models(client: &reqwest::Client, urls: &BaseUrls, key: &str) -> Res
 }
 
 /// 探测顺序见模块头注释；全部落空时用 `/v1/models` 区分「Key 无效」与「地址不对」。
-pub async fn probe(client: &reqwest::Client, urls: &BaseUrls, key: &str) -> Result<CustomQuotaBody, String> {
+pub async fn probe(
+    client: &reqwest::Client,
+    urls: &BaseUrls,
+    key: &str,
+) -> Result<CustomQuotaBody, String> {
     let mut auth_seen = false;
     // 逐个探测、命中即停：站点通常只开其中一种，不必每次都把全部接口打完。
     for step in 0..5 {
@@ -688,12 +726,19 @@ mod tests {
 
     #[test]
     fn parse_billing_pair() {
-        let sub = r#"{"object":"billing_subscription","hard_limit_usd":100.0,"soft_limit_usd":80.0}"#;
+        let sub =
+            r#"{"object":"billing_subscription","hard_limit_usd":100.0,"soft_limit_usd":80.0}"#;
         assert_eq!(parse_billing_subscription(sub), Some(100.0));
         // 只给 system_hard_limit_usd 的部署
-        assert_eq!(parse_billing_subscription(r#"{"system_hard_limit_usd":20}"#), Some(20.0));
+        assert_eq!(
+            parse_billing_subscription(r#"{"system_hard_limit_usd":20}"#),
+            Some(20.0)
+        );
         assert_eq!(parse_billing_subscription(r#"{"hard_limit_usd":0}"#), None);
-        assert_eq!(parse_billing_usage_usd(r#"{"object":"list","total_usage":1234.5}"#), Some(12.345));
+        assert_eq!(
+            parse_billing_usage_usd(r#"{"object":"list","total_usage":1234.5}"#),
+            Some(12.345)
+        );
         assert_eq!(parse_billing_usage_usd("{}"), None);
     }
 
@@ -702,32 +747,62 @@ mod tests {
         let body = r#"{"code":true,"message":"","data":{"object":"token_usage","name":"default","total_granted":500000,"total_used":1000,"total_available":499000,"unlimited_quota":false,"expires_at":-1}}"#;
         assert_eq!(
             parse_token_usage(body),
-            Some(TokenQuota { granted: 500000.0, used: 1000.0, available: 499000.0, unlimited: false })
+            Some(TokenQuota {
+                granted: 500000.0,
+                used: 1000.0,
+                available: 499000.0,
+                unlimited: false
+            })
         );
         assert_eq!(
             parse_token_usage(r#"{"data":{"unlimited_quota":true}}"#),
-            Some(TokenQuota { granted: 0.0, used: 0.0, available: 0.0, unlimited: true })
+            Some(TokenQuota {
+                granted: 0.0,
+                used: 0.0,
+                available: 0.0,
+                unlimited: true
+            })
         );
         assert!(parse_token_usage(r#"{"success":false,"message":"无权进行此操作"}"#).is_none());
         // 没有 data 包装、字段名是老版的 remain_quota 也认
         assert_eq!(
             parse_token_usage(r#"{"data":{"remain_quota":100,"used_quota":50}}"#),
-            Some(TokenQuota { granted: 0.0, used: 50.0, available: 100.0, unlimited: false })
+            Some(TokenQuota {
+                granted: 0.0,
+                used: 50.0,
+                available: 100.0,
+                unlimited: false
+            })
         );
     }
 
     #[test]
     fn parse_newapi_user_self() {
         let body = r#"{"success":true,"data":{"id":1,"username":"demo","quota":499000,"used_quota":1000,"request_count":7}}"#;
-        assert_eq!(parse_user_self(body), Some(UserQuota { remaining: 499000.0, used: 1000.0 }));
+        assert_eq!(
+            parse_user_self(body),
+            Some(UserQuota {
+                remaining: 499000.0,
+                used: 1000.0
+            })
+        );
         assert!(parse_user_self(r#"{"success":false,"message":"无权进行此操作"}"#).is_none());
     }
 
     #[test]
     fn parse_status_quota_per_unit() {
-        assert_eq!(parse_quota_per_unit(r#"{"success":true,"data":{"quota_per_unit":200000}}"#), Some(200000.0));
-        assert_eq!(parse_quota_per_unit(r#"{"quota_per_unit":"500000"}"#), Some(500000.0));
-        assert_eq!(parse_quota_per_unit(r#"{"data":{"quota_per_unit":0}}"#), None);
+        assert_eq!(
+            parse_quota_per_unit(r#"{"success":true,"data":{"quota_per_unit":200000}}"#),
+            Some(200000.0)
+        );
+        assert_eq!(
+            parse_quota_per_unit(r#"{"quota_per_unit":"500000"}"#),
+            Some(500000.0)
+        );
+        assert_eq!(
+            parse_quota_per_unit(r#"{"data":{"quota_per_unit":0}}"#),
+            None
+        );
     }
 
     #[test]
@@ -753,11 +828,19 @@ mod tests {
         assert_eq!(g.total_cost, Some(30.0));
 
         // 失效 Key：网关也可能回 200 + isValid:false
-        assert!(!parse_gateway_usage(r#"{"isValid":false,"remaining":0}"#).unwrap().valid);
+        assert!(
+            !parse_gateway_usage(r#"{"isValid":false,"remaining":0}"#)
+                .unwrap()
+                .valid
+        );
         // 缺 unit 按美元；缺 remaining/balance 视为不是网关响应
-        assert_eq!(parse_gateway_usage(r#"{"remaining":3}"#).unwrap().currency, "USD");
+        assert_eq!(
+            parse_gateway_usage(r#"{"remaining":3}"#).unwrap().currency,
+            "USD"
+        );
         // 个别网关套了一层 data
-        let wrapped = parse_gateway_usage(r#"{"code":0,"data":{"remaining":5.5,"unit":"USD"}}"#).unwrap();
+        let wrapped =
+            parse_gateway_usage(r#"{"code":0,"data":{"remaining":5.5,"unit":"USD"}}"#).unwrap();
         assert_eq!(wrapped.remaining, 5.5);
         assert!(parse_gateway_usage(r#"{"data":[]}"#).is_none());
         assert!(parse_gateway_usage("not json").is_none());
@@ -768,12 +851,20 @@ mod tests {
         let body = r#"{"object":"credit_grants","total_granted":120.0,"total_used":20.0,"total_available":100.0}"#;
         assert_eq!(
             parse_credit_grants(body),
-            Some(CreditGrants { granted: 120.0, used: 20.0, available: 100.0 })
+            Some(CreditGrants {
+                granted: 120.0,
+                used: 20.0,
+                available: 100.0
+            })
         );
         // 只给总额与已用就自己算剩余
         assert_eq!(
             parse_credit_grants(r#"{"total_granted":50,"total_used":12.5}"#),
-            Some(CreditGrants { granted: 50.0, used: 12.5, available: 37.5 })
+            Some(CreditGrants {
+                granted: 50.0,
+                used: 12.5,
+                available: 37.5
+            })
         );
         assert!(parse_credit_grants(r#"{"data":[]}"#).is_none());
     }
@@ -812,7 +903,10 @@ mod tests {
         };
         let json = serde_json::to_string(&dto).unwrap();
         assert!(!json.contains("sk-"), "{json}");
-        assert!(json.contains("\"baseUrl\":\"https://relay.example.com\""), "{json}");
+        assert!(
+            json.contains("\"baseUrl\":\"https://relay.example.com\""),
+            "{json}"
+        );
         // 金额保留两位
         assert!(json.contains("\"amount\":9.5"), "{json}");
     }

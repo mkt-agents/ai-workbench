@@ -448,11 +448,16 @@ pub async fn wb_open_cb_login_window(app: AppHandle, batch_id: String) -> Result
             .as_ref()
             .map(|p| p.login_url.clone())
             .unwrap_or_default();
-        (url, capture_script_with(verify_url_from(profile.as_ref()).as_deref()))
+        (
+            url,
+            capture_script_with(verify_url_from(profile.as_ref()).as_deref()),
+        )
     };
     let login_url = login_url.trim().to_string();
     if login_url.is_empty() {
-        return Err("协议里还没有配置 loginUrl，无法打开登录窗（可先用「粘贴凭证纳管」）".to_string());
+        return Err(
+            "协议里还没有配置 loginUrl，无法打开登录窗（可先用「粘贴凭证纳管」）".to_string(),
+        );
     }
     let parsed = Url::parse(&login_url).map_err(|e| format!("loginUrl 非法: {e}"))?;
 
@@ -598,31 +603,36 @@ fn logged_in_from_url(url: &str) -> bool {
 
 /// Read the login window's cookies and hand back a pasteable `Cookie:` value.
 #[tauri::command]
-pub async fn wb_capture_cb_login_cookies(app: AppHandle, batch_id: String) -> Result<CookieCapture, String> {
+pub async fn wb_capture_cb_login_cookies(
+    app: AppHandle,
+    batch_id: String,
+) -> Result<CookieCapture, String> {
     let label = window_label(&batch_id);
     let handle = app.clone();
     // (页面地址, host, cookie 三元组)：命令层拿这三样拼 Cookie 头
     #[allow(clippy::type_complexity)]
-    let (page_url, host, cookies) = tokio::task::spawn_blocking(move || -> Result<(String, String, Vec<(String, String, String)>), String> {
-        let win = handle
-            .get_webview_window(&label)
-            .ok_or_else(|| "登录窗已关闭，请重新发起扫码".to_string())?;
-        let url = win.url().map_err(|e| e.to_string())?;
-        let host = url.host_str().unwrap_or_default().to_string();
-        let cookies = win
-            .cookies()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|c| {
-                (
-                    c.name().to_string(),
-                    c.value().to_string(),
-                    c.domain().unwrap_or_default().to_string(),
-                )
-            })
-            .collect();
-        Ok((url.to_string(), host, cookies))
-    })
+    let (page_url, host, cookies) = tokio::task::spawn_blocking(
+        move || -> Result<(String, String, Vec<(String, String, String)>), String> {
+            let win = handle
+                .get_webview_window(&label)
+                .ok_or_else(|| "登录窗已关闭，请重新发起扫码".to_string())?;
+            let url = win.url().map_err(|e| e.to_string())?;
+            let host = url.host_str().unwrap_or_default().to_string();
+            let cookies = win
+                .cookies()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|c| {
+                    (
+                        c.name().to_string(),
+                        c.value().to_string(),
+                        c.domain().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect();
+            Ok((url.to_string(), host, cookies))
+        },
+    )
     .await
     .map_err(|e| e.to_string())??;
 
@@ -706,7 +716,10 @@ fn parse_probe_report(raw: &str) -> ProbeReport {
 
 /// 读取登录窗里探针攒下的接口清单：不导航、不打断登录页，直接取 JS 求值结果。
 #[tauri::command]
-pub async fn wb_read_cb_login_probe(app: AppHandle, batch_id: String) -> Result<ProbeReport, String> {
+pub async fn wb_read_cb_login_probe(
+    app: AppHandle,
+    batch_id: String,
+) -> Result<ProbeReport, String> {
     let label = window_label(&batch_id);
     let handle = app.clone();
     let raw = tokio::task::spawn_blocking(move || -> Result<String, String> {
@@ -854,7 +867,10 @@ mod tests {
         assert_eq!(window_label("../../main"), "wb-cb-login-main");
         assert_eq!(window_label("a-b c!"), "wb-cb-login-abc");
         assert_eq!(window_label(""), "wb-cb-login-default");
-        assert_eq!(window_label(&"x".repeat(200)).len(), WINDOW_PREFIX.len() + 32);
+        assert_eq!(
+            window_label(&"x".repeat(200)).len(),
+            WINDOW_PREFIX.len() + 32
+        );
     }
 
     #[test]
@@ -879,10 +895,26 @@ mod tests {
     #[test]
     fn cookie_scoping_keeps_only_the_page_domain() {
         let cookies = vec![
-            ("sid".to_string(), "a".to_string(), ".codebuddy.cn".to_string()),
-            ("host_only".to_string(), "b".to_string(), "www.codebuddy.cn".to_string()),
-            ("sso".to_string(), "c".to_string(), ".tencent.com".to_string()),
-            ("blank".to_string(), String::new(), ".codebuddy.cn".to_string()),
+            (
+                "sid".to_string(),
+                "a".to_string(),
+                ".codebuddy.cn".to_string(),
+            ),
+            (
+                "host_only".to_string(),
+                "b".to_string(),
+                "www.codebuddy.cn".to_string(),
+            ),
+            (
+                "sso".to_string(),
+                "c".to_string(),
+                ".tencent.com".to_string(),
+            ),
+            (
+                "blank".to_string(),
+                String::new(),
+                ".codebuddy.cn".to_string(),
+            ),
         ];
         let scoped = scoped_cookies("www.codebuddy.cn", &cookies);
         let names: Vec<&str> = scoped.iter().map(|(n, _)| n.as_str()).collect();
@@ -893,10 +925,21 @@ mod tests {
     #[test]
     fn duplicate_cookie_names_collapse_to_the_more_specific_value() {
         let cookies = vec![
-            ("t".to_string(), "wildcard".to_string(), ".codebuddy.cn".to_string()),
-            ("t".to_string(), "exact".to_string(), "www.codebuddy.cn".to_string()),
+            (
+                "t".to_string(),
+                "wildcard".to_string(),
+                ".codebuddy.cn".to_string(),
+            ),
+            (
+                "t".to_string(),
+                "exact".to_string(),
+                "www.codebuddy.cn".to_string(),
+            ),
         ];
-        assert_eq!(join_cookie(&scoped_cookies("www.codebuddy.cn", &cookies)), "t=exact");
+        assert_eq!(
+            join_cookie(&scoped_cookies("www.codebuddy.cn", &cookies)),
+            "t=exact"
+        );
     }
 
     #[test]
@@ -910,7 +953,9 @@ mod tests {
 
     #[test]
     fn login_pages_are_not_reported_as_logged_in() {
-        assert!(!logged_in_from_url("https://www.codebuddy.cn/login/?platform=usercenter"));
+        assert!(!logged_in_from_url(
+            "https://www.codebuddy.cn/login/?platform=usercenter"
+        ));
         assert!(!logged_in_from_url("https://WWW.CODEBUDDY.CN/Login/"));
         assert!(logged_in_from_url("https://www.codebuddy.cn/profile/plan"));
     }
@@ -1006,7 +1051,8 @@ mod tests {
         assert!(CAPTURE_SCRIPT.contains("__wbNav"));
         // 凭证捕获必须限定 CodeBuddy 自家域：登录页里 QQ 票据 iframe 的响应
         // 带 "token" 字段，实测它第一个被 latch（browsertdidticket.m.qq.com）。
-        assert!(CAPTURE_SCRIPT.contains("codebuddy\\.cn|copilot\\.tencent\\.com|lkeap\\.cloud\\.tencent\\.com"));
+        assert!(CAPTURE_SCRIPT
+            .contains("codebuddy\\.cn|copilot\\.tencent\\.com|lkeap\\.cloud\\.tencent\\.com"));
         assert!(CAPTURE_SCRIPT.contains("trustedUrl"));
         // 子帧（微信二维码 iframe）里不能跑，否则引导跳转会把二维码换成白页。
         assert!(CAPTURE_SCRIPT.contains("window.top !== window.self"));
@@ -1032,7 +1078,10 @@ mod tests {
     fn verify_url_only_accepts_http_targets_from_the_profile() {
         let profile: crate::codebuddy::UpstreamProfile =
             serde_json::from_str(r#"{"loginUrl":"https://x.test/login","credentialProbe":{"method":"GET","url":"https://x.test/probe"}}"#).unwrap();
-        assert_eq!(verify_url_from(Some(&profile)).as_deref(), Some("https://x.test/probe"));
+        assert_eq!(
+            verify_url_from(Some(&profile)).as_deref(),
+            Some("https://x.test/probe")
+        );
 
         let javascript: crate::codebuddy::UpstreamProfile =
             serde_json::from_str(r#"{"loginUrl":"https://x.test/login","credentialProbe":{"method":"GET","url":"javascript:alert(1)"}}"#).unwrap();
@@ -1049,7 +1098,9 @@ mod tests {
         assert_eq!(stats["cookieProbe"], 200);
         assert_eq!(stats["cookieOk"], true);
         // 旧脚本/读不到脚本时 stats 为 null，不能炸。
-        assert!(parse_probe_report(r#"{"page":"p","list":[]}"#).capture_stats.is_none());
+        assert!(parse_probe_report(r#"{"page":"p","list":[]}"#)
+            .capture_stats
+            .is_none());
         assert!(parse_probe_report("null").capture_stats.is_none());
     }
 

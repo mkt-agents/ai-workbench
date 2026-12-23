@@ -18,7 +18,9 @@ use crate::ai_commands::AIModelConfig;
 use crate::git_commands::{git_stdout, resolve_git_workspace};
 use crate::reverse_doc_files::{self as documents, Snapshot};
 use crate::reverse_doc_git::{self as git, Source, SourceSnapshot};
-use crate::reverse_doc_model::{self as model, Batch, ModelSession, ModelSettings, SceneBrief, SceneSource};
+use crate::reverse_doc_model::{
+    self as model, Batch, ModelSession, ModelSettings, SceneBrief, SceneSource,
+};
 use crate::wecom_docgen::{self, WebhookKind};
 use crate::wecom_dsh::{friendly_turn_error, is_transient_turn_error};
 use crate::wecom_orchestrator::WecomAgentConfig;
@@ -31,7 +33,7 @@ mod queries;
 pub(crate) mod research;
 #[path = "reverse_doc_scene.rs"]
 mod scene;
-use scene::{Coverage, progress};
+use scene::{progress, Coverage};
 
 const TARGET_BRANCH: &str = "docs/reverse-engineering";
 const EVENT: &str = "reverse-doc-updated";
@@ -130,8 +132,6 @@ impl Webhooks {
         }
         Ok(())
     }
-
-
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -277,11 +277,23 @@ enum Status {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum RunOutcome { NoCommits, Seeded, Unchanged, Updated }
+enum RunOutcome {
+    NoCommits,
+    Seeded,
+    Unchanged,
+    Updated,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum NextAction { Generate, Repair, Verify, Deliver, Notify, Retry }
+enum NextAction {
+    Generate,
+    Repair,
+    Verify,
+    Deliver,
+    Notify,
+    Retry,
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -359,7 +371,7 @@ struct Run {
     #[serde(default)]
     coverage: Vec<Coverage>,
     #[serde(default)]
-    deliveries: BTreeMap<String,String>,
+    deliveries: BTreeMap<String, String>,
     #[serde(default)]
     result_summary: String,
     #[serde(default)]
@@ -419,12 +431,19 @@ struct Run {
 }
 
 fn effective_prompt(value: &str, default: &str) -> String {
-    if value.trim().is_empty() { default.into() } else { value.into() }
+    if value.trim().is_empty() {
+        default.into()
+    } else {
+        value.into()
+    }
 }
 
 impl Run {
     fn discard(&mut self) -> Result<(), String> {
-        if !matches!(self.view.status, Status::Draft | Status::Failed | Status::Cancelled) {
+        if !matches!(
+            self.view.status,
+            Status::Draft | Status::Failed | Status::Cancelled
+        ) {
             return Err("此任务当前无法结束".into());
         }
         self.view.status = Status::Discarded;
@@ -446,9 +465,13 @@ impl Run {
     }
 
     fn portal_enabled(&self) -> bool {
-        self.tracked_writes && self.structured_quality && !self.protects_document(&format!("{}/index.html", self.config.doc_dir)) && model::portal_requested(
-            &self.config.system_prompt, self.scene_prompt.as_deref().unwrap_or_default(),
-        )
+        self.tracked_writes
+            && self.structured_quality
+            && !self.protects_document(&format!("{}/index.html", self.config.doc_dir))
+            && model::portal_requested(
+                &self.config.system_prompt,
+                self.scene_prompt.as_deref().unwrap_or_default(),
+            )
     }
 
     fn protects_document(&self, path: &str) -> bool {
@@ -456,8 +479,12 @@ impl Run {
         self.protected_documents.iter().any(|protected| {
             let protected = protected.to_lowercase();
             path == protected
-                || path.strip_prefix(&protected).is_some_and(|suffix| suffix.starts_with('/'))
-                || protected.strip_prefix(&path).is_some_and(|suffix| suffix.starts_with('/'))
+                || path
+                    .strip_prefix(&protected)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+                || protected
+                    .strip_prefix(&path)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
         })
     }
 
@@ -469,12 +496,20 @@ impl Run {
     }
 
     fn missing_portal_sync(&self, changed: &[String]) -> bool {
-        if !self.portal_enabled() { return false; }
+        if !self.portal_enabled() {
+            return false;
+        }
         let log = self.daily_log_path();
         let path = format!("{}/index.html", self.config.doc_dir);
-        changed.iter().any(|file| file.to_ascii_lowercase().ends_with(".md")
-            && !log.as_ref().is_some_and(|log| file.eq_ignore_ascii_case(log)))
-            && !self.latest_documents.as_ref().is_some_and(|snapshot| snapshot.is_synced_portal(&path))
+        changed.iter().any(|file| {
+            file.to_ascii_lowercase().ends_with(".md")
+                && !log
+                    .as_ref()
+                    .is_some_and(|log| file.eq_ignore_ascii_case(log))
+        }) && !self
+            .latest_documents
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.is_synced_portal(&path))
     }
 
     fn refresh_notice_prompt(&mut self, config: &ProjectConfig) {
@@ -487,11 +522,18 @@ impl Run {
 
     fn capture_policy(&mut self, config: &ProjectConfig, skills: Option<&serde_json::Value>) {
         let kind = scene_kind(&self.request);
-        let custom = config.scene_prompts.get(&kind).filter(|text| !text.trim().is_empty());
-        let scene = custom.cloned().unwrap_or_else(|| model::default_scene_prompt(&kind).into());
-        self.config.system_prompt = effective_prompt(&config.system_prompt, model::DEFAULT_SYSTEM_PROMPT);
+        let custom = config
+            .scene_prompts
+            .get(&kind)
+            .filter(|text| !text.trim().is_empty());
+        let scene = custom
+            .cloned()
+            .unwrap_or_else(|| model::default_scene_prompt(&kind).into());
+        self.config.system_prompt =
+            effective_prompt(&config.system_prompt, model::DEFAULT_SYSTEM_PROMPT);
         let mut digest = Sha256::new();
-        let skill = model::catalog_skill_section(skills, &engine_workspace(config), &config.doc_skill);
+        let skill =
+            model::catalog_skill_section(skills, &engine_workspace(config), &config.doc_skill);
         for part in [&kind, &self.config.system_prompt, &scene, &skill] {
             digest.update(part.as_bytes());
             digest.update([0]);
@@ -506,7 +548,11 @@ impl Run {
         self.scene_prompt = Some(scene);
         self.scene_skill = Some(skill);
         self.scene_rules = Some(if self.structured_quality {
-            format!("{}\n{}", model::DISPOSITION_RULES, model::STRUCTURED_AUTHOR_RULES)
+            format!(
+                "{}\n{}",
+                model::DISPOSITION_RULES,
+                model::STRUCTURED_AUTHOR_RULES
+            )
         } else {
             model::DISPOSITION_RULES.into()
         });
@@ -520,15 +566,23 @@ impl Run {
     }
 
     fn has_document_updates(&self) -> bool {
-        let daily = self.scene_prompt.as_ref().and_then(|_| self.daily_log_path());
+        let daily = self
+            .scene_prompt
+            .as_ref()
+            .and_then(|_| self.daily_log_path());
         self.view.files.iter().any(|path| {
-            !daily.as_ref().is_some_and(|log| path.eq_ignore_ascii_case(log))
+            !daily
+                .as_ref()
+                .is_some_and(|log| path.eq_ignore_ascii_case(log))
         })
     }
 
     fn notice_summary(&self) -> &str {
         if self.result_summary.trim().is_empty() {
-            self.summaries.last().map(String::as_str).unwrap_or_default()
+            self.summaries
+                .last()
+                .map(String::as_str)
+                .unwrap_or_default()
         } else {
             &self.result_summary
         }
@@ -556,14 +610,20 @@ impl Run {
     }
 
     fn review_approved(&self) -> bool {
-        self.view.quality_review.as_ref().is_some_and(|review| {
-            review.verdict == research::QualityVerdict::Approved
-        })
+        self.view
+            .quality_review
+            .as_ref()
+            .is_some_and(|review| review.verdict == research::QualityVerdict::Approved)
     }
 
     fn review_allows_delivery(&self) -> bool {
-        self.review_approved() || (!self.config.quality_check && self.view.quality_review.as_ref()
-            .is_some_and(|review| review.verdict == research::QualityVerdict::Skipped))
+        self.review_approved()
+            || (!self.config.quality_check
+                && self
+                    .view
+                    .quality_review
+                    .as_ref()
+                    .is_some_and(|review| review.verdict == research::QualityVerdict::Skipped))
     }
 
     fn skip_review(&mut self) {
@@ -577,17 +637,28 @@ impl Run {
     }
 
     fn disabled_review_replaces_pending_repair(&self, quality_check: bool) -> bool {
-        !quality_check && self.structured_quality && self.view.completed_batches > 0
-            && self.view.quality_review.as_ref().is_some_and(|review| review.verdict == research::QualityVerdict::Blocked)
-            && !self.pending_repair.is_empty() && self.pending_repair == self.research.last_blockers
+        !quality_check
+            && self.structured_quality
+            && self.view.completed_batches > 0
+            && self
+                .view
+                .quality_review
+                .as_ref()
+                .is_some_and(|review| review.verdict == research::QualityVerdict::Blocked)
+            && !self.pending_repair.is_empty()
+            && self.pending_repair == self.research.last_blockers
     }
 
     fn ready_to_deliver(&self) -> bool {
-        self.view.phase == "publish" || self.review_allows_delivery() || !self.delivery_detail.is_empty()
+        self.view.phase == "publish"
+            || self.review_allows_delivery()
+            || !self.delivery_detail.is_empty()
     }
 
     fn can_adopt_documents_for_verification(&self) -> bool {
-        if !self.config.quality_check || self.tracked_writes || self.view.commit_sha.is_some()
+        if !self.config.quality_check
+            || self.tracked_writes
+            || self.view.commit_sha.is_some()
             || self.daily_receipt.is_some()
             || self.ready_to_deliver()
         {
@@ -603,7 +674,9 @@ impl Run {
     fn next_action(&self) -> Option<NextAction> {
         match self.view.status {
             Status::Completed if self.view.notify_status == "fail" => Some(NextAction::Notify),
-            Status::Failed | Status::Cancelled if self.ready_to_deliver() => Some(NextAction::Deliver),
+            Status::Failed | Status::Cancelled if self.ready_to_deliver() => {
+                Some(NextAction::Deliver)
+            }
             Status::Failed | Status::Cancelled => Some(if self.engine_driven && self.prepared {
                 self.writer_step()
             } else {
@@ -649,8 +722,14 @@ struct SessionTurn {
 
 impl Run {
     fn log(&mut self, detail: &str) {
-        if self.logs.len() >= 120 { self.logs.remove(0); }
-        self.logs.push(format!("{}  {}", Local::now().format("%H:%M:%S"), detail.chars().take(240).collect::<String>()));
+        if self.logs.len() >= 120 {
+            self.logs.remove(0);
+        }
+        self.logs.push(format!(
+            "{}  {}",
+            Local::now().format("%H:%M:%S"),
+            detail.chars().take(240).collect::<String>()
+        ));
     }
 
     fn unfinished(&self) -> bool {
@@ -746,7 +825,11 @@ impl Project {
                 .into_iter()
                 .map(|run| {
                     let action = match run.next_action() {
-                        Some(NextAction::Repair) if run.disabled_review_replaces_pending_repair(quality_check) => Some(NextAction::Verify),
+                        Some(NextAction::Repair)
+                            if run.disabled_review_replaces_pending_repair(quality_check) =>
+                        {
+                            Some(NextAction::Verify)
+                        }
                         action => action,
                     };
                     let mut view = run.view;
@@ -1121,9 +1204,9 @@ fn normalize_config_for_save(
         source.branch = source.branch.trim().to_owned();
         let unchanged = !source.branch.is_empty()
             && previous.is_some_and(|old| {
-                old.sources.iter().any(|item| {
-                    item.path == source.path && item.branch == source.branch
-                })
+                old.sources
+                    .iter()
+                    .any(|item| item.path == source.path && item.branch == source.branch)
             });
         if !unchanged {
             source.path = resolve(&source.path, repos)?;
@@ -1389,8 +1472,8 @@ pub(crate) async fn reverse_doc_dsh_models(
             git::repo_root(&path)
         }
     })
-        .await
-        .map_err(|error| error.to_string())??;
+    .await
+    .map_err(|error| error.to_string())??;
     let _lease = CATALOG_LOCK.lock().await;
     let engine = crate::wecom_dsh::DshEngine::with_tag("reverse-doc-catalog");
     engine
@@ -1653,8 +1736,8 @@ fn commit_config(
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let latest = load_for_save(&tx, &config.id, expected)?;
     let mut current = latest.unwrap_or_else(|| Project::new(config.clone()));
-    let destination_changed = current.config.repo_path != config.repo_path
-        || current.config.doc_dir != config.doc_dir;
+    let destination_changed =
+        current.config.repo_path != config.repo_path || current.config.doc_dir != config.doc_dir;
     let sources_changed = current.config.sources.len() != config.sources.len()
         || current
             .config
@@ -1912,8 +1995,7 @@ fn start(
         if project.runs.iter().any(Run::unfinished) {
             return Err("请先处理当前草稿或失败任务".into());
         }
-        if matches!(request.kind, Kind::Incremental | Kind::Backfill) && !project.baseline_ready
-        {
+        if matches!(request.kind, Kind::Incremental | Kind::Backfill) && !project.baseline_ready {
             return Err("请先完成概览或完整基线".into());
         }
         if let Some(slot) = slot {
@@ -1928,7 +2010,10 @@ fn start(
         run.structured_quality = true;
         run.tracked_writes = true;
         run.capture_policy(&project.config, skills.as_ref());
-        run.config.quality_prompt = effective_prompt(&project.config.quality_prompt, model::DEFAULT_QUALITY_PROMPT);
+        run.config.quality_prompt = effective_prompt(
+            &project.config.quality_prompt,
+            model::DEFAULT_QUALITY_PROMPT,
+        );
         let run_id = run.view.id.clone();
         project.runs.insert(0, run);
         let mut index = 0;
@@ -1964,7 +2049,8 @@ fn spawn_job(guard: JobGuard, run_id: String) {
                     research::interrupt(run);
                     run.view.status = status;
                     if status == Status::Failed {
-                        run.view.execution.error_kind = scene::failure_kind(&run.view.phase, &error).into();
+                        run.view.execution.error_kind =
+                            scene::failure_kind(&run.view.phase, &error).into();
                     }
                     run.log(&error);
                     run.view.detail = error;
@@ -1988,8 +2074,12 @@ pub(crate) async fn reverse_doc_retry(
     let guard = acquire(&app, &project_id)?;
     let saved = project(&app, &project_id)?;
     let prior = saved.run(&run_id)?;
-    let skills = if matches!(prior.next_action(), Some(NextAction::Generate | NextAction::Repair | NextAction::Retry))
-        && prior.scene_prompt.is_some() && !prior.publishing && prior.view.commit_sha.is_none()
+    let skills = if matches!(
+        prior.next_action(),
+        Some(NextAction::Generate | NextAction::Repair | NextAction::Retry)
+    ) && prior.scene_prompt.is_some()
+        && !prior.publishing
+        && prior.view.commit_sha.is_none()
     {
         with_db(&app, crate::im_workspace::load)?
     } else {
@@ -2040,7 +2130,8 @@ pub(crate) async fn reverse_doc_retry(
                     }
                     run.config.doc_skill = current.doc_skill;
                 }
-                run.config.quality_prompt = effective_prompt(&current.quality_prompt, model::DEFAULT_QUALITY_PROMPT);
+                run.config.quality_prompt =
+                    effective_prompt(&current.quality_prompt, model::DEFAULT_QUALITY_PROMPT);
             } else {
                 run.config.system_prompt = current.system_prompt;
                 run.config.quality_prompt = current.quality_prompt;
@@ -2276,12 +2367,18 @@ async fn checkpoint_documents(
     let run = project(app, id)?.run(run_id)?.clone();
     let storage = document_storage(app, run_id)?;
     let cfg = run.config.clone();
-    let tracked = run.tracked_writes.then(|| run.latest_documents.clone().ok_or("缺少文档检查点")).transpose()?;
+    let tracked = run
+        .tracked_writes
+        .then(|| run.latest_documents.clone().ok_or("缺少文档检查点"))
+        .transpose()?;
     let latest = tokio::task::spawn_blocking(move || {
         if let Some(snapshot) = tracked {
             let changed = documents::changed(&cfg.repo_path, &cfg.doc_dir, &snapshot)?;
             if !changed.is_empty() {
-                return Err(format!("检测到非本轮写入的文档改动，已暂停；请核对后恢复对应版本再继续：{}", changed.join("、")));
+                return Err(format!(
+                    "检测到非本轮写入的文档改动，已暂停；请核对后恢复对应版本再继续：{}",
+                    changed.join("、")
+                ));
             }
             return Ok(snapshot);
         }
@@ -2367,9 +2464,10 @@ async fn ensure_direct_documents(guard: &JobGuard, run_id: &str) -> Result<Run, 
     if initial {
         let storage = document_storage(app, run_id)?;
         let seed = run.clone();
-        let (before, delivery_base, protected_documents) = tokio::task::spawn_blocking(move || {
-            initial_document_state(&seed, &storage)
-        }).await.map_err(|e| e.to_string())??;
+        let (before, delivery_base, protected_documents) =
+            tokio::task::spawn_blocking(move || initial_document_state(&seed, &storage))
+                .await
+                .map_err(|e| e.to_string())??;
         run = edit_run(app, id, run_id, |run| {
             run.before_documents = Some(before.clone());
             run.latest_documents = Some(before);
@@ -2455,11 +2553,15 @@ fn initial_document_state(
     let cfg = &run.config;
     let mut protected = git::dirty_document_paths(&cfg.repo_path, &cfg.doc_dir)?;
     let delivery_base = (cfg.auto_push && protected.is_empty())
-        .then(|| git::delivery_base(&cfg.repo_path)).transpose()?;
+        .then(|| git::delivery_base(&cfg.repo_path))
+        .transpose()?;
     let before = documents::snapshot(&cfg.repo_path, &cfg.doc_dir, storage)?;
     protected.extend(git::dirty_document_paths(&cfg.repo_path, &cfg.doc_dir)?);
     if !run.tracked_writes && !protected.is_empty() {
-        return Err("此旧任务不支持保护未提交的文档，请结束本次运行后重新生成，或先处理文档目录的改动。".into());
+        return Err(
+            "此旧任务不支持保护未提交的文档，请结束本次运行后重新生成，或先处理文档目录的改动。"
+                .into(),
+        );
     }
     let delivery_base = delivery_base.filter(|_| protected.is_empty());
     Ok((before, delivery_base, protected))
@@ -2660,7 +2762,9 @@ async fn generate_batch_with_retry(
         let result = resolve_phase_result(result, guard);
         match result {
             Ok(summary) => return Ok((summary, recovered)),
-            Err(error) if is_transient_turn_error(&error) && attempt < TRANSIENT_BACKOFF_SECS.len() => {
+            Err(error)
+                if is_transient_turn_error(&error) && attempt < TRANSIENT_BACKOFF_SECS.len() =>
+            {
                 let wait = TRANSIENT_BACKOFF_SECS[attempt];
                 attempt += 1;
                 recovered = true;
@@ -3031,16 +3135,20 @@ fn model_config(row: crate::db_commands::SqlRow) -> AIModelConfig {
     }
 }
 
-fn project_mcp_specs(rows: Vec<crate::db_commands::SqlRow>, ids: &[String]) -> Vec<crate::mcp::McpServerSpec> {
+fn project_mcp_specs(
+    rows: Vec<crate::db_commands::SqlRow>,
+    ids: &[String],
+) -> Vec<crate::mcp::McpServerSpec> {
     rows.into_iter()
         .filter_map(|row| {
             let cols = row.columns;
-            let enabled = cols
-                .get("enabled")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0)
-                != 0;
-            if !enabled || !cols.get("id").and_then(|value| value.as_str()).is_some_and(|id| ids.iter().any(|bound| bound == id)) {
+            let enabled = cols.get("enabled").and_then(|v| v.as_i64()).unwrap_or(0) != 0;
+            if !enabled
+                || !cols
+                    .get("id")
+                    .and_then(|value| value.as_str())
+                    .is_some_and(|id| ids.iter().any(|bound| bound == id))
+            {
                 return None;
             }
             let name = cols
@@ -3063,7 +3171,11 @@ fn project_mcp_specs(rows: Vec<crate::db_commands::SqlRow>, ids: &[String]) -> V
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_owned();
-            let spec = crate::mcp::McpServerSpec { name, command, args };
+            let spec = crate::mcp::McpServerSpec {
+                name,
+                command,
+                args,
+            };
             crate::mcp::document_server_allowed(&spec).then_some(spec)
         })
         .collect()
@@ -3163,12 +3275,12 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
         return complete_direct(guard, run_id).await;
     }
     // Incrementals may only seed cursors or have no work at all.
-    let early_settings =
-        if run.engine_driven && run.request.kind == Kind::Baseline && !run.prepared {
-            Some(scene::check_model(guard, run_id, &run).await?)
-        } else {
-            None
-        };
+    let early_settings = if run.engine_driven && run.request.kind == Kind::Baseline && !run.prepared
+    {
+        Some(scene::check_model(guard, run_id, &run).await?)
+    } else {
+        None
+    };
     if !run.prepared {
         update_phase(
             app,
@@ -3213,9 +3325,12 @@ async fn run_job(guard: &JobGuard, run_id: &str) -> Result<(), String> {
                 .iter()
                 .map(|source| (source.path.clone(), source.sha.clone()))
                 .collect();
-            run.research.bases = inputs.brief.sources.iter().filter_map(|source| {
-                Some((source.path.clone(), source.base.clone()?))
-            }).collect();
+            run.research.bases = inputs
+                .brief
+                .sources
+                .iter()
+                .filter_map(|source| Some((source.path.clone(), source.base.clone()?)))
+                .collect();
             run.snapshots = inputs.snapshots;
             run.batches.clear();
             run.scene_brief = Some(inputs.brief);
@@ -3474,9 +3589,8 @@ async fn run_job_legacy_batches(
         if result.is_err() {
             capture_documents(app, id, run_id).await?;
         }
-        let (summary, recovered) = result.map_err(|error| {
-            batch_failure_detail(index, run.batches.len(), batch, &error)
-        })?;
+        let (summary, recovered) = result
+            .map_err(|error| batch_failure_detail(index, run.batches.len(), batch, &error))?;
         checkpoint_documents(app, id, run_id, Some((index, summary.clone()))).await?;
         run.summaries.push(summary);
         if recovered {
@@ -3498,7 +3612,10 @@ async fn run_job_legacy_batches(
     cancelled(guard)?;
     if !settings.quality_check {
         session.stop().await;
-        edit_run(app, id, run_id, |run| { run.skip_review(); Ok(()) })?;
+        edit_run(app, id, run_id, |run| {
+            run.skip_review();
+            Ok(())
+        })?;
         return complete_direct(guard, run_id).await;
     }
     update_phase(app, id, run_id, "quality", "正在核对文档和源码证据")?;
@@ -3624,7 +3741,8 @@ fn complete_without_changes(
     } else if hold {
         "文档无需改动；采集点保持为空，可再次增量。若要强制重写请用全量基线".to_owned()
     } else if run.started_without_cursors {
-        "最近 7 天没有需要更新文档的提交，已从当前提交开始跟踪。更早的变更请用「按日期回填」。".to_owned()
+        "最近 7 天没有需要更新文档的提交，已从当前提交开始跟踪。更早的变更请用「按日期回填」。"
+            .to_owned()
     } else {
         "已检查源码版本，本轮没有需要更新文档的变更".to_owned()
     };
@@ -3645,7 +3763,10 @@ async fn publish(guard: &JobGuard, run_id: &str) -> Result<(), String> {
         return Err("文档生成尚未完成，请继续运行".into());
     }
     if !run.config.quality_check {
-        edit_run(&guard.app, &guard.id, run_id, |run| { run.skip_review(); Ok(()) })?;
+        edit_run(&guard.app, &guard.id, run_id, |run| {
+            run.skip_review();
+            Ok(())
+        })?;
         return complete_direct(guard, run_id).await;
     }
     let settings = model_settings(&guard.app, &run.config).await?;
@@ -3681,11 +3802,18 @@ async fn complete_direct(guard: &JobGuard, run_id: &str) -> Result<(), String> {
         if let Some(base) = checked.delivery_base.clone() {
             let repo = checked.config.repo_path.clone();
             let marker = run_id.to_owned();
-            let recovered = tokio::task::spawn_blocking(move || git::recover_delivery(&repo, &marker, &base))
-                .await
-                .map_err(|error| error.to_string())??;
+            let recovered =
+                tokio::task::spawn_blocking(move || git::recover_delivery(&repo, &marker, &base))
+                    .await
+                    .map_err(|error| error.to_string())??;
             if let Some(sha) = recovered {
-                checked = record_local_delivery(guard, run_id, &sha, "检测到上次中断前的本地提交，请核对暂存区与远端分支").await?;
+                checked = record_local_delivery(
+                    guard,
+                    run_id,
+                    &sha,
+                    "检测到上次中断前的本地提交，请核对暂存区与远端分支",
+                )
+                .await?;
             }
         }
     }
@@ -3705,17 +3833,18 @@ async fn complete_direct(guard: &JobGuard, run_id: &str) -> Result<(), String> {
         Ok(run.clone())
     })?;
     cancelled(guard)?;
-    let publish = if run.config.auto_push && run.has_document_updates() && run.view.commit_sha.is_none() {
-        update_phase(app, id, run_id, "publish", "正在提交本轮文档")?;
-        Some(publish_written_docs(guard, run_id, &run, delivery).await?)
-    } else {
-        let repo = run.config.repo_path.clone();
-        let doc_dir = run.config.doc_dir.clone();
-        tokio::task::spawn_blocking(move || delivery.verify(&repo, &doc_dir))
-            .await
-            .map_err(|error| error.to_string())??;
-        None
-    };
+    let publish =
+        if run.config.auto_push && run.has_document_updates() && run.view.commit_sha.is_none() {
+            update_phase(app, id, run_id, "publish", "正在提交本轮文档")?;
+            Some(publish_written_docs(guard, run_id, &run, delivery).await?)
+        } else {
+            let repo = run.config.repo_path.clone();
+            let doc_dir = run.config.doc_dir.clone();
+            tokio::task::spawn_blocking(move || delivery.verify(&repo, &doc_dir))
+                .await
+                .map_err(|error| error.to_string())??;
+            None
+        };
     if let Some(publish) = &publish {
         edit_run(app, id, run_id, |run| {
             run.view.commit_sha = publish.commit_sha.clone();
@@ -3766,7 +3895,11 @@ async fn complete_direct(guard: &JobGuard, run_id: &str) -> Result<(), String> {
     // Only notify when files actually changed and the final checklist still has
     // business items. An explicit "无" after maintenance writes must stay silent.
     let should_notify = run.should_notify();
-    let outcome = if !run.has_document_updates() { RunOutcome::Unchanged } else { RunOutcome::Updated };
+    let outcome = if !run.has_document_updates() {
+        RunOutcome::Unchanged
+    } else {
+        RunOutcome::Updated
+    };
     if should_notify {
         finish(app, id, run_id, &detail, true, outcome)?;
         deliver(guard, run_id, &run).await;
@@ -3811,13 +3944,25 @@ fn prepare_delivery(run: &Run) -> Result<documents::Delivery, String> {
         return Err("门户缺少本轮同步回执，不能交付；请修订后再试".into());
     }
     let date = run.request.date_label(&run.view.started_at);
-    let business = run.result_summary.lines()
+    let business = run
+        .result_summary
+        .lines()
         .take_while(|line| !matches!(line.trim_start(), "## 覆盖" | "## 代码引用"))
         .collect::<Vec<_>>()
         .join("\n");
-    let daily = (run.engine_driven && run.daily_log_path().is_some_and(|path| !run.protects_document(&path)))
-        .then_some((date.as_str(), run.view.id.as_str(), business.as_str()));
-    documents::freeze_delivery(repo, &run.config.doc_dir, before, reviewed, daily, run.daily_receipt.as_ref())
+    let daily = (run.engine_driven
+        && run
+            .daily_log_path()
+            .is_some_and(|path| !run.protects_document(&path)))
+    .then_some((date.as_str(), run.view.id.as_str(), business.as_str()));
+    documents::freeze_delivery(
+        repo,
+        &run.config.doc_dir,
+        before,
+        reviewed,
+        daily,
+        run.daily_receipt.as_ref(),
+    )
 }
 
 async fn publish_written_docs(
@@ -3836,15 +3981,28 @@ async fn publish_written_docs(
         let Some(base) = base else {
             return Ok(None);
         };
-        let message = format!("docs: 自动同步逆向文档（{}，{file_count} 篇文档）", base.branch);
-        let commit = git::commit_reviewed_docs(&repo, &doc_dir, &base, &delivery.paths, &message, &marker, || {
-            delivery.verify(&repo, &doc_dir)
-        })?;
+        let message = format!(
+            "docs: 自动同步逆向文档（{}，{file_count} 篇文档）",
+            base.branch
+        );
+        let commit = git::commit_reviewed_docs(
+            &repo,
+            &doc_dir,
+            &base,
+            &delivery.paths,
+            &message,
+            &marker,
+            || delivery.verify(&repo, &doc_dir),
+        )?;
         Ok::<_, String>(commit)
     })
     .await
     .map_err(|error| error.to_string())??;
-    let Some(git::LocalDelivery { sha: commit_sha, index_warning }) = local else {
+    let Some(git::LocalDelivery {
+        sha: commit_sha,
+        index_warning,
+    }) = local
+    else {
         let protected = !run.protected_documents.is_empty();
         return Ok(PublishOutcome {
             commit_sha: None,
@@ -3875,10 +4033,19 @@ async fn publish_written_docs(
         Ok(()) => ("ok", format!("文档已提交并推送远端（{file_count} 篇）")),
         Err(error) => ("fail", format!("文档提交已保留在本地。{error}")),
     };
-    Ok(PublishOutcome { commit_sha: Some(commit_sha), push_status: push_status.into(), detail })
+    Ok(PublishOutcome {
+        commit_sha: Some(commit_sha),
+        push_status: push_status.into(),
+        detail,
+    })
 }
 
-async fn record_local_delivery(guard: &JobGuard, run_id: &str, sha: &str, detail: &str) -> Result<Run, String> {
+async fn record_local_delivery(
+    guard: &JobGuard,
+    run_id: &str,
+    sha: &str,
+    detail: &str,
+) -> Result<Run, String> {
     let run = edit_run(&guard.app, &guard.id, run_id, |run| {
         run.view.commit_sha = Some(sha.to_owned());
         run.view.push_status = "not-run".into();
@@ -3913,9 +4080,7 @@ fn notification_body(run: &Run) -> String {
         .scene_brief
         .as_ref()
         .filter(|_| run.coverage.is_empty())
-        .map(|brief| {
-            crate::reverse_doc_notice::uncovered_sources(&brief.sources, &run.summaries)
-        })
+        .map(|brief| crate::reverse_doc_notice::uncovered_sources(&brief.sources, &run.summaries))
         .unwrap_or_default();
     crate::reverse_doc_notice::compose(
         &run.config.name,
@@ -4126,16 +4291,32 @@ mod tests {
 
     #[test]
     fn project_mcp_specs_only_offer_bound_enabled_external_services() {
-        let rows = || [
-            ("reader", "docs", 1, "fixture"), ("not-bound", "other", 1, "fixture"),
-            ("off", "offline", 0, "fixture"), ("internal", "Docgen-Research", 1, "fixture"),
-            ("bridge", "nested", 1, "--docgen-readonly-mcp key"),
-        ].into_iter().map(|(id, name, enabled, args)| serde_json::from_value(serde_json::json!({
-            "id": id, "name": name, "enabled": enabled, "command": "node", "args": args,
-        })).unwrap()).collect();
+        let rows = || {
+            [
+                ("reader", "docs", 1, "fixture"),
+                ("not-bound", "other", 1, "fixture"),
+                ("off", "offline", 0, "fixture"),
+                ("internal", "Docgen-Research", 1, "fixture"),
+                ("bridge", "nested", 1, "--docgen-readonly-mcp key"),
+            ]
+            .into_iter()
+            .map(|(id, name, enabled, args)| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "name": name, "enabled": enabled, "command": "node", "args": args,
+                }))
+                .unwrap()
+            })
+            .collect()
+        };
         let ids = ["reader", "missing", "off", "internal", "bridge"].map(String::from);
         let services = project_mcp_specs(rows(), &ids);
-        assert_eq!(services.iter().map(|spec| spec.name.as_str()).collect::<Vec<_>>(), ["docs"]);
+        assert_eq!(
+            services
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect::<Vec<_>>(),
+            ["docs"]
+        );
         assert!(project_mcp_specs(rows(), &[]).is_empty());
     }
 
@@ -4147,10 +4328,7 @@ mod tests {
                 branch: "release".into(),
                 sha: "abc123".into(),
             },
-            files: vec![
-                "src/a.java".into(),
-                "src/b.java".into(),
-            ],
+            files: vec!["src/a.java".into(), "src/b.java".into()],
             commits: Vec::new(),
             base: None,
             date: "2026-12-04".into(),
@@ -4261,30 +4439,42 @@ mod tests {
         );
         run.view.files.push("doc/报价.md".into());
         run.view.quality = "未发现过时或矛盾".into();
-        run.summaries.push("## 群通知功能清单\n- 新增｜旧版｜错误结论｜旧规则".into());
+        run.summaries
+            .push("## 群通知功能清单\n- 新增｜旧版｜错误结论｜旧规则".into());
         run.research.findings.push(research::Finding {
-            topic: "追溯".into(), impact: "business".into(),
+            topic: "追溯".into(),
+            impact: "business".into(),
             conclusion: "调整 inquirySendTime 为 addTime".into(),
             ..Default::default()
         });
         run.research.findings.push(research::Finding {
-            topic: "维护".into(), impact: "maintenance".into(),
+            topic: "维护".into(),
+            impact: "maintenance".into(),
             conclusion: "父 POM 版本更新".into(),
             ..Default::default()
         });
         run.result_summary = "## 功能点\n- 补充技术说明\n## 群通知功能清单\n- 新增｜报价追溯｜可查看原始询价｜采购可核实报价来源\n- 修复｜重复报价｜同一报价仅展示一次｜采购可准确核对数量".into();
         let body = notification_body(&run);
-        assert!(body.contains("【新增】报价追溯 · 可查看原始询价。采购可核实报价来源"), "{body}");
+        assert!(
+            body.contains("【新增】报价追溯 · 可查看原始询价。采购可核实报价来源"),
+            "{body}"
+        );
         assert!(body.contains("【修复】重复报价") && body.contains("质量检查：已通过"));
         for text in ["旧版", "技术说明", "addTime", "POM", "维护说明"] {
             assert!(!body.contains(text), "{body}");
         }
         run.result_summary = "## 业务摘要\n- 支持按日期查询报价\n- 调整 inquirySendTime 为 addTime\n## 群通知功能清单\n无".into();
         let body = notification_body(&run);
-        assert!(body.contains("支持按日期查询报价") && !body.contains("addTime"), "{body}");
+        assert!(
+            body.contains("支持按日期查询报价") && !body.contains("addTime"),
+            "{body}"
+        );
         run.result_summary = "## 群通知功能清单\n无".into();
         let body = notification_body(&run);
-        assert!(!body.contains("未发现业务变化") && !body.contains("addTime"), "{body}");
+        assert!(
+            !body.contains("未发现业务变化") && !body.contains("addTime"),
+            "{body}"
+        );
         run.research.findings.remove(0);
         let body = notification_body(&run);
         assert!(body.contains("本次仅涉及维护，未发现业务变化。"), "{body}");
@@ -4388,7 +4578,15 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         db_schema(&conn).unwrap();
         let config = fixture_config("close-run");
-        let mut run = new_run(config.clone(), Request { kind: Kind::Backfill, baseline_mode: BaselineMode::Atlas, start_date: None, end_date: None });
+        let mut run = new_run(
+            config.clone(),
+            Request {
+                kind: Kind::Backfill,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        );
         run.view.status = Status::Failed;
         run.view.direct_write = true;
         run.view.files.push("doc/orders.md".into());
@@ -4412,7 +4610,15 @@ mod tests {
 
     #[test]
     fn discard_only_closes_inactive_runs_and_hides_legacy_draft_files() {
-        let mut run = new_run(fixture_config("legacy"), Request { kind: Kind::Baseline, baseline_mode: BaselineMode::Atlas, start_date: None, end_date: None });
+        let mut run = new_run(
+            fixture_config("legacy"),
+            Request {
+                kind: Kind::Baseline,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        );
         run.view.direct_write = false;
         run.view.files.push("doc/draft.md".into());
         for status in [Status::Running, Status::Completed] {
@@ -4440,11 +4646,22 @@ mod tests {
             (Kind::Incremental, BaselineMode::Atlas, "incremental"),
             (Kind::Backfill, BaselineMode::Atlas, "backfill"),
         ] {
-            let mut run = new_run(config.clone(), Request { kind, baseline_mode, start_date: None, end_date: None });
+            let mut run = new_run(
+                config.clone(),
+                Request {
+                    kind,
+                    baseline_mode,
+                    start_date: None,
+                    end_date: None,
+                },
+            );
             assert!(run.scene_prompt.is_none());
             assert_eq!(scene_kind(&run.request), key);
             run.capture_policy(&config, None);
-            assert_eq!(run.scene_prompt.as_deref(), Some(model::default_scene_prompt(key)));
+            assert_eq!(
+                run.scene_prompt.as_deref(),
+                Some(model::default_scene_prompt(key))
+            );
             assert_eq!(run.view.custom_policy, Some(false));
             assert!(ids.insert(run.view.policy_id.clone()));
             let original = run.view.policy_id.clone();
@@ -4461,34 +4678,52 @@ mod tests {
 
     #[test]
     fn catalog_doc_skill_policy_captures_saved_copy_and_scoped_file_for_both_engines() {
-        let root = std::env::temp_dir().join(format!("reverse-doc-skill-{:x}", rand::random::<u64>()));
+        let root =
+            std::env::temp_dir().join(format!("reverse-doc-skill-{:x}", rand::random::<u64>()));
         let repo = root.join("doc-repo");
         let folder = Path::new(".ai-workbench/skills/reverse-doc");
         let project_body = "工作区专用规则\n".repeat(1500);
-        for (directory, body) in [(&root, project_body.as_str()), (&repo, "文档仓专用规则")] {
+        for (directory, body) in [(&root, project_body.as_str()), (&repo, "文档仓专用规则")]
+        {
             let directory = directory.join(folder);
             std::fs::create_dir_all(&directory).unwrap();
-            std::fs::write(directory.join("SKILL.md"), format!("---\ndescription: 项目规则\n---\n{body}")).unwrap();
+            std::fs::write(
+                directory.join("SKILL.md"),
+                format!("---\ndescription: 项目规则\n---\n{body}"),
+            )
+            .unwrap();
         }
 
-        let builtin = crate::im_services::builtins().into_iter()
-            .find(|skill| skill.name == "reverse-doc").unwrap();
+        let builtin = crate::im_services::builtins()
+            .into_iter()
+            .find(|skill| skill.name == "reverse-doc")
+            .unwrap();
         let mut copy = builtin.clone();
         copy.name = format!("reverse-doc-copy-{:x}", rand::random::<u64>());
         copy.source = "custom".into();
         copy.body = format!("{}\n{}", copy.body, "保存后的自定义规则\n".repeat(1200));
         let mut conn = Connection::open_in_memory().unwrap();
         crate::im_workspace::init(&conn).unwrap();
-        crate::im_workspace::save(&mut conn, serde_json::json!({
-            "schemaVersion": 1, "revision": 0, "accounts": [], "profiles": [], "connectors": [],
-            "skills": [copy, builtin]
-        })).unwrap();
+        crate::im_workspace::save(
+            &mut conn,
+            serde_json::json!({
+                "schemaVersion": 1, "revision": 0, "accounts": [], "profiles": [], "connectors": [],
+                "skills": [copy, builtin]
+            }),
+        )
+        .unwrap();
         let mut workspace = crate::im_workspace::load(&conn).unwrap().unwrap();
         let mut config = fixture_config(repo.to_str().unwrap());
         config.workspace_path = root.to_str().unwrap().into();
-        let mut run = new_run(config.clone(), Request {
-            kind: Kind::Incremental, baseline_mode: BaselineMode::Atlas, start_date: None, end_date: None,
-        });
+        let mut run = new_run(
+            config.clone(),
+            Request {
+                kind: Kind::Incremental,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        );
 
         for engine in ["tianji", "dsh"] {
             config.engine = engine.into();
@@ -4499,7 +4734,10 @@ mod tests {
                 config.doc_skill = name.into();
                 run.capture_policy(&config, Some(&workspace));
                 let section = run.scene_skill.as_deref().unwrap();
-                assert_eq!(section, format!("\n\n## 文档规范（技能：{name} · {source}）\n{body}"));
+                assert_eq!(
+                    section,
+                    format!("\n\n## 文档规范（技能：{name} · {source}）\n{body}")
+                );
             }
         }
 
@@ -4525,12 +4763,15 @@ mod tests {
     #[test]
     fn backfill_awaiting_review_resumes_at_the_saved_checkpoint() {
         let config = fixture_config("review-resume");
-        let mut run = new_run(config.clone(), Request {
-            kind: Kind::Backfill,
-            baseline_mode: BaselineMode::Atlas,
-            start_date: Some("2026-12-16".into()),
-            end_date: Some("2026-12-18".into()),
-        });
+        let mut run = new_run(
+            config.clone(),
+            Request {
+                kind: Kind::Backfill,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: Some("2026-12-16".into()),
+                end_date: Some("2026-12-18".into()),
+            },
+        );
         run.structured_quality = true;
         run.tracked_writes = true;
         run.prepared = true;
@@ -4540,7 +4781,10 @@ mod tests {
         run.view.completed_batches = 1;
         run.view.files.push("doc/orders.md".into());
         assert_eq!(run.next_action(), Some(NextAction::Verify));
-        assert!(prepare_delivery(&run).err().unwrap().contains("独立质检尚未通过"));
+        assert!(prepare_delivery(&run)
+            .err()
+            .unwrap()
+            .contains("独立质检尚未通过"));
         let mut project = Project::new(config.clone());
         project.config.quality_check = false;
         project.runs.push(run.clone());
@@ -4549,15 +4793,24 @@ mod tests {
         assert_eq!(view.files, ["doc/orders.md"]);
 
         run.config.quality_check = false;
-        assert!(!run.review_allows_delivery(), "the host still has to verify coverage");
+        assert!(
+            !run.review_allows_delivery(),
+            "the host still has to verify coverage"
+        );
         run.skip_review();
         assert!(!run.review_approved());
         assert_eq!(run.next_action(), Some(NextAction::Deliver));
         run.config.quality_check = true;
-        assert!(!run.review_allows_delivery(), "a skipped review cannot satisfy an enabled review");
+        assert!(
+            !run.review_allows_delivery(),
+            "a skipped review cannot satisfy an enabled review"
+        );
 
         run.view.quality_review = Some(research::QualityReview {
-            verdict: research::QualityVerdict::Approved, issues: vec![], checked_evidence: 1, evidence: vec![],
+            verdict: research::QualityVerdict::Approved,
+            issues: vec![],
+            checked_evidence: 1,
+            evidence: vec![],
         });
         assert_eq!(run.next_action(), Some(NextAction::Deliver));
         run.view.status = Status::Completed;
@@ -4568,12 +4821,22 @@ mod tests {
     #[test]
     fn disabling_independent_review_does_not_discard_pending_coverage_repair() {
         let config = fixture_config("pending-coverage");
-        let mut run = new_run(config, Request { kind: Kind::Backfill,
-            baseline_mode: BaselineMode::Atlas, start_date: None, end_date: None });
+        let mut run = new_run(
+            config,
+            Request {
+                kind: Kind::Backfill,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        );
         run.structured_quality = true;
         run.view.completed_batches = 1;
         run.view.quality_review = Some(research::QualityReview {
-            verdict: research::QualityVerdict::Blocked, issues: vec![], checked_evidence: 0, evidence: vec![],
+            verdict: research::QualityVerdict::Blocked,
+            issues: vec![],
+            checked_evidence: 0,
+            evidence: vec![],
         });
         run.research.last_blockers = "独立质检发现阻断项".into();
         run.pending_repair = "覆盖核验发现以下问题".into();
@@ -4585,18 +4848,44 @@ mod tests {
 
     #[test]
     fn skipped_review_can_deliver_only_the_pinned_document_bytes() {
-        let root = std::env::temp_dir().join(format!("reverse-doc-skip-delivery-{:x}", rand::random::<u64>()));
+        let root = std::env::temp_dir().join(format!(
+            "reverse-doc-skip-delivery-{:x}",
+            rand::random::<u64>()
+        ));
         let repo = root.join("repo");
         let storage = root.join("snapshot");
         std::fs::create_dir_all(repo.join("doc")).unwrap();
         let repo_path = repo.to_str().unwrap();
         git_stdout(repo_path, &["init", "-b", "main"]).unwrap();
-        git_stdout(repo_path, &["-c", "user.name=Docs Test", "-c", "user.email=test@localhost",
-            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "fixture"]).unwrap();
+        git_stdout(
+            repo_path,
+            &[
+                "-c",
+                "user.name=Docs Test",
+                "-c",
+                "user.email=test@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "fixture",
+            ],
+        )
+        .unwrap();
         let mut config = fixture_config(repo_path);
         config.quality_check = false;
-        let mut run = new_run(config, Request { kind: Kind::Backfill, baseline_mode: BaselineMode::Atlas,
-            start_date: Some("2026-12-16".into()), end_date: Some("2026-12-18".into()) });
+        let mut run = new_run(
+            config,
+            Request {
+                kind: Kind::Backfill,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: Some("2026-12-16".into()),
+                end_date: Some("2026-12-18".into()),
+            },
+        );
         run.structured_quality = true;
         run.delivery_base = Some(git::delivery_base(repo_path).unwrap());
         run.before_documents = Some(documents::snapshot(repo_path, "doc", &storage).unwrap());
@@ -4605,7 +4894,13 @@ mod tests {
         run.latest_documents = Some(documents::snapshot(repo_path, "doc", &storage).unwrap());
         run.skip_review();
         let delivery = prepare_delivery(&run).unwrap();
-        assert_eq!(delivery.paths.get("doc/orders.md").and_then(Option::as_deref), Some(b"# Orders\n".as_slice()));
+        assert_eq!(
+            delivery
+                .paths
+                .get("doc/orders.md")
+                .and_then(Option::as_deref),
+            Some(b"# Orders\n".as_slice())
+        );
         assert!(notification_body(&run).contains("质量检查：已跳过"));
         std::fs::write(&path, "# Manual edit\n").unwrap();
         assert!(prepare_delivery(&run).is_err());
@@ -4614,7 +4909,8 @@ mod tests {
 
     #[test]
     fn dirty_docs_are_protected_without_blocking_generation() {
-        let root = std::env::temp_dir().join(format!("reverse-doc-protected-{:x}", rand::random::<u64>()));
+        let root =
+            std::env::temp_dir().join(format!("reverse-doc-protected-{:x}", rand::random::<u64>()));
         let repo = root.join("repo");
         let repo_path = repo.to_str().unwrap();
         std::fs::create_dir_all(repo.join("doc/updates")).unwrap();
@@ -4625,8 +4921,23 @@ mod tests {
         write("doc/deleted.md", "original");
         write("doc/index.html", "original");
         git_stdout(repo_path, &["add", "doc"]).unwrap();
-        git_stdout(repo_path, &["-c", "user.name=Docs Test", "-c", "user.email=test@localhost",
-            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-m", "fixture"]).unwrap();
+        git_stdout(
+            repo_path,
+            &[
+                "-c",
+                "user.name=Docs Test",
+                "-c",
+                "user.email=test@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-m",
+                "fixture",
+            ],
+        )
+        .unwrap();
         let head = git_stdout(repo_path, &["rev-parse", "HEAD"]).unwrap();
         write("outside.txt", "unrelated");
         git_stdout(repo_path, &["add", "outside.txt"]).unwrap();
@@ -4635,16 +4946,29 @@ mod tests {
         config.auto_push = true;
         config.quality_check = false;
         config.git_tools = false;
-        config.sources.push(Source { path: repo_path.into(), branch: "main".into() });
-        let mut run = new_run(config.clone(), Request { kind: Kind::Incremental, baseline_mode: BaselineMode::Atlas,
-            start_date: None, end_date: None });
+        config.sources.push(Source {
+            path: repo_path.into(),
+            branch: "main".into(),
+        });
+        let mut run = new_run(
+            config.clone(),
+            Request {
+                kind: Kind::Incremental,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        );
         run.structured_quality = true;
         run.tracked_writes = true;
         run.capture_policy(&config, None);
         let storage = root.join("snapshots");
         let (_, clean_base, clean_paths) = initial_document_state(&run, &storage).unwrap();
         assert!(clean_base.is_some());
-        assert!(clean_paths.is_empty(), "changes outside doc do not disable delivery");
+        assert!(
+            clean_paths.is_empty(),
+            "changes outside doc do not disable delivery"
+        );
 
         let daily = run.daily_log_path().unwrap();
         write("doc/staged.md", "staged version");
@@ -4657,14 +4981,26 @@ mod tests {
         let mut project = Project::new(config);
         project.baseline_ready = true;
         let inputs = prepare(&project, &run, &AtomicBool::new(false), |_, _| {}).unwrap();
-        assert_eq!(inputs.base, head, "native Git being off does not block pinned source collection");
+        assert_eq!(
+            inputs.base, head,
+            "native Git being off does not block pinned source collection"
+        );
 
         let (before, base, paths) = initial_document_state(&run, &storage).unwrap();
-        assert!(base.is_none(), "do not auto-commit when document edits predate the run");
+        assert!(
+            base.is_none(),
+            "do not auto-commit when document edits predate the run"
+        );
         assert_eq!(paths.len(), 5);
         run.protected_documents = paths;
         run.delivery_base = base;
-        for path in ["doc/STAGED.md", "doc/deleted.md", "doc/草稿 test.md", "doc/index.html", &daily] {
+        for path in [
+            "doc/STAGED.md",
+            "doc/deleted.md",
+            "doc/草稿 test.md",
+            "doc/index.html",
+            &daily,
+        ] {
             assert!(run.check_document_editable(path).is_err(), "{path}");
         }
         let fresh = "doc/generated.md";
@@ -4674,12 +5010,28 @@ mod tests {
         run.skip_review();
         let delivery = prepare_delivery(&run).unwrap();
         assert!(delivery.daily.is_none());
-        assert_eq!(delivery.paths.keys().map(String::as_str).collect::<Vec<_>>(), [fresh]);
+        assert_eq!(
+            delivery
+                .paths
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [fresh]
+        );
         delivery.verify(repo_path, "doc").unwrap();
         assert_eq!(git_stdout(repo_path, &["rev-parse", "HEAD"]).unwrap(), head);
-        assert_eq!(git_stdout(repo_path, &["show", ":doc/staged.md"]).unwrap(), "staged version");
-        assert_eq!(std::fs::read_to_string(repo.join("doc/staged.md")).unwrap(), "worktree version");
-        assert_eq!(std::fs::read_to_string(repo.join(&daily)).unwrap(), "manual log");
+        assert_eq!(
+            git_stdout(repo_path, &["show", ":doc/staged.md"]).unwrap(),
+            "staged version"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("doc/staged.md")).unwrap(),
+            "worktree version"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join(&daily)).unwrap(),
+            "manual log"
+        );
         write("doc/草稿 test.md", "edited during run");
         assert!(prepare_delivery(&run).is_err());
         std::fs::remove_dir_all(root).unwrap();
@@ -4688,8 +5040,15 @@ mod tests {
     #[test]
     fn resume_action_matches_checkpoints_and_delivery_state() {
         let config = fixture_config("resume");
-        let mut run = new_run(config.clone(), Request { kind: Kind::Incremental,
-            baseline_mode: BaselineMode::Atlas, start_date: None, end_date: None });
+        let mut run = new_run(
+            config.clone(),
+            Request {
+                kind: Kind::Incremental,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        );
         run.capture_policy(&config, None);
         run.view.status = Status::Failed;
         assert_eq!(run.next_action(), Some(NextAction::Retry));
@@ -4738,10 +5097,12 @@ mod tests {
             },
         );
         run.view.files = vec!["doc/orders.md".into()];
-        run.result_summary = "## 群通知功能清单\n无。（本批仅换锚，无任何可确认的功能或规则变化。）".into();
+        run.result_summary =
+            "## 群通知功能清单\n无。（本批仅换锚，无任何可确认的功能或规则变化。）".into();
         assert!(run.has_document_updates());
         assert!(!run.should_notify());
-        run.result_summary = "## 群通知功能清单\n- 修复｜商品导入｜按批次统计失败数｜运营可核对导入结果".into();
+        run.result_summary =
+            "## 群通知功能清单\n- 修复｜商品导入｜按批次统计失败数｜运营可核对导入结果".into();
         assert!(run.should_notify());
         run.result_summary = "## 本轮成果\n- 仅换锚与批次登记".into();
         assert!(run.should_notify());
@@ -4766,14 +5127,21 @@ mod tests {
         }
         fn validate_branch(&mut self, path: &str, branch: &str) -> Result<(), String> {
             self.validations.push((path.into(), branch.into()));
-            if branch == "missing" { Err("missing branch".into()) } else { Ok(()) }
+            if branch == "missing" {
+                Err("missing branch".into())
+            } else {
+                Ok(())
+            }
         }
     }
 
     fn saved_settings_fixture() -> ProjectConfig {
         let mut config = fixture_config("D:/qa/repo");
         config.id = for_id(&config.repo_path);
-        config.sources = vec![Source { path: config.repo_path.clone(), branch: "main".into() }];
+        config.sources = vec![Source {
+            path: config.repo_path.clone(),
+            branch: "main".into(),
+        }];
         config
     }
 
@@ -4797,7 +5165,10 @@ mod tests {
     fn notice_prompt_is_an_optional_normalized_project_setting() {
         let old = saved_settings_fixture();
         assert!(old.notice_prompt.is_empty());
-        assert!(serde_json::to_value(&old).unwrap().get("noticePrompt").is_none());
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("noticePrompt")
+            .is_none());
         let defaults = reverse_doc_prompt_defaults();
         assert_eq!(defaults.notice_prompt, model::DEFAULT_NOTICE_PROMPT);
 
@@ -4806,7 +5177,8 @@ mod tests {
         draft.notice_prompt = "  从采购人员角度说明变化\n".into();
         let saved = normalize_config_for_save(draft, Some(&old), &mut repos).unwrap();
         assert_eq!(saved.notice_prompt, "从采购人员角度说明变化");
-        let mut reloaded: ProjectConfig = serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
+        let mut reloaded: ProjectConfig =
+            serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
         assert_eq!(reloaded.notice_prompt, "从采购人员角度说明变化");
         reloaded.notice_prompt = defaults.notice_prompt.into();
         let restored = normalize_config_for_save(reloaded, Some(&old), &mut repos).unwrap();
@@ -4817,21 +5189,37 @@ mod tests {
     #[test]
     fn notice_prompt_retry_drops_only_the_old_writer_session() {
         let mut config = fixture_config("notice-retry");
-        let mut run = new_run(config.clone(), Request { kind: Kind::Incremental,
-            baseline_mode: BaselineMode::Atlas, start_date: None, end_date: None });
-        run.writer_session = Some(model::WriterCheckpoint { scope: "scope".into(), id: "session".into() });
+        let mut run = new_run(
+            config.clone(),
+            Request {
+                kind: Kind::Incremental,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        );
+        run.writer_session = Some(model::WriterCheckpoint {
+            scope: "scope".into(),
+            id: "session".into(),
+        });
         config.notice_prompt = "优先说明采购流程".into();
         config.webhooks.feishu = "https://example.invalid/hook".into();
         run.refresh_notice_prompt(&config);
         assert!(run.config.notice_prompt.is_empty());
         assert!(run.writer_session.is_some());
-        assert!(!run.config.webhooks.configured(), "updating guidance must not add a channel to a run");
+        assert!(
+            !run.config.webhooks.configured(),
+            "updating guidance must not add a channel to a run"
+        );
 
         run.config.webhooks = config.webhooks.clone();
         run.view.completed_batches = 1;
         run.pending_repair = "核对消费端".into();
         run.refresh_notice_prompt(&run.config.clone());
-        assert!(run.writer_session.is_some(), "unchanged guidance keeps the writer session");
+        assert!(
+            run.writer_session.is_some(),
+            "unchanged guidance keeps the writer session"
+        );
         run.refresh_notice_prompt(&config);
         assert_eq!(run.config.notice_prompt, config.notice_prompt);
         assert!(run.writer_session.is_none());
@@ -4843,11 +5231,17 @@ mod tests {
     fn settings_save_validates_only_changed_sources() {
         let old = saved_settings_fixture();
         let mut draft = old.clone();
-        draft.sources.push(Source { path: "D:/qa/other".into(), branch: "develop".into() });
+        draft.sources.push(Source {
+            path: "D:/qa/other".into(),
+            branch: "develop".into(),
+        });
         let mut repos = CountingRepositories::default();
         normalize_config_for_save(draft, Some(&old), &mut repos).unwrap();
         assert_eq!(repos.roots, 1);
-        assert_eq!(repos.validations, vec![("D:/qa/other".into(), "develop".into())]);
+        assert_eq!(
+            repos.validations,
+            vec![("D:/qa/other".into(), "develop".into())]
+        );
 
         let mut draft = old.clone();
         draft.sources[0].branch = "missing".into();
@@ -4864,7 +5258,9 @@ mod tests {
                 resolved_root: Some("D:/qa".into()),
                 ..Default::default()
             };
-            let error = normalize_config_for_save(draft, Some(&old), &mut repos).err().unwrap();
+            let error = normalize_config_for_save(draft, Some(&old), &mut repos)
+                .err()
+                .unwrap();
             assert!(error.contains("根目录"), "{error}");
             assert_eq!(repos.roots, 1);
             assert_eq!(repos.branches + repos.validations.len(), 0);
@@ -4877,7 +5273,10 @@ mod tests {
         draft.sources[0].branch.clear();
         let mut repos = CountingRepositories::default();
         normalize_config_for_save(draft, None, &mut repos).unwrap();
-        assert_eq!(repos.roots, 1, "document and source root must share one lookup");
+        assert_eq!(
+            repos.roots, 1,
+            "document and source root must share one lookup"
+        );
         assert_eq!(repos.branches, 1);
         assert_eq!(repos.validations.len(), 1);
     }
@@ -4902,7 +5301,8 @@ mod tests {
         let mut old = saved_settings_fixture();
         old.repo_path = std::env::temp_dir()
             .join(format!("reverse-doc-missing-{:x}", rand::random::<u128>()))
-            .to_string_lossy().into_owned();
+            .to_string_lossy()
+            .into_owned();
         old.id = for_id(&old.repo_path);
         old.sources[0].path = old.repo_path.clone();
         let mut draft = old.clone();
@@ -4912,7 +5312,10 @@ mod tests {
             normalize_config_for_save(draft.clone(), Some(&old), &mut LiveConfigRepositories)
                 .unwrap();
         }
-        eprintln!("ordinary settings normalization: {:?} / 100 saves (no Git)", started.elapsed());
+        eprintln!(
+            "ordinary settings normalization: {:?} / 100 saves (no Git)",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -4920,10 +5323,15 @@ mod tests {
         let mut old = saved_settings_fixture();
         old.workspace_path = "D:/qa".into();
         let mut draft = old.clone();
-        draft.sources.push(Source { path: "D:/outside/repo".into(), branch: "main".into() });
+        draft.sources.push(Source {
+            path: "D:/outside/repo".into(),
+            branch: "main".into(),
+        });
         let mut repos = CountingRepositories::default();
         assert!(normalize_config_for_save(draft, Some(&old), &mut repos)
-            .err().unwrap().contains("来源仓必须位于"));
+            .err()
+            .unwrap()
+            .contains("来源仓必须位于"));
         let mut draft = old.clone();
         draft.schedule_time = "25:99".into();
         assert!(normalize_config_for_save(draft, Some(&old), &mut repos).is_err());
@@ -4958,11 +5366,18 @@ mod tests {
         let expected = Some(fingerprint.as_str());
         let mut project = Project::new(old.clone());
         project.baseline_ready = true;
-        project.cursors.insert(old.repo_path.clone(), "latest-sha".into());
-        project.runs.push(new_run(old.clone(), Request {
-            kind: Kind::Baseline, baseline_mode: BaselineMode::Atlas,
-            start_date: None, end_date: None,
-        }));
+        project
+            .cursors
+            .insert(old.repo_path.clone(), "latest-sha".into());
+        project.runs.push(new_run(
+            old.clone(),
+            Request {
+                kind: Kind::Baseline,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        ));
         save(&conn, &project).unwrap();
         let mut draft = old.clone();
         draft.name = "updated".into();
@@ -4971,8 +5386,10 @@ mod tests {
         assert_eq!(view.runs.len(), 1);
         assert_eq!(view.cursors.get(&old.repo_path).unwrap(), "latest-sha");
         assert!(view.baseline_ready);
-        assert!(commit_config(&conn, old.clone(), expected).is_err(),
-            "another save during validation must conflict");
+        assert!(
+            commit_config(&conn, old.clone(), expected).is_err(),
+            "another save during validation must conflict"
+        );
 
         project.removed = true;
         save(&conn, &project).unwrap();
@@ -4989,10 +5406,15 @@ mod tests {
         let mut project = Project::new(old.clone());
         project.baseline_ready = true;
         project.cursors.insert(old.repo_path.clone(), "sha".into());
-        project.runs.push(new_run(old.clone(), Request {
-            kind: Kind::Baseline, baseline_mode: BaselineMode::Atlas,
-            start_date: None, end_date: None,
-        }));
+        project.runs.push(new_run(
+            old.clone(),
+            Request {
+                kind: Kind::Baseline,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        ));
         save(&conn, &project).unwrap();
         let mut draft = old.clone();
         draft.doc_dir = "manual".into();
@@ -5123,9 +5545,10 @@ mod tests {
     fn reset_cursors_clears_checkpoints_but_keeps_baseline() {
         let mut project = Project::new(fixture_config("reset-cursors"));
         project.baseline_ready = true;
-        project
-            .cursors
-            .insert("D:/repo/a".into(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
+        project.cursors.insert(
+            "D:/repo/a".into(),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        );
         project
             .cursor_branches
             .insert("D:/repo/a".into(), "release".into());
@@ -5137,7 +5560,10 @@ mod tests {
 
     #[test]
     fn reverted_generated_documents_are_detected_as_behind() {
-        let root = std::env::temp_dir().join(format!("reverse-doc-freshness-{:x}", rand::random::<u128>()));
+        let root = std::env::temp_dir().join(format!(
+            "reverse-doc-freshness-{:x}",
+            rand::random::<u128>()
+        ));
         let repo = root.join("repo");
         std::fs::create_dir_all(repo.join("doc")).unwrap();
         let git = |args: &[&str]| {
@@ -5146,7 +5572,11 @@ mod tests {
                 .args(args)
                 .output()
                 .unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         };
         git(&["init", "-b", "main"]);
         git(&["config", "user.name", "Doc"]);
@@ -5189,7 +5619,8 @@ mod tests {
 
     #[test]
     fn restored_docs_at_head_scan_lookback_when_no_prior_range() {
-        let dir = std::env::temp_dir().join(format!("rd lookback restore {}", rand::random::<u64>()));
+        let dir =
+            std::env::temp_dir().join(format!("rd lookback restore {}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
         let git = |args: &[&str]| {
             let result = std::process::Command::new("git")
@@ -5206,7 +5637,18 @@ mod tests {
             let status = std::process::Command::new("git")
                 .current_dir(&dir)
                 .env("GIT_COMMITTER_DATE", when.to_rfc3339())
-                .args(["-c", "user.name=Doc", "-c", "user.email=doc@example.test", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "fixture"])
+                .args([
+                    "-c",
+                    "user.name=Doc",
+                    "-c",
+                    "user.email=doc@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "fixture",
+                ])
                 .output()
                 .unwrap();
             assert!(status.status.success(), "{:?}", status);
@@ -5242,13 +5684,17 @@ mod tests {
         let queries = queries::Queries::new(&brief, &cfg);
         let stop = AtomicBool::new(false);
         assert!(queries.has_backfill_commits(&stop).unwrap());
-        assert_eq!(queries.materialize().unwrap().sources[0].commits, vec![recent]);
+        assert_eq!(
+            queries.materialize().unwrap().sources[0].commits,
+            vec![recent]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn restored_docs_at_head_reuse_last_backfill_dates() {
-        let dir = std::env::temp_dir().join(format!("rd backfill restore {}", rand::random::<u64>()));
+        let dir =
+            std::env::temp_dir().join(format!("rd backfill restore {}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
         let git = |args: &[&str]| {
             let result = std::process::Command::new("git")
@@ -5265,7 +5711,18 @@ mod tests {
             let status = std::process::Command::new("git")
                 .current_dir(&dir)
                 .env("GIT_COMMITTER_DATE", date)
-                .args(["-c", "user.name=Doc", "-c", "user.email=doc@example.test", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "fixture"])
+                .args([
+                    "-c",
+                    "user.name=Doc",
+                    "-c",
+                    "user.email=doc@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "fixture",
+                ])
                 .output()
                 .unwrap();
             assert!(status.status.success(), "{:?}", status);
@@ -5301,7 +5758,10 @@ mod tests {
         let queries = queries::Queries::new(&brief, &cfg);
         let stop = AtomicBool::new(false);
         assert!(queries.has_backfill_commits(&stop).unwrap());
-        assert_eq!(queries.materialize().unwrap().sources[0].commits, vec![recent]);
+        assert_eq!(
+            queries.materialize().unwrap().sources[0].commits,
+            vec![recent]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

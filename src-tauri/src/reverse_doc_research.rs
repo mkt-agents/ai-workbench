@@ -79,7 +79,10 @@ pub(super) struct Finding {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Disposition { Updated, Covered }
+pub(super) enum Disposition {
+    Updated,
+    Covered,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -132,7 +135,11 @@ impl ReviewReference {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Role { Writer, Reader, Reviewer }
+enum Role {
+    Writer,
+    Reader,
+    Reviewer,
+}
 
 struct ReviewCheckpoint {
     snapshot: Snapshot,
@@ -155,16 +162,34 @@ pub(super) fn valid_review_range(start: usize, end: usize) -> bool {
 
 impl ReviewCheckpoint {
     fn document(&self, location: &DocumentLocation) -> Result<Value, String> {
-        let DocumentLocation { path, start_line, end_line } = location;
+        let DocumentLocation {
+            path,
+            start_line,
+            end_line,
+        } = location;
         if !valid_review_range(*start_line, *end_line) {
             return Err("每次请读取 1 到 30 行".into());
         }
-        if self.excluded_log.as_ref().is_some_and(|log| path.eq_ignore_ascii_case(log)) {
+        if self
+            .excluded_log
+            .as_ref()
+            .is_some_and(|log| path.eq_ignore_ascii_case(log))
+        {
             return Err("自动日更日志不能作为业务证据".into());
         }
         let text = self.snapshot.snapshot_markdown(path)?;
-        let lines: Vec<_> = text.lines().enumerate().skip(start_line - 1).take(end_line - start_line + 1)
-            .map(|(index, line)| format!("{}: {}", index + 1, line.chars().take(2000).collect::<String>()))
+        let lines: Vec<_> = text
+            .lines()
+            .enumerate()
+            .skip(start_line - 1)
+            .take(end_line - start_line + 1)
+            .map(|(index, line)| {
+                format!(
+                    "{}: {}",
+                    index + 1,
+                    line.chars().take(2000).collect::<String>()
+                )
+            })
             .collect();
         if lines.len() != end_line - start_line + 1 {
             return Err("文档快照中的行号无效".into());
@@ -238,9 +263,16 @@ fn initialize(run: &mut Run, brief: &SceneBrief) {
 pub(super) fn maintenance_only(run: &Run) -> bool {
     let findings = &run.research.findings;
     run.request.kind != Kind::Baseline
-        && !findings.iter().any(|f| matches!(f.impact.as_str(), "business" | "pending"))
-        && findings.iter().any(|f| f.impact == "maintenance" && !f.conclusion.trim().is_empty())
-        && run.coverage.iter().all(|row| matches!(row.status.as_str(), "maintenance" | "unchanged"))
+        && !findings
+            .iter()
+            .any(|f| matches!(f.impact.as_str(), "business" | "pending"))
+        && findings
+            .iter()
+            .any(|f| f.impact == "maintenance" && !f.conclusion.trim().is_empty())
+        && run
+            .coverage
+            .iter()
+            .all(|row| matches!(row.status.as_str(), "maintenance" | "unchanged"))
 }
 
 pub(super) fn references(run: &Run) -> Vec<String> {
@@ -314,26 +346,37 @@ pub(crate) fn builtin_catalog() -> &'static [BuiltinTool] {
             let no_portal = definitions(role, true, true, false);
             for tool in definitions(role, true, true, true) {
                 let name = tool["name"].as_str().expect("project tool name");
-                let entry = catalog.entry(name.to_owned()).or_insert_with(|| BuiltinTool {
-                    name: name.to_owned(),
-                    description: tool["description"].as_str().expect("project tool description").into(),
-                    group: match name {
-                        "research_check" | "review_evidence" => "quality",
-                        name if name.starts_with("research_") => "research",
-                        name if name.starts_with("document_") => "documents",
-                        _ => "evidence",
-                    },
-                    roles: Vec::new(),
-                    condition: if !no_portal.iter().any(|definition| definition["name"] == name) {
-                        "portal"
-                    } else if !serial.iter().any(|definition| definition["name"] == name) {
-                        "parallel"
-                    } else if !untracked.iter().any(|definition| definition["name"] == name) {
-                        "tracked"
-                    } else {
-                        "always"
-                    },
-                });
+                let entry = catalog
+                    .entry(name.to_owned())
+                    .or_insert_with(|| BuiltinTool {
+                        name: name.to_owned(),
+                        description: tool["description"]
+                            .as_str()
+                            .expect("project tool description")
+                            .into(),
+                        group: match name {
+                            "research_check" | "review_evidence" => "quality",
+                            name if name.starts_with("research_") => "research",
+                            name if name.starts_with("document_") => "documents",
+                            _ => "evidence",
+                        },
+                        roles: Vec::new(),
+                        condition: if !no_portal
+                            .iter()
+                            .any(|definition| definition["name"] == name)
+                        {
+                            "portal"
+                        } else if !serial.iter().any(|definition| definition["name"] == name) {
+                            "parallel"
+                        } else if !untracked
+                            .iter()
+                            .any(|definition| definition["name"] == name)
+                        {
+                            "tracked"
+                        } else {
+                            "always"
+                        },
+                    });
                 entry.roles.push(role);
             }
         }
@@ -539,12 +582,20 @@ impl Broker {
         Ok(self.host.reviewer.clone())
     }
     pub fn allow_write(&self, allowed: bool) -> Result<(), String> {
-        *self.host.write_open.lock().map_err(|_| "文档写入会话不可用")? = allowed;
+        *self
+            .host
+            .write_open
+            .lock()
+            .map_err(|_| "文档写入会话不可用")? = allowed;
         Ok(())
     }
     pub fn end_review(&self) -> Result<ReviewObservation, String> {
         let mut review = self.host.review.lock().map_err(|_| "质检证据不可用")?;
-        Ok(review.take().map_or_else(ReviewObservation::default, |checkpoint| checkpoint.observation))
+        Ok(review
+            .take()
+            .map_or_else(ReviewObservation::default, |checkpoint| {
+                checkpoint.observation
+            }))
     }
     pub async fn materialize(&self) -> Result<SceneBrief, String> {
         let host = self.host.clone();
@@ -574,7 +625,8 @@ fn save_finding(findings: &mut Vec<Finding>, finding: Finding) {
         findings.push(finding);
         return;
     };
-    if old.impact != "maintenance" || finding.impact != "maintenance"
+    if old.impact != "maintenance"
+        || finding.impact != "maintenance"
         || old.conclusion.trim() != finding.conclusion.trim()
     {
         *old = finding;
@@ -649,20 +701,29 @@ impl Host {
                 }
                 _ => {
                     let value = self.queries.call(name, args)?;
-                    if role == Role::Reviewer && name == "service_diff"
-                        && value["items"].as_array().is_some_and(|items| !items.is_empty())
+                    if role == Role::Reviewer
+                        && name == "service_diff"
+                        && value["items"]
+                            .as_array()
+                            .is_some_and(|items| !items.is_empty())
                     {
                         if let (Some(service), Some(path), Some(sha)) = (
-                            args["service"].as_str(), value["path"].as_str(), value["sha"].as_str(),
+                            args["service"].as_str(),
+                            value["path"].as_str(),
+                            value["sha"].as_str(),
                         ) {
                             self.with_review(|checkpoint| {
-                                checkpoint.observation.source_diffs.insert((service.into(), path.into(), sha.into()));
+                                checkpoint.observation.source_diffs.insert((
+                                    service.into(),
+                                    path.into(),
+                                    sha.into(),
+                                ));
                                 Ok(())
                             })?;
                         }
                     }
                     Ok(value)
-                },
+                }
             }
         });
         let error = result.is_err();
@@ -673,22 +734,43 @@ impl Host {
         let path = args["path"].as_str().ok_or("缺少文档路径")?;
         let saved = project(&self.app, &self.project)?;
         let run = saved.run(&self.run)?;
-        let writable = !run.protects_document(path) && !run.daily_log_path().is_some_and(|log| path.eq_ignore_ascii_case(&log));
+        let writable = !run.protects_document(path)
+            && !run
+                .daily_log_path()
+                .is_some_and(|log| path.eq_ignore_ascii_case(&log));
         let snapshot = run.latest_documents.as_ref().ok_or("缺少文档检查点")?;
         let Some((text, hash)) = snapshot.tracked_markdown(path)? else {
             return Ok(json!({"path":path,"exists":false,"writable":writable}));
         };
-        let offset = args["offset"].as_u64().and_then(|value| usize::try_from(value).ok()).unwrap_or(0);
+        let offset = args["offset"]
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(0);
         let total = text.lines().count();
-        let items: Vec<_> = text.lines().enumerate().skip(offset).take(30)
-            .map(|(index, line)| format!("{}: {}", index + 1, line.chars().take(2000).collect::<String>())).collect();
+        let items: Vec<_> = text
+            .lines()
+            .enumerate()
+            .skip(offset)
+            .take(30)
+            .map(|(index, line)| {
+                format!(
+                    "{}: {}",
+                    index + 1,
+                    line.chars().take(2000).collect::<String>()
+                )
+            })
+            .collect();
         let end = offset.saturating_add(items.len());
-        Ok(json!({"path":path,"exists":true,"writable":writable,"sha256":hash,"total":total,"next":(end < total).then_some(end),"items":items}))
+        Ok(
+            json!({"path":path,"exists":true,"writable":writable,"sha256":hash,"total":total,"next":(end < total).then_some(end),"items":items}),
+        )
     }
 
     fn write_document(&self, args: &Value) -> Result<Value, String> {
         let writing = self.write_open.lock().map_err(|_| "文档写入会话不可用")?;
-        if !*writing { return Err("文档写入回合已结束".into()); }
+        if !*writing {
+            return Err("文档写入回合已结束".into());
+        }
         let path = args["path"].as_str().ok_or("缺少文档路径")?;
         let content = args["content"].as_str().ok_or("缺少文档内容")?;
         self.edit(|run| {
@@ -696,13 +778,19 @@ impl Host {
                 return Err("当前阶段不允许写文档".into());
             }
             run.check_document_editable(path)?;
-            if run.daily_log_path().is_some_and(|log| path.eq_ignore_ascii_case(&log)) {
+            if run
+                .daily_log_path()
+                .is_some_and(|log| path.eq_ignore_ascii_case(&log))
+            {
                 return Err("当日日更日志由宿主维护".into());
             }
             conflict_guard(&run.config.repo_path)?;
             let snapshot = run.latest_documents.as_ref().ok_or("缺少文档检查点")?;
             let current = snapshot.tracked_markdown(path)?;
-            let supplied = args.get("sha256").map(|value| value.as_str().ok_or("文档指纹必须是字符串")).transpose()?;
+            let supplied = args
+                .get("sha256")
+                .map(|value| value.as_str().ok_or("文档指纹必须是字符串"))
+                .transpose()?;
             if current.as_ref().map(|(_, hash)| hash.as_str()) != supplied {
                 return Err("文档版本已变化或文件已存在，请先读取检查点".into());
             }
@@ -721,10 +809,18 @@ impl Host {
     fn sync_portal(&self, args: &Value) -> Result<Value, String> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct Input { path: String, sha256: String, start_line: usize, end_line: usize }
-        let input: Input = serde_json::from_value(args.clone()).map_err(|_| "请提供版本日志路径、指纹和摘要行号")?;
+        struct Input {
+            path: String,
+            sha256: String,
+            start_line: usize,
+            end_line: usize,
+        }
+        let input: Input = serde_json::from_value(args.clone())
+            .map_err(|_| "请提供版本日志路径、指纹和摘要行号")?;
         let lease = self.write_open.lock().map_err(|_| "文档写入会话不可用")?;
-        if !*lease { return Err("文档写入回合已结束".into()); }
+        if !*lease {
+            return Err("文档写入回合已结束".into());
+        }
         self.edit(|run| {
             if !run.tracked_writes || !run.structured_quality || !matches!(run.view.phase.as_str(), "generate" | "repair") {
                 return Err("当前轮次不允许同步门户".into());
@@ -746,23 +842,31 @@ impl Host {
             Ok(json!({"path":path,"version":version,"source":input.path,"startLine":input.start_line,"endLine":input.end_line}))
         })
     }
-    fn with_review<T>(&self, callback: impl FnOnce(&mut ReviewCheckpoint) -> Result<T, String>) -> Result<T, String> {
+    fn with_review<T>(
+        &self,
+        callback: impl FnOnce(&mut ReviewCheckpoint) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut review = self.review.lock().map_err(|_| "质检证据不可用")?;
         callback(review.as_mut().ok_or("质检已结束")?)
     }
 
     fn read_review_evidence(&self, args: &Value) -> Result<Value, String> {
-        let reference: ReviewReference = serde_json::from_value(args.clone())
-            .map_err(|_| "请提供完整的源码引用或文档行号")?;
+        let reference: ReviewReference =
+            serde_json::from_value(args.clone()).map_err(|_| "请提供完整的源码引用或文档行号")?;
         self.with_review(|checkpoint| {
             let result = match &reference {
                 ReviewReference::Document(location) => checkpoint.document(location)?,
-                ReviewReference::Source { service, citation } => self.read_source_evidence(service, citation)?,
+                ReviewReference::Source { service, citation } => {
+                    self.read_source_evidence(service, citation)?
+                }
             };
-            if !result["items"].as_array().is_some_and(|lines| lines.iter().any(|line| {
-                line.as_str().and_then(|text| text.split_once(": "))
-                    .is_some_and(|(_, content)| !content.trim().is_empty())
-            })) {
+            if !result["items"].as_array().is_some_and(|lines| {
+                lines.iter().any(|line| {
+                    line.as_str()
+                        .and_then(|text| text.split_once(": "))
+                        .is_some_and(|(_, content)| !content.trim().is_empty())
+                })
+            }) {
                 return Err("引用范围没有可核实内容".into());
             }
             checkpoint.observation.reads.insert(reference);
@@ -776,11 +880,19 @@ impl Host {
             return Err("每次请读取 1 到 30 行".into());
         }
         let path = path.strip_prefix("./").unwrap_or(path);
-        let relative = if service == "." { Some(path) } else { path.strip_prefix(&format!("{service}/")) }
-            .ok_or("引用路径不属于指定服务")?;
+        let relative = if service == "." {
+            Some(path)
+        } else {
+            path.strip_prefix(&format!("{service}/"))
+        }
+        .ok_or("引用路径不属于指定服务")?;
         let value = self.queries.call("service_file", &json!({"service":service,"path":relative,"sha":sha,"offset":start-1,"limit":end-start+1}))?;
-        if value["total"].as_u64().is_some_and(|total| total >= end as u64)
-            && value["items"].as_array().is_some_and(|items| items.len() == end - start + 1)
+        if value["total"]
+            .as_u64()
+            .is_some_and(|total| total >= end as u64)
+            && value["items"]
+                .as_array()
+                .is_some_and(|items| items.len() == end - start + 1)
         {
             return Ok(value);
         }
@@ -831,7 +943,9 @@ impl Host {
                     if !finding.documents.contains(&location.path)
                         || !valid_review_range(location.start_line, location.end_line)
                     {
-                        return Err("locations 必须使用 documents 中的路径，且每个位置为 1 到 30 行".into());
+                        return Err(
+                            "locations 必须使用 documents 中的路径，且每个位置为 1 到 30 行".into(),
+                        );
                     }
                 }
             }
@@ -1020,14 +1134,16 @@ impl Host {
                 Some("diff") => {
                     let path = args["path"].as_str().unwrap_or("");
                     let value = review_diff(run, path, offset)?;
-                    if role == Role::Reviewer && value["text"].as_str().is_some_and(|text| !text.is_empty()) {
+                    if role == Role::Reviewer
+                        && value["text"].as_str().is_some_and(|text| !text.is_empty())
+                    {
                         self.with_review(|checkpoint| {
                             checkpoint.observation.diffs.insert(path.into());
                             Ok(())
                         })?;
                     }
                     return Ok(value);
-                },
+                }
                 Some("findings") => page(&run.research.findings, offset),
                 Some("knowledge") => self.knowledge(&project, run, offset)?,
                 Some("coverage") => page(&run.coverage, offset),
@@ -1041,9 +1157,18 @@ impl Host {
     }
 }
 
-fn replacement_text(current: Option<&str>, old: Option<&Value>, content: &str) -> Result<String, String> {
-    let Some(old) = old else { return Ok(content.into()); };
-    let old = old.as_str().filter(|text| !text.is_empty()).ok_or("替换原文不能为空")?;
+fn replacement_text(
+    current: Option<&str>,
+    old: Option<&Value>,
+    content: &str,
+) -> Result<String, String> {
+    let Some(old) = old else {
+        return Ok(content.into());
+    };
+    let old = old
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or("替换原文不能为空")?;
     let original = current.ok_or("不存在的文档不能局部替换")?;
     let matches = original.match_indices(old).take(2).count();
     if matches == 1 {
@@ -1080,7 +1205,8 @@ mod tests {
         let repo = root.join("repo");
         let file = repo.join("doc/topic.md");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let capture = || documents::snapshot(repo.to_str().unwrap(), "doc", &root.join("store")).unwrap();
+        let capture =
+            || documents::snapshot(repo.to_str().unwrap(), "doc", &root.join("store")).unwrap();
         let mut run = new_run(
             fixture_config("prod"),
             Request {
@@ -1110,8 +1236,15 @@ mod tests {
             excluded_log: None,
             observation: ReviewObservation::default(),
         };
-        let mut location = DocumentLocation { path: path.into(), start_line: 2, end_line: 2 };
-        assert_eq!(checkpoint.document(&location).unwrap()["items"][0], "2: checkpoint");
+        let mut location = DocumentLocation {
+            path: path.into(),
+            start_line: 2,
+            end_line: 2,
+        };
+        assert_eq!(
+            checkpoint.document(&location).unwrap()["items"][0],
+            "2: checkpoint"
+        );
         location.end_line = 3;
         assert!(checkpoint.document(&location).is_err());
         std::fs::remove_dir_all(root).unwrap();
@@ -1121,8 +1254,11 @@ mod tests {
     fn maintenance_batches_accumulate_until_the_conclusion_changes() {
         let mut findings = Vec::new();
         let mut batch = Finding {
-            topic: "注释".into(), impact: "maintenance".into(), conclusion: "仅更新注释".into(),
-            services: vec!["a".into()], ..Default::default()
+            topic: "注释".into(),
+            impact: "maintenance".into(),
+            conclusion: "仅更新注释".into(),
+            services: vec!["a".into()],
+            ..Default::default()
         };
         save_finding(&mut findings, batch.clone());
         batch.services = vec!["b".into()];
@@ -1161,7 +1297,11 @@ mod tests {
         assert!(!serial.contains("document_sync_portal"));
         let writer = names(Role::Writer, true, true);
         assert!(writer.contains("document_sync_portal"));
-        assert!(writer.contains("research_delegate") && writer.contains("document_read") && writer.contains("document_write"));
+        assert!(
+            writer.contains("research_delegate")
+                && writer.contains("document_read")
+                && writer.contains("document_write")
+        );
         let reviewer = names(Role::Reviewer, true, true);
         assert!(reviewer.contains("review_evidence"));
         assert!(!reviewer.contains("research_findings") && !reviewer.contains("research_delegate"));
@@ -1173,12 +1313,18 @@ mod tests {
     #[test]
     fn builtin_catalog_matches_each_broker_role_and_flag_combination() {
         let catalog = builtin_catalog();
-        let names = catalog.iter().map(|tool| &tool.name).collect::<HashSet<_>>();
+        let names = catalog
+            .iter()
+            .map(|tool| &tool.name)
+            .collect::<HashSet<_>>();
         assert_eq!(names.len(), catalog.len());
         for role in [Role::Writer, Role::Reader, Role::Reviewer] {
             for parallel in [false, true] {
-                for (tracked, portal) in [(false, false), (true, false), (false, true), (true, true)] {
-                    let published = catalog.iter()
+                for (tracked, portal) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    let published = catalog
+                        .iter()
                         .filter(|tool| tool.roles.contains(&role))
                         .filter(|tool| match tool.condition {
                             "always" => true,
@@ -1190,17 +1336,37 @@ mod tests {
                         .map(|tool| (tool.name.as_str(), tool.description.as_str()))
                         .collect::<BTreeMap<_, _>>();
                     let runtime = definitions(role, parallel, tracked, portal);
-                    let offered = runtime.iter()
-                        .map(|tool| (tool["name"].as_str().unwrap(), tool["description"].as_str().unwrap()))
+                    let offered = runtime
+                        .iter()
+                        .map(|tool| {
+                            (
+                                tool["name"].as_str().unwrap(),
+                                tool["description"].as_str().unwrap(),
+                            )
+                        })
                         .collect::<BTreeMap<_, _>>();
-                    assert_eq!(published, offered, "{} parallel={parallel} tracked={tracked}", json!(role));
+                    assert_eq!(
+                        published,
+                        offered,
+                        "{} parallel={parallel} tracked={tracked}",
+                        json!(role)
+                    );
                 }
             }
         }
-        let evidence = catalog.iter().filter(|tool| tool.group == "evidence")
-            .map(|tool| tool.name.as_str()).collect::<HashSet<_>>();
+        let evidence = catalog
+            .iter()
+            .filter(|tool| tool.group == "evidence")
+            .map(|tool| tool.name.as_str())
+            .collect::<HashSet<_>>();
         let queries = queries::tools();
-        assert_eq!(evidence, queries.iter().map(|tool| tool["name"].as_str().unwrap()).collect());
+        assert_eq!(
+            evidence,
+            queries
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect()
+        );
     }
 
     #[test]
@@ -1209,15 +1375,23 @@ mod tests {
         let request = json!({"method":"tools/call","params":{"name":"document_write","arguments":{
             "path":"docs/guide.md","oldText":text,"content":text
         }}});
-        let size = serde_json::to_vec(&("research.1.key", &request)).unwrap().len();
+        let size = serde_json::to_vec(&("research.1.key", &request))
+            .unwrap()
+            .len();
         assert!(validate_request_size(size).is_ok());
         assert!(validate_request_size(MAX_REQUEST_BYTES).is_ok());
-        assert_eq!(validate_request_size(MAX_REQUEST_BYTES + 1).unwrap_err(), REQUEST_TOO_LARGE);
+        assert_eq!(
+            validate_request_size(MAX_REQUEST_BYTES + 1).unwrap_err(),
+            REQUEST_TOO_LARGE
+        );
     }
 
     #[test]
     fn partial_document_write_requires_a_unique_match() {
-        assert_eq!(replacement_text(Some("a\r\nb\r\nc"), Some(&json!("a\nb")), "x\ny").unwrap(), "x\r\ny\r\nc");
+        assert_eq!(
+            replacement_text(Some("a\r\nb\r\nc"), Some(&json!("a\nb")), "x\ny").unwrap(),
+            "x\r\ny\r\nc"
+        );
         assert!(replacement_text(Some("start x x end"), Some(&json!("x")), "y").is_err());
         assert!(replacement_text(Some("actual"), Some(&json!("stale")), "y").is_err());
         assert!(replacement_text(None, Some(&json!("stale")), "y").is_err());

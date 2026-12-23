@@ -6,12 +6,7 @@ const NOTICE_BYTES: usize = 4_096;
 const MAX_ITEMS: usize = 10;
 pub(crate) const FEATURE_HEADING: &str = "群通知功能清单";
 
-fn notice_header(
-    workspace: &str,
-    kind: &str,
-    start: Option<&str>,
-    end: Option<&str>,
-) -> String {
+fn notice_header(workspace: &str, kind: &str, start: Option<&str>, end: Option<&str>) -> String {
     let title = match kind {
         "backfill" => "历史功能补充",
         "baseline" => "全量文档已更新",
@@ -78,7 +73,14 @@ pub(crate) fn business_notice(
         } else {
             &parsed.features
         };
-        if append_section(&mut notice, business_heading(kind), items, MAX_ITEMS, quality) == 0 {
+        if append_section(
+            &mut notice,
+            business_heading(kind),
+            items,
+            MAX_ITEMS,
+            quality,
+        ) == 0
+        {
             notice.push_str("\n\n本次更新的具体内容请查看项目文档。");
         }
     }
@@ -126,8 +128,10 @@ fn parse_notice_items(summary: &str, kind: &str) -> NoticeItems {
             }
             "业务更新" | "业务摘要" | "功能点" | "功能清单" => {
                 let text = plain_text(item);
-                if !business_change(&text) || document_update(item, &text)
-                    || leading_document_operation(item).is_some() || item.contains(['｜', '|'])
+                if !business_change(&text)
+                    || document_update(item, &text)
+                    || leading_document_operation(item).is_some()
+                    || item.contains(['｜', '|'])
                 {
                     continue;
                 }
@@ -135,8 +139,11 @@ fn parse_notice_items(summary: &str, kind: &str) -> NoticeItems {
             }
             _ => continue,
         };
-        if items.len() < MAX_ITEMS && reader_facing(&text)
-            && !items.iter().any(|saved: &String| dedupe_key(saved) == dedupe_key(&text))
+        if items.len() < MAX_ITEMS
+            && reader_facing(&text)
+            && !items
+                .iter()
+                .any(|saved: &String| dedupe_key(saved) == dedupe_key(&text))
         {
             items.push(text);
         }
@@ -206,8 +213,13 @@ pub(crate) fn compose(
         notice.push_str("\n\n部分来源尚未覆盖，未能确认是否有功能或规则变化。");
     }
 
-    let business_count =
-        append_section(&mut notice, business_heading(kind), &business, MAX_ITEMS, quality);
+    let business_count = append_section(
+        &mut notice,
+        business_heading(kind),
+        &business,
+        MAX_ITEMS,
+        quality,
+    );
     let docs_heading = if fallback {
         "本次更新的文档"
     } else {
@@ -294,10 +306,7 @@ fn coverage_section_text(summaries: &[String]) -> String {
     out
 }
 
-fn positively_covered(
-    coverage: &str,
-    source: &crate::reverse_doc_model::SceneSource,
-) -> bool {
+fn positively_covered(coverage: &str, source: &crate::reverse_doc_model::SceneSource) -> bool {
     let leaf = crate::reverse_doc_domain::source_leaf(&source.path);
     let basename = source
         .path
@@ -365,7 +374,12 @@ fn business_feature(item: &str, baseline: bool) -> Option<String> {
             "新增" | "优化" | "规则调整" | "修复" | "下线"
         )
     };
-    if !allowed || name.is_empty() || change.is_empty() || impact.is_empty() || fields.next().is_some() {
+    if !allowed
+        || name.is_empty()
+        || change.is_empty()
+        || impact.is_empty()
+        || fields.next().is_some()
+    {
         return None;
     }
     let pause = if change.ends_with(['。', '！', '？', '.', '!', '?']) {
@@ -386,11 +400,7 @@ fn heading_title(line: &str) -> Option<&str> {
 /// `##` always switches section. `###` only enters the feature checklist when
 /// structured mode already saw that heading; other `###` subheads stay put so
 /// coverage's `### 功能点` does not become a feature section.
-fn apply_summary_heading<'a>(
-    line: &'a str,
-    structured: bool,
-    section: &mut &'a str,
-) -> bool {
+fn apply_summary_heading<'a>(line: &'a str, structured: bool, section: &mut &'a str) -> bool {
     let is_h3 = line.starts_with("### ");
     let is_h2 = line.starts_with("## ");
     if !is_h2 && !is_h3 {
@@ -847,13 +857,45 @@ mod tests {
     #[test]
     fn incremental_none_checklist_with_explanation_does_not_drop_to_generic_fallback() {
         let summary = "## 本轮成果\n- 仅换锚与批次登记\n## 群通知功能清单\n无。（本批源码仓固定提交零前移，无任何可确认的功能、流程或规则变化。）";
-        let notice = business_notice("prod", "incremental", Some("2026-12-19"), Some("2026-12-19"), summary, 8, "已跳过独立质检", true, false);
-        assert!(!notice.contains("本次更新的具体内容请查看项目文档。"), "{notice}");
-        assert!(notice.contains("本次仅涉及维护，未发现业务变化。"), "{notice}");
+        let notice = business_notice(
+            "prod",
+            "incremental",
+            Some("2026-12-19"),
+            Some("2026-12-19"),
+            summary,
+            8,
+            "已跳过独立质检",
+            true,
+            false,
+        );
+        assert!(
+            !notice.contains("本次更新的具体内容请查看项目文档。"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("本次仅涉及维护，未发现业务变化。"),
+            "{notice}"
+        );
         assert!(!notice.contains("零前移"), "{notice}");
-        let explained = business_notice("prod", "incremental", Some("2026-12-19"), Some("2026-12-19"), summary, 8, "已跳过独立质检", false, false);
-        assert!(explained.contains("本次未发现新的功能或规则变化。"), "{explained}");
-        assert!(!explained.contains("本次更新的具体内容请查看项目文档。"), "{explained}");
+        let explained = business_notice(
+            "prod",
+            "incremental",
+            Some("2026-12-19"),
+            Some("2026-12-19"),
+            summary,
+            8,
+            "已跳过独立质检",
+            false,
+            false,
+        );
+        assert!(
+            explained.contains("本次未发现新的功能或规则变化。"),
+            "{explained}"
+        );
+        assert!(
+            !explained.contains("本次更新的具体内容请查看项目文档。"),
+            "{explained}"
+        );
         assert!(!has_notice_items(summary, "incremental"));
     }
 
@@ -861,7 +903,8 @@ mod tests {
     fn notice_items_follow_checklist_and_keep_missing_lists_deliverable() {
         let none = "## 群通知功能清单\n无。（本批源码仓固定提交零前移，无任何可确认的功能、流程或规则变化。）";
         assert!(!has_notice_items(none, "incremental"));
-        let items = "## 群通知功能清单\n- 修复｜商品导入｜按批次统计失败数｜运营可核对 Excel 导入结果";
+        let items =
+            "## 群通知功能清单\n- 修复｜商品导入｜按批次统计失败数｜运营可核对 Excel 导入结果";
         assert!(has_notice_items(items, "incremental"));
         let missing = "## 本轮成果\n- 仅换锚与批次登记";
         assert!(has_notice_items(missing, "incremental"));
@@ -879,34 +922,71 @@ mod tests {
             - 规则调整｜积分｜调整为12倍｜会员可获得额外积分\n\
             - 已有｜历史功能｜提供查询｜采购可查看\n\
             ## 研究记录\n- 修复｜内部说明｜技术细节｜仅供核实";
-        let notice = business_notice("prod", "incremental", None, None, summary, 3, "", false, false);
+        let notice = business_notice(
+            "prod",
+            "incremental",
+            None,
+            None,
+            summary,
+            3,
+            "",
+            false,
+            false,
+        );
         assert_eq!(notice.matches("【修复】商品导入").count(), 1, "{notice}");
         assert_eq!(notice.matches("【规则调整】积分").count(), 2);
         assert!(!notice.contains("旧摘要") && !notice.contains("内部说明"));
         assert!(!notice.contains("历史功能") && !notice.contains("缺少业务影响"));
-        let baseline = business_notice("prod", "baseline", None, None, summary, 3, "", false, false);
+        let baseline =
+            business_notice("prod", "baseline", None, None, summary, 3, "", false, false);
         assert!(baseline.contains("【已有】历史功能") && !baseline.contains("【修复】"));
     }
 
     #[test]
     fn business_notice_only_delivers_whole_items_within_transport_limits() {
-        let summary = format!("## 群通知功能清单\n- 新增｜过长｜{}｜尾部\n{}",
+        let summary = format!(
+            "## 群通知功能清单\n- 新增｜过长｜{}｜尾部\n{}",
             "甲".repeat(1600),
-            (0..15).map(|n| format!("- 新增｜方案{n}｜{}｜完整结尾", "乙".repeat(175)))
-                .collect::<Vec<_>>().join("\n"));
-        let body = business_notice("prod", "backfill", None, None, &summary, 16, "未发现过时或矛盾", false, true);
+            (0..15)
+                .map(|n| format!("- 新增｜方案{n}｜{}｜完整结尾", "乙".repeat(175)))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let body = business_notice(
+            "prod",
+            "backfill",
+            None,
+            None,
+            &summary,
+            16,
+            "未发现过时或矛盾",
+            false,
+            true,
+        );
         assert!(body.len() <= NOTICE_BYTES && body.chars().count() <= NOTICE_CHARS);
         assert!(body.contains("仅保留在本地，未自动提交或推送"));
         assert!(!body.contains("过长") && !body.contains('…'));
         assert!((1..=MAX_ITEMS).contains(&body.matches("【新增】").count()));
-        assert!(body.lines().filter(|line| line.starts_with("- ")).all(|line| line.ends_with("完整结尾")));
+        assert!(body
+            .lines()
+            .filter(|line| line.starts_with("- "))
+            .all(|line| line.ends_with("完整结尾")));
         assert!(body.ends_with("质量检查：已通过"));
     }
 
     #[test]
     fn baseline_lists_existing_capabilities_before_document_titles() {
         let summary = "## 功能点\n- 工程文档导航\n- 天玑与模型服务\n## 群通知功能清单\n- 已有｜任务恢复｜中断后可从最近的检查点继续任务｜适合分多步完成的长任务\n- 已有｜文档更新｜可从上次采集点更新受影响的文档｜维护者可以持续补齐文档\n- 新增｜消息导出｜导出群聊消息｜供运营复盘\n## 代码引用\n- src/internal.rs";
-        let notice = compose("工作台", "baseline", None, None, &[summary.into()], &[], "", &[]);
+        let notice = compose(
+            "工作台",
+            "baseline",
+            None,
+            None,
+            &[summary.into()],
+            &[],
+            "",
+            &[],
+        );
         let (features, docs) = notice.split_once("**文档补充与维护说明**").unwrap();
         assert!(features.contains("**项目已有功能**"), "{notice}");
         assert!(
@@ -1189,7 +1269,9 @@ mod tests {
         let uncovered = uncovered_sources(&sources, &["## 覆盖\n- 无".into()]);
         assert_eq!(uncovered.len(), MAX_ITEMS, "{uncovered:?}");
         assert!(
-            uncovered.last().is_some_and(|line| line.contains("另有 3 仓未列出")),
+            uncovered
+                .last()
+                .is_some_and(|line| line.contains("另有 3 仓未列出")),
             "{uncovered:?}"
         );
     }
@@ -1204,11 +1286,11 @@ mod tests {
                 .into(),
         ];
         let nested_result = compose("门店", "incremental", None, None, &nested, &[], "", &[]);
-        assert!(nested_result.contains("【新增】正式条目"), "{nested_result}");
         assert!(
-            !nested_result.contains("之外的能力"),
+            nested_result.contains("【新增】正式条目"),
             "{nested_result}"
         );
+        assert!(!nested_result.contains("之外的能力"), "{nested_result}");
     }
 
     #[test]

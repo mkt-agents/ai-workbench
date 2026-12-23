@@ -147,14 +147,24 @@ mod tests {
     #[test]
     fn schedule_fires_once_per_day_after_the_time() {
         let nine_thirty = at(2026, 9, 26, 9, 30);
-        assert_eq!(due_today("09:30", None, nine_thirty - chrono::Duration::minutes(1)), None);
-        assert_eq!(due_today("09:30", None, nine_thirty).as_deref(), Some("2026-09-26"));
+        assert_eq!(
+            due_today("09:30", None, nine_thirty - chrono::Duration::minutes(1)),
+            None
+        );
+        assert_eq!(
+            due_today("09:30", None, nine_thirty).as_deref(),
+            Some("2026-09-26")
+        );
         assert_eq!(
             due_today("09:30", None, nine_thirty + chrono::Duration::hours(5)).as_deref(),
             Some("2026-09-26")
         );
         assert_eq!(
-            due_today("09:30", Some("2026-09-26"), nine_thirty + chrono::Duration::hours(9)),
+            due_today(
+                "09:30",
+                Some("2026-09-26"),
+                nine_thirty + chrono::Duration::hours(9)
+            ),
             None
         );
     }

@@ -146,7 +146,7 @@
   "openPlaceholder": "Pick one, Enter to open",
   "openGroup": {
     "page": "Page",
-    "tool": "Toolbox",
+    "tool": "Dev Tools",
     "installed": "Installed apps"
   },
   "task": {
@@ -670,7 +670,7 @@
   "petOverpetHi1": "Ease up… okay, fine.",
   "petOverpetHi2": "Pet quota exhausted!",
   "modeAsk": "AI Assistant",
-  "modeTools": "Toolbox",
+  "modeTools": "Dev Tools",
   "chip": {
     "workspace": "Repos & branches",
     "git": "Git identity",

@@ -7,7 +7,7 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 use tauri::Emitter;
 
-use crate::daily_schedule::{self, ScheduleState, date_key};
+use crate::daily_schedule::{self, date_key, ScheduleState};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,7 +135,8 @@ pub async fn auto_tick(app: &tauri::AppHandle) -> Result<(), String> {
                 if !visible {
                     let _ = crate::tray::open_main_tab(app.clone(), "drafts".to_string());
                 } else if let Some(win) = crate::tray::bubble::main_window(&app) {
-                    let _ = win.request_user_attention(Some(tauri::UserAttentionType::Informational));
+                    let _ =
+                        win.request_user_attention(Some(tauri::UserAttentionType::Informational));
                 }
                 Ok(())
             }

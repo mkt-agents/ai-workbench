@@ -343,7 +343,9 @@ mod tests {
         project.runs[0].capture_policy(&cfg, None);
         assert!(candidates(&project, &current, &brief)[0].same_version);
         let mut edited = cfg.clone();
-        edited.scene_prompts.insert("incremental".into(), "项目新规则".into());
+        edited
+            .scene_prompts
+            .insert("incremental".into(), "项目新规则".into());
         current.capture_policy(&edited, None);
         assert!(!candidates(&project, &current, &brief)[0].same_version);
         current.request.kind = Kind::Baseline;

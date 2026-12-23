@@ -123,9 +123,11 @@ fn parse_limit_item(item: &Value) -> Option<ZcodeLimit> {
         _ => None,
     });
     let used_percent =
-        num_field(item, &["percentage", "usedPercent", "used_percent"]).or_else(|| match (used, total) {
-            (Some(u), Some(t)) if t > 0.0 => Some(u / t * 100.0),
-            _ => None,
+        num_field(item, &["percentage", "usedPercent", "used_percent"]).or_else(|| {
+            match (used, total) {
+                (Some(u), Some(t)) if t > 0.0 => Some(u / t * 100.0),
+                _ => None,
+            }
         });
     // 一个用量数字都没有的条目没有展示价值
     if used.is_none() && used_percent.is_none() && remaining.is_none() {
@@ -149,7 +151,8 @@ pub struct ZcodeQuotaBody {
 }
 
 pub fn parse_quota(body: &str) -> Result<ZcodeQuotaBody, String> {
-    let root: Value = serde_json::from_str(body).map_err(|_| "配额响应不是合法 JSON".to_string())?;
+    let root: Value =
+        serde_json::from_str(body).map_err(|_| "配额响应不是合法 JSON".to_string())?;
     // 形态：{ code, msg, data: { limits: [...], level }, success }
     let code = root.get("code").and_then(|c| c.as_i64()).or_else(|| {
         root.get("code")
@@ -190,7 +193,10 @@ fn is_auth_failure(msg: &str) -> bool {
         || m.eq_ignore_ascii_case("unauthorized")
 }
 
-pub async fn request_quota(client: &reqwest::Client, api_key: &str) -> Result<ZcodeQuotaBody, String> {
+pub async fn request_quota(
+    client: &reqwest::Client,
+    api_key: &str,
+) -> Result<ZcodeQuotaBody, String> {
     let resp = client
         .get(QUOTA_URL)
         .header("Authorization", api_key)
@@ -250,7 +256,10 @@ pub async fn zcode_add_key(
 }
 
 #[tauri::command]
-pub async fn zcode_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Result<ZcodeQuotaDto, String> {
+pub async fn zcode_quota_fetch(
+    state: tauri::State<'_, DbState>,
+    id: i64,
+) -> Result<ZcodeQuotaDto, String> {
     let stored = match token_for(Arc::clone(&state.conn), id, Provider::Zcode).await {
         Ok(t) => t,
         Err(m) => return Ok(ZcodeQuotaDto::err(id, None, m)),

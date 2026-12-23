@@ -233,7 +233,16 @@ fn source_label(path: &str) -> String {
 
 fn worktree_dirty(repo: &str) -> Result<bool, String> {
     let out = checked(
-        run(repo, &["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=normal"])?,
+        run(
+            repo,
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "-z",
+                "--untracked-files=normal",
+            ],
+        )?,
         "无法检查工作区是否干净",
     )?;
     Ok(!out.is_empty())
@@ -277,9 +286,7 @@ fn fast_forward_worktree(repo: &str, tip: &str) -> Result<(), String> {
         return Ok(());
     }
     if !is_ancestor(repo, &head, tip)? {
-        return Err(
-            "本地领先或已分叉，无法快进拉取（不会自动 rebase 或 reset）".into(),
-        );
+        return Err("本地领先或已分叉，无法快进拉取（不会自动 rebase 或 reset）".into());
     }
     checked(
         run(repo, &["merge", "--ff-only", "--", tip])?,
@@ -309,7 +316,9 @@ fn resolve_source_version(source: &Source, pinned: bool) -> Result<SourceSnapsho
     }
     let dirty = checked_out && worktree_dirty(&root)?;
     if dirty && !pinned {
-        return Err(format!("{label}：旧任务需要读取工作树，请启用只读 Git 或先处理未提交改动"));
+        return Err(format!(
+            "{label}：旧任务需要读取工作树，请启用只读 Git 或先处理未提交改动"
+        ));
     }
     let reference = branch_ref(&root, &source.branch)?;
     let local = resolve_commit(&root, &reference)?;
@@ -890,22 +899,40 @@ fn changed_candidates(repo: &str, commits: &[String]) -> Result<FileCandidates, 
 }
 
 /// Read just the requested page. Keep titles paired with their own commit even on merges.
-pub(crate) fn history_page(repo: &str, commits: &[String]) -> Result<Vec<serde_json::Value>, String> {
+pub(crate) fn history_page(
+    repo: &str,
+    commits: &[String],
+) -> Result<Vec<serde_json::Value>, String> {
     if commits.is_empty() {
         return Ok(Vec::new());
     }
     if !commits.iter().all(|id| oid(id)) {
         return Err("Git 提交 SHA 无效".into());
     }
-    let args = ["log", "--no-walk=unsorted", "--stdin", "--no-show-signature", "--no-notes", "--format=%H %cI %s"];
+    let args = [
+        "log",
+        "--no-walk=unsorted",
+        "--stdin",
+        "--no-show-signature",
+        "--no-notes",
+        "--format=%H %cI %s",
+    ];
     let data = checked(with_commits(repo, &args, commits)?, "无法读取提交说明")?;
-    String::from_utf8_lossy(&data).lines().map(|row| {
-        let mut parts = row.splitn(3, ' ');
-        let sha = parts.next().filter(|id| oid(id)).ok_or("提交 SHA 无效")?;
-        let date = parts.next().ok_or("缺少提交时间")?;
-        let subject = parts.next().unwrap_or_default().chars().take(300).collect::<String>();
-        Ok(serde_json::json!({"sha":sha, "date":date, "subject":subject}))
-    }).collect()
+    String::from_utf8_lossy(&data)
+        .lines()
+        .map(|row| {
+            let mut parts = row.splitn(3, ' ');
+            let sha = parts.next().filter(|id| oid(id)).ok_or("提交 SHA 无效")?;
+            let date = parts.next().ok_or("缺少提交时间")?;
+            let subject = parts
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(300)
+                .collect::<String>();
+            Ok(serde_json::json!({"sha":sha, "date":date, "subject":subject}))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -936,7 +963,10 @@ pub(crate) fn validate_incremental(snapshot: &SourceSnapshot, before: &str) -> R
     Ok(())
 }
 
-pub(crate) fn scene_commits(snapshot: &SourceSnapshot, before: Option<&str>) -> Result<Vec<String>, String> {
+pub(crate) fn scene_commits(
+    snapshot: &SourceSnapshot,
+    before: Option<&str>,
+) -> Result<Vec<String>, String> {
     if !oid(&snapshot.sha) || before.is_some_and(|sha| !oid(sha)) {
         return Err("Git 提交 SHA 无效".into());
     }
@@ -951,7 +981,11 @@ pub(crate) fn scene_commits(snapshot: &SourceSnapshot, before: Option<&str>) -> 
     Ok(text.lines().map(str::to_owned).collect())
 }
 
-pub(crate) fn changes(repo: &str, commits: Vec<String>, doc_dir: Option<&str>) -> Result<Evidence, String> {
+pub(crate) fn changes(
+    repo: &str,
+    commits: Vec<String>,
+    doc_dir: Option<&str>,
+) -> Result<Evidence, String> {
     changed_candidates(repo, &commits)?.finish(repo, commits, doc_dir)
 }
 
@@ -978,7 +1012,11 @@ pub(crate) fn backfill(
     end: NaiveDate,
     doc_dir: Option<&str>,
 ) -> Result<Evidence, String> {
-    changes(&snapshot.path, backfill_commits(snapshot, start, end)?, doc_dir)
+    changes(
+        &snapshot.path,
+        backfill_commits(snapshot, start, end)?,
+        doc_dir,
+    )
 }
 
 pub(crate) fn lookback_commits(
@@ -1412,12 +1450,17 @@ pub(super) fn dirty_document_paths(repo: &str, doc_dir: &str) -> Result<BTreeSet
         )?,
         "无法检查文档目录的本地改动",
     )?;
-    nul_fields(&status).map(|record| {
-        let path = record.get(3..).filter(|path| !path.is_empty()).ok_or("无法识别 Git 文档状态")?;
-        std::str::from_utf8(path)
-            .map(|path| path.trim_end_matches('/').to_owned())
-            .map_err(|_| "Git 文档路径不是有效的 UTF-8".into())
-    }).collect()
+    nul_fields(&status)
+        .map(|record| {
+            let path = record
+                .get(3..)
+                .filter(|path| !path.is_empty())
+                .ok_or("无法识别 Git 文档状态")?;
+            std::str::from_utf8(path)
+                .map(|path| path.trim_end_matches('/').to_owned())
+                .map_err(|_| "Git 文档路径不是有效的 UTF-8".into())
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -1430,7 +1473,10 @@ pub(super) fn delivery_base(repo: &str) -> Result<DeliveryBase, String> {
     let root = checked_repo_root(repo)?;
     let (_, branch) = inspect(&root)?;
     let reference = branch_ref(&root, &branch)?;
-    Ok(DeliveryBase { head: resolve_commit(&root, &reference)?, branch })
+    Ok(DeliveryBase {
+        head: resolve_commit(&root, &reference)?,
+        branch,
+    })
 }
 
 fn input(mut command: Command, bytes: &[u8], action: &str) -> Result<Vec<u8>, String> {
@@ -1444,7 +1490,12 @@ fn input(mut command: Command, bytes: &[u8], action: &str) -> Result<Vec<u8>, St
     let mut stdin = child.stdin.take().ok_or("Git 进程没有输入通道")?;
     let written = stdin.write_all(bytes);
     drop(stdin);
-    let data = checked(child.wait_with_output().map_err(|error| format!("{action}：{error}"))?, action)?;
+    let data = checked(
+        child
+            .wait_with_output()
+            .map_err(|error| format!("{action}：{error}"))?,
+        action,
+    )?;
     written.map_err(|error| format!("{action}：{error}"))?;
     Ok(data)
 }
@@ -1470,7 +1521,11 @@ fn delivery_ref(run_id: &str) -> Result<String, String> {
     Ok(format!("refs/ai-workbench/reverse-doc-delivery/{run_id}"))
 }
 
-pub(super) fn recover_delivery(repo: &str, run_id: &str, base: &DeliveryBase) -> Result<Option<String>, String> {
+pub(super) fn recover_delivery(
+    repo: &str,
+    run_id: &str,
+    base: &DeliveryBase,
+) -> Result<Option<String>, String> {
     let root = checked_repo_root(repo)?;
     let reference = delivery_ref(run_id)?;
     let sha = ref_tip(&root, &reference)?;
@@ -1487,7 +1542,18 @@ pub(super) fn clear_delivery(repo: &str, run_id: &str, sha: &str) -> Result<(), 
     let reference = delivery_ref(run_id)?;
     if ref_tip(&root, &reference)?.is_some() {
         checked(
-            run(&root, &["-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", "-d", &reference, sha])?,
+            run(
+                &root,
+                &[
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "update-ref",
+                    "--no-deref",
+                    "-d",
+                    &reference,
+                    sha,
+                ],
+            )?,
             "无法移除已保存的 Git 交付记录",
         )?;
     }
@@ -1510,24 +1576,44 @@ pub(super) fn commit_reviewed_docs(
         return Ok(None);
     }
     let index_file = line(checked(
-        run(&root, &["rev-parse", "--path-format=absolute", "--git-path", "index"])?,
+        run(
+            &root,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )?,
         "无法定位 Git 暂存区",
     )?)?;
     let index_path = PathBuf::from(&index_file);
     let lock = PathBuf::from(format!("{index_file}.lock"));
-    std::fs::OpenOptions::new().write(true).create_new(true).open(&lock)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
         .map_err(|error| format!("Git 暂存区正在使用，已暂停交付：{error}"))?;
     let _lock = TemporaryPath(lock);
     if delivery_base(&root)? != *base {
         return Err("文档仓分支或提交在本轮生成期间发生变化，已暂停交付".into());
     }
-    let staged = run(&root, &["diff", "--cached", "--quiet", "--no-ext-diff", &base.head, "--", &dir])?;
+    let staged = run(
+        &root,
+        &[
+            "diff",
+            "--cached",
+            "--quiet",
+            "--no-ext-diff",
+            &base.head,
+            "--",
+            &dir,
+        ],
+    )?;
     if staged.status.code() == Some(1) {
         return Err("文档目录出现外部暂存改动，已暂停交付".into());
     }
     checked(staged, "无法检查文档暂存区")?;
     let temporary = |label: &str| {
-        TemporaryPath(index_path.with_extension(format!("ai-workbench-{label}-{:032x}", rand::random::<u128>())))
+        TemporaryPath(index_path.with_extension(format!(
+            "ai-workbench-{label}-{:032x}",
+            rand::random::<u128>()
+        )))
     };
     let tree_index = temporary("tree");
     let next_index = temporary("index");
@@ -1554,12 +1640,16 @@ pub(super) fn commit_reviewed_docs(
     for (path, content) in paths {
         if !crate::reverse_doc_model::relative_path(path)
             || !path.starts_with(&prefix)
-            || !(path.to_ascii_lowercase().ends_with(".md") || (*path == format!("{dir}/index.html") && content.is_some()))
+            || !(path.to_ascii_lowercase().ends_with(".md")
+                || (*path == format!("{dir}/index.html") && content.is_some()))
         {
             return Err(format!("质检交付路径无效：{path}"));
         }
         let mode = line(checked(
-            run(&root, &["ls-tree", "--format=%(objectmode)", &base.head, "--", path])?,
+            run(
+                &root,
+                &["ls-tree", "--format=%(objectmode)", &base.head, "--", path],
+            )?,
             "无法读取文档文件模式",
         )?)?;
         if mode.is_empty() && content.is_none() {
@@ -1588,18 +1678,43 @@ pub(super) fn commit_reviewed_docs(
     let tree = line(checked(output(write_tree)?, "无法写入文档提交树")?)?;
     validate_document_tree(&root, &base.head, &tree, &dir)?;
     let changes = checked(
-        run(&root, &["diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", "-z", &base.head, &tree, "--"])?,
+        run(
+            &root,
+            &[
+                "diff-tree",
+                "--no-commit-id",
+                "--no-renames",
+                "--name-only",
+                "-r",
+                "-z",
+                &base.head,
+                &tree,
+                "--",
+            ],
+        )?,
         "无法核对待交付的文档路径",
     )?;
-    if nul_fields(&changes).any(|path| !std::str::from_utf8(path).is_ok_and(|path| paths.contains_key(path))) {
+    if nul_fields(&changes)
+        .any(|path| !std::str::from_utf8(path).is_ok_and(|path| paths.contains_key(path)))
+    {
         return Err("Git 文档提交包含质检范围外的路径，已暂停交付".into());
     }
     let parent_tree = format!("{}^{{tree}}", base.head);
-    if line(checked(run(&root, &["rev-parse", &parent_tree])?, "无法读取文档提交基线")?)? == tree {
+    if line(checked(
+        run(&root, &["rev-parse", &parent_tree])?,
+        "无法读取文档提交基线",
+    )?)? == tree
+    {
         verify()?;
         return Ok(None);
     }
-    let sha = line(checked(run(&root, &["commit-tree", &tree, "-p", &base.head, "-m", message])?, "无法创建文档提交")?)?;
+    let sha = line(checked(
+        run(
+            &root,
+            &["commit-tree", &tree, "-p", &base.head, "-m", message],
+        )?,
+        "无法创建文档提交",
+    )?)?;
     commit_exists(&root, &sha)?;
     verify()?;
     let reference = branch_ref(&root, &base.branch)?;
@@ -1612,27 +1727,52 @@ pub(super) fn commit_reviewed_docs(
         base.head,
     );
     let mut update = git(&root);
-    update.args(["-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", "-m", message, "--stdin"]);
-    input(update, transaction.as_bytes(), "文档仓提交已变化，无法更新分支")?;
-    let index_warning = std::fs::rename(&next_index.0, &index_path).err()
+    update.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "update-ref",
+        "--no-deref",
+        "-m",
+        message,
+        "--stdin",
+    ]);
+    input(
+        update,
+        transaction.as_bytes(),
+        "文档仓提交已变化，无法更新分支",
+    )?;
+    let index_warning = std::fs::rename(&next_index.0, &index_path)
+        .err()
         .map(|error| format!("无法刷新文档暂存区，请核对 Git 状态：{error}"));
     Ok(Some(LocalDelivery { sha, index_warning }))
 }
 
-pub(super) fn push_reviewed_commit(repo: &str, base: &DeliveryBase, sha: &str) -> Result<(), String> {
+pub(super) fn push_reviewed_commit(
+    repo: &str,
+    base: &DeliveryBase,
+    sha: &str,
+) -> Result<(), String> {
     let root = checked_repo_root(repo)?;
     let local = branch_ref(&root, &base.branch)?;
-    if target_tip(&root, &base.branch)?.as_deref() != Some(sha) || resolve_commit(&root, &format!("{sha}^1"))? != base.head {
+    if target_tip(&root, &base.branch)?.as_deref() != Some(sha)
+        || resolve_commit(&root, &format!("{sha}^1"))? != base.head
+    {
         return Err("本地文档分支已变化，请核对后手动推送".into());
     }
-    let remote = config_one(&root, &format!("branch.{}.remote", base.branch))?.unwrap_or_else(|| "origin".into());
+    let remote = config_one(&root, &format!("branch.{}.remote", base.branch))?
+        .unwrap_or_else(|| "origin".into());
     let reference = config_one(&root, &format!("branch.{}.merge", base.branch))?.unwrap_or(local);
-    let branch = reference.strip_prefix("refs/heads/").ok_or("文档分支的上游没有指向命名分支")?;
+    let branch = reference
+        .strip_prefix("refs/heads/")
+        .ok_or("文档分支的上游没有指向命名分支")?;
     branch_ref(&root, branch)?;
     if remote == "." {
         return Err("文档分支的上游是本地分支，未配置可推送的远端".into());
     }
-    let urls = run(&root, &["remote", "get-url", "--push", "--all", "--", &remote])?;
+    let urls = run(
+        &root,
+        &["remote", "get-url", "--push", "--all", "--", &remote],
+    )?;
     if !urls.status.success() {
         return Err("没有配置可推送的远端，请核对后手动推送".into());
     }
@@ -1640,7 +1780,17 @@ pub(super) fn push_reviewed_commit(repo: &str, base: &DeliveryBase, sha: &str) -
     if urls.is_empty() || urls.lines().count() != 1 {
         return Err("推送地址不唯一，无法安全自动推送".into());
     }
-    let advertised = run(&root, &["ls-remote", "--exit-code", "--refs", "--", &urls, &reference])?;
+    let advertised = run(
+        &root,
+        &[
+            "ls-remote",
+            "--exit-code",
+            "--refs",
+            "--",
+            &urls,
+            &reference,
+        ],
+    )?;
     if !advertised.status.success() {
         return Err("无法确认远端分支的当前提交，请核对后手动推送".into());
     }
@@ -1653,9 +1803,19 @@ pub(super) fn push_reviewed_commit(repo: &str, base: &DeliveryBase, sha: &str) -
     }
     let lease = format!("--force-with-lease={reference}:{}", base.head);
     let refspec = format!("{sha}:{reference}");
-    let out = run(&root, &[
-        "push", "--no-follow-tags", "--recurse-submodules=no", "--no-verify", &lease, "--", &urls, &refspec,
-    ])?;
+    let out = run(
+        &root,
+        &[
+            "push",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            "--no-verify",
+            &lease,
+            "--",
+            &urls,
+            &refspec,
+        ],
+    )?;
     if !out.status.success() {
         return Err("远端分支已变化或拒绝本轮文档提交，请核对后手动推送".into());
     }
@@ -1742,7 +1902,12 @@ pub(crate) fn file_diff(repo: &str, base: &str, head: &str, path: &str) -> Resul
 
 /// A commit selected from the pinned history is compared with its first parent.
 /// An explicit incremental base compares both fixed tips instead.
-pub(crate) fn scene_diff(repo: &str, before: Option<&str>, head: &str, path: &str) -> Result<String, String> {
+pub(crate) fn scene_diff(
+    repo: &str,
+    before: Option<&str>,
+    head: &str,
+    path: &str,
+) -> Result<String, String> {
     if !eligible_path(path, None) || !oid(head) || before.is_some_and(|sha| !oid(sha)) {
         return Err("差异路径或版本无效".into());
     }
@@ -1753,7 +1918,13 @@ pub(crate) fn scene_diff(repo: &str, before: Option<&str>, head: &str, path: &st
         run(repo, &["rev-list", "--parents", "-1", head])?,
         "无法读取提交的父版本",
     )?)?;
-    literal_diff(repo, row.split_ascii_whitespace().nth(1), head, path, MAX_DIFF_BYTES)
+    literal_diff(
+        repo,
+        row.split_ascii_whitespace().nth(1),
+        head,
+        path,
+        MAX_DIFF_BYTES,
+    )
 }
 
 /// A single-file tool query should not enumerate the entire source tree.
@@ -1762,7 +1933,9 @@ pub(crate) fn scene_text(repo: &str, sha: &str, path: &str) -> Result<String, St
         return Err("文件路径或版本无效".into());
     }
     let blob = tree_blob(repo, sha, path)?.ok_or("指定版本没有此普通文件")?;
-    BlobReader::new(repo)?.text(&blob)?.ok_or_else(|| "需要不超过 8 MiB 的 UTF-8 文本".into())
+    BlobReader::new(repo)?
+        .text(&blob)?
+        .ok_or_else(|| "需要不超过 8 MiB 的 UTF-8 文本".into())
 }
 
 pub(crate) fn history_evidence(
@@ -2028,7 +2201,10 @@ mod tests {
         repo.write("source.rs", "published\nmodified\n");
         let end = repo.commit("publish", None);
         repo.git(&["checkout", "--detach", &start]);
-        assert_eq!(scene_text(repo.path(), &end, "source.rs").unwrap(), "published\nmodified\n");
+        assert_eq!(
+            scene_text(repo.path(), &end, "source.rs").unwrap(),
+            "published\nmodified\n"
+        );
         assert!(scene_text(repo.path(), &end, "../source.rs").is_err());
         assert!(scene_text(repo.path(), "HEAD", "source.rs").is_err());
         let diff = scene_diff(repo.path(), None, &end, "source.rs").unwrap();
@@ -2233,9 +2409,18 @@ mod tests {
         repo.write("src/lib.rs", "uncommitted");
         let snapshot = resolve_pinned_source(&repo.source()).unwrap();
         assert_eq!(snapshot.sha, sha);
-        assert_eq!(source_file(&snapshot, "src/lib.rs", 1024).unwrap().unwrap().text, "published");
+        assert_eq!(
+            source_file(&snapshot, "src/lib.rs", 1024)
+                .unwrap()
+                .unwrap()
+                .text,
+            "published"
+        );
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
-        assert_eq!(fs::read_to_string(repo.0.join("src/lib.rs")).unwrap(), "uncommitted");
+        assert_eq!(
+            fs::read_to_string(repo.0.join("src/lib.rs")).unwrap(),
+            "uncommitted"
+        );
     }
 
     #[test]
@@ -2255,8 +2440,14 @@ mod tests {
         assert_eq!(resolve_pinned_source(&source).unwrap().sha, new);
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), old);
         assert_eq!(repo.git(&["show", ":src/lib.rs"]), "staged");
-        assert_eq!(fs::read_to_string(repo.0.join("src/lib.rs")).unwrap(), "unstaged");
-        assert_eq!(fs::read_to_string(repo.0.join("src/new.rs")).unwrap(), "untracked");
+        assert_eq!(
+            fs::read_to_string(repo.0.join("src/lib.rs")).unwrap(),
+            "unstaged"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.0.join("src/new.rs")).unwrap(),
+            "untracked"
+        );
         assert_eq!(repo.git(&["status", "--porcelain"]), original);
     }
 
@@ -2461,7 +2652,15 @@ mod tests {
         let nested = parent.0.join("nested");
         let base = delivery_base(parent.path()).unwrap();
         let paths = BTreeMap::from([("doc/index.md".into(), Some(b"local edits".to_vec()))]);
-        let result = commit_reviewed_docs(nested.to_str().unwrap(), "doc", &base, &paths, "docs", "run-a", || Ok(()));
+        let result = commit_reviewed_docs(
+            nested.to_str().unwrap(),
+            "doc",
+            &base,
+            &paths,
+            "docs",
+            "run-a",
+            || Ok(()),
+        );
         assert!(result.unwrap_err().contains("根目录"));
         assert_eq!(parent.git(&["rev-parse", "HEAD"]), old);
         assert_eq!(parent.git(&["diff", "--cached", "--name-only"]), "");
@@ -2476,9 +2675,17 @@ mod tests {
         repo.write("src/app.rs", "fn main() {}\n");
         repo.commit("base", None);
         let base = delivery_base(repo.path()).unwrap();
-        assert!(commit_reviewed_docs(repo.path(), "doc", &base, &BTreeMap::new(), "docs: noop", "run-a", || Ok(()))
-            .unwrap()
-            .is_none());
+        assert!(commit_reviewed_docs(
+            repo.path(),
+            "doc",
+            &base,
+            &BTreeMap::new(),
+            "docs: noop",
+            "run-a",
+            || Ok(())
+        )
+        .unwrap()
+        .is_none());
 
         repo.git(&["config", "core.autocrlf", "true"]);
         repo.write("doc/readme.md", "updated\r\n");
@@ -2494,19 +2701,47 @@ mod tests {
             ("doc/old.md".into(), None),
             ("doc/updates/day.md".into(), Some(b"host log\n".to_vec())),
         ]);
-        let commit = commit_reviewed_docs(repo.path(), "doc", &base, &paths, "docs: only docs", "run-a", || Ok(()))
-            .unwrap()
-            .expect("doc commit");
+        let commit = commit_reviewed_docs(
+            repo.path(),
+            "doc",
+            &base,
+            &paths,
+            "docs: only docs",
+            "run-a",
+            || Ok(()),
+        )
+        .unwrap()
+        .expect("doc commit");
         assert_eq!(commit.index_warning, None);
         let sha = commit.sha;
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), sha);
-        assert_eq!(recover_delivery(repo.path(), "run-a", &base).unwrap().as_deref(), Some(sha.as_str()));
+        assert_eq!(
+            recover_delivery(repo.path(), "run-a", &base)
+                .unwrap()
+                .as_deref(),
+            Some(sha.as_str())
+        );
         clear_delivery(repo.path(), "run-a", &sha).unwrap();
         assert_eq!(recover_delivery(repo.path(), "run-a", &base).unwrap(), None);
         let show = repo.git(&["show", "--name-only", "--pretty=format:", &sha]);
-        assert_eq!(show.lines().collect::<Vec<_>>(), ["doc/index.html", "doc/old.md", "doc/readme.md", "doc/updates/day.md"]);
-        assert_eq!(repo.git(&["show", "HEAD:doc/index.html"]), "reviewed portal");
-        let stored = checked(run(repo.path(), &["show", "HEAD:doc/readme.md"]).unwrap(), "read").unwrap();
+        assert_eq!(
+            show.lines().collect::<Vec<_>>(),
+            [
+                "doc/index.html",
+                "doc/old.md",
+                "doc/readme.md",
+                "doc/updates/day.md"
+            ]
+        );
+        assert_eq!(
+            repo.git(&["show", "HEAD:doc/index.html"]),
+            "reviewed portal"
+        );
+        let stored = checked(
+            run(repo.path(), &["show", "HEAD:doc/readme.md"]).unwrap(),
+            "read",
+        )
+        .unwrap();
         assert_eq!(stored, b"updated\r\n");
         assert_eq!(repo.git(&["diff", "--cached", "--binary"]), expected_staged);
     }
@@ -2520,18 +2755,30 @@ mod tests {
         let paths = BTreeMap::from([("docs/a.md".into(), Some(b"reviewed\n".to_vec()))]);
         repo.write("docs/user.md", "staged by developer\n");
         repo.git(&["add", "--", "docs/user.md"]);
-        let result = commit_reviewed_docs(repo.path(), "docs", &base, &paths, "docs", "run-a", || Ok(()));
+        let result =
+            commit_reviewed_docs(repo.path(), "docs", &base, &paths, "docs", "run-a", || {
+                Ok(())
+            });
         assert!(result.unwrap_err().contains("外部暂存"));
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
-        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "docs/user.md");
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-only"]),
+            "docs/user.md"
+        );
 
         repo.git(&["reset", "--", "docs/user.md"]);
         repo.write("docs/a.md", "external edit\n");
-        let result = commit_reviewed_docs(repo.path(), "docs", &base, &paths, "docs", "run-a", || Err("bytes changed".into()));
+        let result =
+            commit_reviewed_docs(repo.path(), "docs", &base, &paths, "docs", "run-a", || {
+                Err("bytes changed".into())
+            });
         assert_eq!(result.unwrap_err(), "bytes changed");
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
         assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
-        assert_eq!(fs::read(repo.0.join("docs/a.md")).unwrap(), b"external edit\n");
+        assert_eq!(
+            fs::read(repo.0.join("docs/a.md")).unwrap(),
+            b"external edit\n"
+        );
     }
 
     #[test]
@@ -2544,8 +2791,20 @@ mod tests {
         let base = delivery_base(repo.path()).unwrap();
         repo.write("doc/a.md", "approved\n");
         let paths = BTreeMap::from([("doc/a.md".into(), Some(b"approved\n".to_vec()))]);
-        let commit = commit_reviewed_docs(repo.path(), "doc", &base, &paths, "docs", "run-a", || Ok(())).unwrap().unwrap();
-        assert!(push_reviewed_commit(repo.path(), &base, &commit.sha).unwrap_err().contains("没有配置"));
+        let commit = commit_reviewed_docs(
+            repo.path(),
+            "doc",
+            &base,
+            &paths,
+            "docs",
+            "run-a",
+            || Ok(()),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(push_reviewed_commit(repo.path(), &base, &commit.sha)
+            .unwrap_err()
+            .contains("没有配置"));
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), commit.sha);
 
         repo.git(&["remote", "add", "other", remote.path()]);
@@ -2555,12 +2814,29 @@ mod tests {
         assert_eq!(remote.git(&["rev-parse", "refs/heads/docs"]), commit.sha);
         push_reviewed_commit(repo.path(), &base, &commit.sha).unwrap();
 
-        repo.git(&["push", "--force", remote.path(), &format!("{first}:refs/heads/docs")]);
+        repo.git(&[
+            "push",
+            "--force",
+            remote.path(),
+            &format!("{first}:refs/heads/docs"),
+        ]);
         repo.write("doc/a.md", "newly approved\n");
         let base = delivery_base(repo.path()).unwrap();
         let paths = BTreeMap::from([("doc/a.md".into(), Some(b"newly approved\n".to_vec()))]);
-        let commit = commit_reviewed_docs(repo.path(), "doc", &base, &paths, "docs", "run-b", || Ok(())).unwrap().unwrap();
-        assert!(push_reviewed_commit(repo.path(), &base, &commit.sha).unwrap_err().contains("本轮以外的提交"));
+        let commit = commit_reviewed_docs(
+            repo.path(),
+            "doc",
+            &base,
+            &paths,
+            "docs",
+            "run-b",
+            || Ok(()),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(push_reviewed_commit(repo.path(), &base, &commit.sha)
+            .unwrap_err()
+            .contains("本轮以外的提交"));
         assert_eq!(remote.git(&["rev-parse", "refs/heads/docs"]), first);
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), commit.sha);
     }

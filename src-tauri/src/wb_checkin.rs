@@ -105,11 +105,13 @@ pub fn apply_result(
         params![account_id, now_ms, i64::from(counts)],
     )
     .map_err(|e| e.to_string())?;
-    let fails: i64 = conn.query_row(
-        "SELECT checkin_fail_count FROM codebuddy_accounts WHERE id = ?1",
-        params![account_id],
-        |r| r.get(0),
-    ).map_err(|e| e.to_string())?;
+    let fails: i64 = conn
+        .query_row(
+            "SELECT checkin_fail_count FROM codebuddy_accounts WHERE id = ?1",
+            params![account_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
     if fails < FAIL_LIMIT {
         return Ok(false);
     }
@@ -117,7 +119,11 @@ pub fn apply_result(
     // account out of rotation. Otherwise every later failure would claim a
     // fresh auto-disable in the UI.
     let still_enabled: i64 = conn
-        .query_row("SELECT enabled FROM codebuddy_accounts WHERE id = ?1", params![account_id], |r| r.get(0))
+        .query_row(
+            "SELECT enabled FROM codebuddy_accounts WHERE id = ?1",
+            params![account_id],
+            |r| r.get(0),
+        )
         .map_err(|e| e.to_string())?;
     if still_enabled == 0 {
         return Ok(false);
@@ -157,7 +163,8 @@ pub fn list_checkin_log(conn: &Connection, limit: i64) -> Result<Vec<CheckinLogE
 }
 
 pub fn clear_checkin_log(conn: &Connection) -> Result<usize, String> {
-    conn.execute("DELETE FROM wb_checkin_logs", []).map_err(|e| e.to_string())
+    conn.execute("DELETE FROM wb_checkin_logs", [])
+        .map_err(|e| e.to_string())
 }
 
 /// Accounts to check in this round: one named account when the user pressed the
@@ -167,10 +174,14 @@ pub fn checkin_targets(
     account_id: Option<i64>,
 ) -> Result<Vec<(i64, String, ParsedCredential)>, String> {
     let sql = match account_id {
-        Some(_) => "SELECT id, label, credential_type, credential FROM codebuddy_accounts
-                      WHERE id = ?1",
-        None => "SELECT id, label, credential_type, credential FROM codebuddy_accounts
-                  WHERE enabled = 1 AND status <> 'banned' ORDER BY id",
+        Some(_) => {
+            "SELECT id, label, credential_type, credential FROM codebuddy_accounts
+                      WHERE id = ?1"
+        }
+        None => {
+            "SELECT id, label, credential_type, credential FROM codebuddy_accounts
+                  WHERE enabled = 1 AND status <> 'banned' ORDER BY id"
+        }
     };
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
     let collect = |row: &rusqlite::Row| -> rusqlite::Result<(i64, String, String, String)> {
@@ -184,7 +195,11 @@ pub fn checkin_targets(
         .map_err(|e| e.to_string())?
         .filter_map(|r| r.ok())
         .map(|(id, label, kind, raw)| {
-            (id, label, ParsedCredential::parse(CredentialKind::parse(&kind), &raw))
+            (
+                id,
+                label,
+                ParsedCredential::parse(CredentialKind::parse(&kind), &raw),
+            )
         })
         // A credential whose JWT already expired cannot check in; skip it so the
         // failure counter is not burned on a known-dead account.
@@ -218,7 +233,10 @@ async fn checkin_one(
     label: String,
     parsed: ParsedCredential,
 ) -> CheckinResult {
-    let profile = conn.lock().ok().and_then(|g| wb_commands::get_settings(&g).ok())
+    let profile = conn
+        .lock()
+        .ok()
+        .and_then(|g| wb_commands::get_settings(&g).ok())
         .and_then(|s| s.adapter_json)
         .filter(|json| !json.trim().is_empty())
         .and_then(|json| UpstreamProfile::from_json(&json).ok());
@@ -513,7 +531,10 @@ pub fn parse_credit_summary_detail(body: &str) -> Option<CreditSummaryDto> {
     if packages.iter().all(|p| p.remain <= 0.0 && p.total <= 0.0) {
         return None;
     }
-    let plan_name = str_field(data, &["SubscriptionPackageName", "subscriptionPackageName"]);
+    let plan_name = str_field(
+        data,
+        &["SubscriptionPackageName", "subscriptionPackageName"],
+    );
     let paid_user = data
         .get("IsPaidUser")
         .or_else(|| data.get("isPaidUser"))
@@ -535,12 +556,17 @@ pub fn parse_credit_summary(body: &str) -> Option<(f64, f64)> {
 
 /// Parse a checkin-status body. Accepts the payload at the top level or under
 /// `data` (the observed shape), snake_case or camelCase keys, string booleans.
-pub fn parse_checkin_status(body: &str) -> ParsedCheckinStatus {    let Ok(json) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
+pub fn parse_checkin_status(body: &str) -> ParsedCheckinStatus {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
         return ParsedCheckinStatus::default();
     };
     let empty = serde_json::Value::Null;
     let data = json.get("data").filter(|v| v.is_object()).unwrap_or(&empty);
-    let get = |names: &[&str]| names.iter().find_map(|k| data.get(*k).or_else(|| json.get(*k)));
+    let get = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|k| data.get(*k).or_else(|| json.get(*k)))
+    };
     ParsedCheckinStatus {
         today_checked_in: get(&["today_checked_in", "todayCheckedIn"]).and_then(bool_field),
         streak_days: get(&["streak_days", "streakDays"]).and_then(|v| v.as_i64()),
@@ -967,16 +993,28 @@ mod tests {
         let id = account(&c, "A", "tok");
         for i in 1..=FAIL_LIMIT {
             let disabled = apply_result(&c, id, false, "上游 401", i, true).unwrap();
-            assert_eq!(disabled, i == FAIL_LIMIT, "only the crossing round reports it");
+            assert_eq!(
+                disabled,
+                i == FAIL_LIMIT,
+                "only the crossing round reports it"
+            );
         }
         let enabled: i64 = c
-            .query_row("SELECT enabled FROM codebuddy_accounts WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row(
+                "SELECT enabled FROM codebuddy_accounts WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(enabled, 0);
         // A later failure must not re-report or resurrect it.
         assert!(!apply_result(&c, id, false, "again", 99, true).unwrap());
         let fails: i64 = c
-            .query_row("SELECT checkin_fail_count FROM codebuddy_accounts WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row(
+                "SELECT checkin_fail_count FROM codebuddy_accounts WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(fails, FAIL_LIMIT + 1);
     }
@@ -1000,7 +1038,10 @@ mod tests {
             .unwrap();
         assert_eq!((fails, enabled), (0, 1));
         // 日志仍要记录，让人看得到为什么没签。
-        assert_eq!(list_checkin_log(&c, 10).unwrap().len(), (FAIL_LIMIT + 2) as usize);
+        assert_eq!(
+            list_checkin_log(&c, 10).unwrap().len(),
+            (FAIL_LIMIT + 2) as usize
+        );
     }
 
     #[test]
@@ -1014,7 +1055,11 @@ mod tests {
         assert_eq!(rows.len() as i64, MAX_LOG_ROWS);
         assert_eq!(rows[0].created_at, 1_000 + MAX_LOG_ROWS + 9);
         assert!(rows.windows(2).all(|w| w[0].created_at >= w[1].created_at));
-        assert_eq!(rows[0].label.as_deref(), Some("A"), "the account name is joined in");
+        assert_eq!(
+            rows[0].label.as_deref(),
+            Some("A"),
+            "the account name is joined in"
+        );
     }
 
     #[test]
@@ -1025,7 +1070,9 @@ mod tests {
         assert_eq!(clear_checkin_log(&c).unwrap(), 1);
         assert!(list_checkin_log(&c, 10).unwrap().is_empty());
         assert_eq!(
-            c.query_row("SELECT COUNT(*) FROM codebuddy_accounts", [], |r| r.get::<_, i64>(0)).unwrap(),
+            c.query_row("SELECT COUNT(*) FROM codebuddy_accounts", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
             1
         );
     }
@@ -1037,8 +1084,16 @@ mod tests {
         let c = conn();
         let a = account(&c, "A", "tok-a");
         let b = account(&c, "B", "tok-b");
-        c.execute("UPDATE codebuddy_accounts SET enabled = 0 WHERE id = ?1", params![b]).unwrap();
-        let ids: Vec<i64> = checkin_targets(&c, None).unwrap().into_iter().map(|(id, _, _)| id).collect();
+        c.execute(
+            "UPDATE codebuddy_accounts SET enabled = 0 WHERE id = ?1",
+            params![b],
+        )
+        .unwrap();
+        let ids: Vec<i64> = checkin_targets(&c, None)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
         assert_eq!(ids, vec![a]);
     }
 
@@ -1049,8 +1104,16 @@ mod tests {
         // JWT-shaped token with exp in the past.
         let expired_raw = fake_jwt(1_000);
         let dead = account(&c, "dead", &expired_raw);
-        c.execute("UPDATE codebuddy_accounts SET exp_unix = 1000 WHERE id = ?1", params![dead]).unwrap();
-        let ids: Vec<i64> = checkin_targets(&c, None).unwrap().into_iter().map(|(id, _, _)| id).collect();
+        c.execute(
+            "UPDATE codebuddy_accounts SET exp_unix = 1000 WHERE id = ?1",
+            params![dead],
+        )
+        .unwrap();
+        let ids: Vec<i64> = checkin_targets(&c, None)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
         assert_eq!(ids, vec![live]);
 
         // Naming it explicitly still cannot be scheduled.
@@ -1068,7 +1131,9 @@ mod tests {
     #[test]
     fn missing_protocol_is_an_explained_failure() {
         let parsed = ParsedCredential::parse(CredentialKind::Token, "tok");
-        assert!(checkin_request(None, &parsed).unwrap_err().contains("未配置协议"));
+        assert!(checkin_request(None, &parsed)
+            .unwrap_err()
+            .contains("未配置协议"));
         let empty = UpstreamProfile {
             login_url: String::new(),
             credential_probe: None,
@@ -1077,7 +1142,9 @@ mod tests {
             models: None,
             ..Default::default()
         };
-        assert!(checkin_request(Some(&empty), &parsed).unwrap_err().contains("checkin"));
+        assert!(checkin_request(Some(&empty), &parsed)
+            .unwrap_err()
+            .contains("checkin"));
     }
 
     #[test]
@@ -1104,7 +1171,10 @@ mod tests {
     #[test]
     fn success_summaries_stay_short_and_readable() {
         assert_eq!(summarize_success(""), "已签到");
-        assert_eq!(summarize_success(r#"{"code":0,"msg":"签到成功，积分+10"}"#), "签到成功，积分+10");
+        assert_eq!(
+            summarize_success(r#"{"code":0,"msg":"签到成功，积分+10"}"#),
+            "签到成功，积分+10"
+        );
         assert_eq!(summarize_success(r#"{"data":{"message":"ok"}}"#), "ok");
         assert_eq!(summarize_success(r#"{"code":0}"#), r#"{"code":0}"#);
         assert_eq!(summarize_success(&"x".repeat(400)).chars().count(), 120);
@@ -1131,14 +1201,18 @@ mod tests {
         assert_eq!(s.week_progress.as_deref(), Some("4/7"));
         assert_eq!(s.total_credits, Some(900));
 
-        let flat = r#"{"today_checked_in":"false","streakDays":3,"week_progress":0.57,"credit":12}"#;
+        let flat =
+            r#"{"today_checked_in":"false","streakDays":3,"week_progress":0.57,"credit":12}"#;
         let s = parse_checkin_status(flat);
         assert_eq!(s.today_checked_in, Some(false));
         assert_eq!(s.streak_days, Some(3));
         assert_eq!(s.week_progress.as_deref(), Some("57%"));
         assert_eq!(s.total_credits, Some(12));
 
-        assert_eq!(parse_checkin_status("not json"), ParsedCheckinStatus::default());
+        assert_eq!(
+            parse_checkin_status("not json"),
+            ParsedCheckinStatus::default()
+        );
         assert_eq!(parse_checkin_status("{}"), ParsedCheckinStatus::default());
     }
 
@@ -1184,7 +1258,10 @@ mod tests {
             "SubscriptionPackageCode":"","SubscriptionPackageName":"体验版","IsPaidUser":false}}"#;
         let d = parse_credit_summary_detail(measured).unwrap();
         assert_eq!(d.packages.len(), 2);
-        assert_eq!(d.packages[0].code.as_deref(), Some("TCACA_code_007_nzdH5h4Nl0"));
+        assert_eq!(
+            d.packages[0].code.as_deref(),
+            Some("TCACA_code_007_nzdH5h4Nl0")
+        );
         assert!((d.packages[0].remain - 2500.0).abs() < 0.01);
         assert!((d.packages[0].used - 3050.0).abs() < 0.01);
         assert_eq!(d.plan_name.as_deref(), Some("体验版"));
@@ -1197,7 +1274,10 @@ mod tests {
         assert!((left - d.left).abs() < 0.01 && (total - d.total).abs() < 0.01);
 
         // 只有 used 的包不参与聚合，也不让 payload 变有效；空包数组与垃圾输入保持 None。
-        assert!(parse_credit_summary_detail(r#"{"code":0,"data":{"Packages":[{"CycleUsedCapacity":"5"}]}}"#).is_none());
+        assert!(parse_credit_summary_detail(
+            r#"{"code":0,"data":{"Packages":[{"CycleUsedCapacity":"5"}]}}"#
+        )
+        .is_none());
         assert!(parse_credit_summary_detail(r#"{"code":0,"data":{"Packages":[]}}"#).is_none());
         assert!(parse_credit_summary_detail("not json").is_none());
     }
@@ -1205,9 +1285,13 @@ mod tests {
     #[test]
     fn status_request_needs_its_endpoint() {
         let parsed = ParsedCredential::parse(CredentialKind::Token, "tok");
-        assert!(status_request(None, &parsed).unwrap_err().contains("未配置协议"));
+        assert!(status_request(None, &parsed)
+            .unwrap_err()
+            .contains("未配置协议"));
         let empty = UpstreamProfile::default();
-        assert!(status_request(Some(&empty), &parsed).unwrap_err().contains("checkinStatus"));
+        assert!(status_request(Some(&empty), &parsed)
+            .unwrap_err()
+            .contains("checkinStatus"));
     }
 
     fn fake_jwt(exp: i64) -> String {
@@ -1218,6 +1302,10 @@ mod tests {
                 .trim_end_matches('=')
                 .to_string()
         };
-        format!("{}.{}.sig", enc(r#"{"alg":"HS256"}"#), enc(&format!(r#"{{"exp":{exp}}}"#)))
+        format!(
+            "{}.{}.sig",
+            enc(r#"{"alg":"HS256"}"#),
+            enc(&format!(r#"{{"exp":{exp}}}"#))
+        )
     }
 }

@@ -11,7 +11,7 @@ import type { NavCustomization } from "../core/types";
 import type { NavLeaf, NavNode } from "./navStructure";
 
 export const GROUP_RENAME_PREFIX = "group:";
-const NAV_LAYOUT_VERSION = 2;
+const NAV_LAYOUT_VERSION = 5;
 
 export interface EffectiveNavGroup {
   id: string;
@@ -65,6 +65,8 @@ export function normalizeNavCustomization(raw: unknown): NavCustomization {
   const v = (raw ?? {}) as Record<string, unknown>;
   const itemGroups = asRecord(v.itemGroups);
   let itemOrder = asStringArray(v.itemOrder);
+  let groupOrder = asStringArray(v.groupOrder);
+  const renames = dropLegacyItemRenameKeys(asRecord(v.renames));
   const layoutVersion = Number(v.layoutVersion ?? 0);
   // Move the previous built-in placement once. Explicit custom-group choices
   // remain user-owned, and later menu edits carry the version forward.
@@ -88,12 +90,45 @@ export function normalizeNavCustomization(raw: unknown): NavCustomization {
       itemOrder = placeAfter(itemOrder, "reverse-docs", "git");
     }
   }
+  if (layoutVersion < 3 && (!itemGroups.devtools || itemGroups.devtools === "system")) {
+    delete itemGroups.devtools;
+    itemOrder = placeAfter(itemOrder, "devtools", "reverse-docs");
+  }
+  if (layoutVersion < 4 && (!itemGroups.devtools || itemGroups.devtools === "version")) {
+    delete itemGroups.devtools;
+    itemOrder = placeBefore(itemOrder, "devtools", "runtime");
+  }
+  if (layoutVersion < 5) {
+    if (!itemGroups["im-bots"] || itemGroups["im-bots"] === "smart") {
+      delete itemGroups["im-bots"];
+      itemOrder = placeAfter(itemOrder, "im-bots", "capability-center");
+    }
+    if (!itemGroups.plugins || itemGroups.plugins === "network") {
+      delete itemGroups.plugins;
+      itemOrder = placeAfter(itemOrder, "plugins", "desktop-apps");
+    }
+    if (!itemGroups.cloudflared || itemGroups.cloudflared === "network") {
+      delete itemGroups.cloudflared;
+      if (itemOrder.includes("hosts")) itemOrder = placeBefore(itemOrder, "cloudflared", "hosts");
+    }
+    const draftsInDefault = !itemGroups.drafts || itemGroups.drafts === "collaboration";
+    const desktopInDefault = !itemGroups["desktop-apps"] || itemGroups["desktop-apps"] === "collaboration";
+    if (draftsInDefault && desktopInDefault && itemOrder.includes("desktop-apps")) {
+      itemOrder = placeBefore(itemOrder, "drafts", "desktop-apps");
+    }
+    for (const [id, groupId] of Object.entries(itemGroups)) {
+      if (groupId === "smart" || groupId === "network") delete itemGroups[id];
+    }
+    groupOrder = groupOrder.filter((groupId) => groupId !== "smart" && groupId !== "network");
+    delete renames[`${GROUP_RENAME_PREFIX}smart`];
+    delete renames[`${GROUP_RENAME_PREFIX}network`];
+  }
   return {
     layoutVersion: NAV_LAYOUT_VERSION,
-    renames: dropLegacyItemRenameKeys(asRecord(v.renames)),
+    renames,
     itemGroups,
     itemOrder,
-    groupOrder: asStringArray(v.groupOrder),
+    groupOrder,
     customGroups: asStringArray(v.customGroups),
   };
 }

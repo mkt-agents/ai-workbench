@@ -124,9 +124,7 @@ pub fn navigate_browser_window(app: tauri::AppHandle, url: String) -> Result<boo
     if !is_safe_url(&url) {
         return Err("仅允许 http/https/file 地址".to_string());
     }
-    let parsed: Url = url
-        .parse()
-        .map_err(|e| format!("无效 URL: {}", e))?;
+    let parsed: Url = url.parse().map_err(|e| format!("无效 URL: {}", e))?;
     match app.get_webview_window("browser") {
         Some(w) => {
             w.navigate(parsed).map_err(|e| format!("导航失败: {}", e))?;
@@ -883,14 +881,18 @@ pub async fn open_browser_window_with_toolbar(
     // toolbar + matching userscripts. The state goes first so the toolbar
     // IIFE reads it during init.
     let collapsed_default = toolbar_collapsed_state(&app).load(Ordering::Relaxed);
-    let mut init_script = format!("window.__aiwbToolbarDefaultCollapsed = {};\n", collapsed_default);
+    let mut init_script = format!(
+        "window.__aiwbToolbarDefaultCollapsed = {};\n",
+        collapsed_default
+    );
     init_script.push_str(BROWSER_TOOLBAR_INIT_JS);
     if let Some(scripts) = userscripts {
         for script in scripts {
             if script.code.trim().is_empty() {
                 continue;
             }
-            let patterns_json = serde_json::to_string(&script.patterns).unwrap_or_else(|_| "[]".into());
+            let patterns_json =
+                serde_json::to_string(&script.patterns).unwrap_or_else(|_| "[]".into());
             init_script.push_str("\n(function(){\n");
             init_script.push_str("// Userscript: ");
             // The name comes from the script itself (`@name` on import) and this is a

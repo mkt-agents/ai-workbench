@@ -37,7 +37,7 @@ export type Tab =
   | "capability-center"
   | "runtime"
   | "cloudflared"
-  /** 智能互联 → IM 机器人（企业微信 / 后续微信等通道） */
+  /** AI 工作台 → IM 机器人（企业微信 / 后续微信等通道） */
   | "im-bots"
   /** AI 工作台 → 模型广场下方的提示词库。沿用 snippets id 与本机提示词数据。 */
   | "snippets"
@@ -87,6 +87,7 @@ export const NAV_NODES: NavNode[] = [
       { id: "ai-models", labelKey: "modelConfig", icon: <Cpu size={16} /> },
       { id: "snippets", labelKey: "snippets", icon: <Sparkles size={16} /> },
       { id: "capability-center", labelKey: "capabilityCenter", icon: <Blocks size={16} /> },
+      { id: "im-bots", labelKey: "imBots", icon: <Bot size={16} /> },
     ],
   },
   {
@@ -94,17 +95,9 @@ export const NAV_NODES: NavNode[] = [
     labelKey: "collaboration",
     defaultOpen: true,
     children: [
-      { id: "desktop-apps", labelKey: "desktopApps", icon: <AppWindow size={16} /> },
       { id: "drafts", labelKey: "drafts", icon: <ListTodo size={16} /> },
-    ],
-  },
-  {
-    group: "account",
-    labelKey: "accountManagement",
-    defaultOpen: true,
-    children: [
-      { id: "account-quota", labelKey: "accountQuota", icon: <Gauge size={16} /> },
-      { id: "cursor-accounts", labelKey: "cursorAccounts", icon: <KeyRound size={16} /> },
+      { id: "desktop-apps", labelKey: "desktopApps", icon: <AppWindow size={16} /> },
+      { id: "plugins", labelKey: "plugins", icon: <Puzzle size={16} /> },
     ],
   },
   {
@@ -117,20 +110,12 @@ export const NAV_NODES: NavNode[] = [
     ],
   },
   {
-    group: "smart",
-    labelKey: "smartConnect",
+    group: "account",
+    labelKey: "accountManagement",
     defaultOpen: true,
     children: [
-      { id: "im-bots", labelKey: "imBots", icon: <Bot size={16} /> },
-    ],
-  },
-  {
-    group: "network",
-    labelKey: "networkManagement",
-    defaultOpen: true,
-    children: [
-      { id: "plugins", labelKey: "plugins", icon: <Puzzle size={16} /> },
-      { id: "cloudflared", labelKey: "cloudflared", icon: <Cloud size={16} /> },
+      { id: "account-quota", labelKey: "accountQuota", icon: <Gauge size={16} /> },
+      { id: "cursor-accounts", labelKey: "cursorAccounts", icon: <KeyRound size={16} /> },
     ],
   },
   {
@@ -140,6 +125,7 @@ export const NAV_NODES: NavNode[] = [
     children: [
       { id: "devtools", labelKey: "devtools", icon: <Terminal size={16} /> },
       { id: "runtime", labelKey: "runtimeVersion", icon: <Layers size={16} /> },
+      { id: "cloudflared", labelKey: "cloudflared", icon: <Cloud size={16} /> },
       { id: "hosts", labelKey: "hosts", icon: <Network size={16} /> },
     ],
   },

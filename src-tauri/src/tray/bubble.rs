@@ -446,7 +446,9 @@ fn resolve_bubble_position<R: Runtime>(
     y: Option<i32>,
 ) -> (i32, i32) {
     match (x, y) {
-        (Some(px), Some(py)) if is_titlebar_danger_zone(app, px, py) => default_bubble_position(app),
+        (Some(px), Some(py)) if is_titlebar_danger_zone(app, px, py) => {
+            default_bubble_position(app)
+        }
         (Some(px), Some(py)) => clamp_bubble_position(app, px, py),
         _ => default_bubble_position(app),
     }
@@ -458,7 +460,10 @@ fn park_bubble_window<R: Runtime>(win: &WebviewWindow<R>) {
     let _ = win.hide();
     // `hide()` can be a silent no-op (see `vis`); park for real.
     let _ = vis::force_visible(&win.as_ref().window(), false);
-    let _ = win.set_position(tauri::PhysicalPosition::new(BUBBLE_PARK_POS.0, BUBBLE_PARK_POS.1));
+    let _ = win.set_position(tauri::PhysicalPosition::new(
+        BUBBLE_PARK_POS.0,
+        BUBBLE_PARK_POS.1,
+    ));
 }
 
 fn reveal_bubble_window<R: Runtime>(
@@ -606,7 +611,10 @@ pub fn set_bubble_box<R: Runtime>(
     let (new_w, new_h) = bubble_box_physical(scale);
     // 旧尺寸必须在 set_size 之前抓：之后再问 outer_size() 拿到的已经是新值，
     // 减出来恒等于 0，底边锚定就成了摆设 —— 表现就是右键菜单一开、宠物往下掉一截。
-    let old = win.outer_size().ok().map(|s| (s.width as i32, s.height as i32));
+    let old = win
+        .outer_size()
+        .ok()
+        .map(|s| (s.width as i32, s.height as i32));
     let _ = win.set_size(tauri::LogicalSize::new(bw as f64, bh as f64));
     let pos = match win.outer_position() {
         Ok(pos) => pos,
@@ -674,15 +682,19 @@ pub fn ensure_main_window<R: Runtime>(app: &AppHandle<R>) {
             if main_window(&inner).is_some() {
                 return;
             }
-            match WebviewWindowBuilder::new(&inner, MAIN_LABEL, WebviewUrl::App("index.html".into()))
-                .title("AI Workbench")
-                .inner_size(1024.0, 768.0)
-                .min_inner_size(800.0, 560.0)
-                .resizable(true)
-                .decorations(false)
-                .shadow(true)
-                .visible(true)
-                .build()
+            match WebviewWindowBuilder::new(
+                &inner,
+                MAIN_LABEL,
+                WebviewUrl::App("index.html".into()),
+            )
+            .title("AI Workbench")
+            .inner_size(1024.0, 768.0)
+            .min_inner_size(800.0, 560.0)
+            .resizable(true)
+            .decorations(false)
+            .shadow(true)
+            .visible(true)
+            .build()
             {
                 Ok(win) => {
                     let win = win.as_ref().window();
@@ -836,9 +848,7 @@ pub fn hide_ai_hub<R: Runtime>(app: &AppHandle<R>) {
 // 测试模块放文件末尾：`clippy::items_after_test_module` 不喜欢测试后面还有别的函数。
 #[cfg(test)]
 mod bubble_box_tests {
-    use super::{
-        bottom_center_anchor, clamp_bubble_box, clamp_to_work_area, hit_insets, WorkArea,
-    };
+    use super::{bottom_center_anchor, clamp_bubble_box, clamp_to_work_area, hit_insets, WorkArea};
 
     /// 主屏 1920×1040（0,0）+ 右侧副屏 1920×1040（1920,0），都是物理像素。
     const PRIMARY: WorkArea = (0, 0, 1920, 1040);
@@ -871,7 +881,11 @@ mod bubble_box_tests {
         let resolved = super::main_window(app.handle())
             .expect("tray restore must find the existing multi-webview main window");
         assert_eq!(resolved.label(), super::MAIN_LABEL);
-        assert_eq!(app.windows().len(), 1, "restore must not duplicate the host");
+        assert_eq!(
+            app.windows().len(),
+            1,
+            "restore must not duplicate the host"
+        );
     }
 
     /// Uses an isolated WebView2 profile and real HWNDs; run explicitly on Windows.
@@ -944,15 +958,23 @@ mod bubble_box_tests {
                             || super::vis::really_visible(&window) == Some(false),
                             "native close must hide to tray",
                         );
-                        assert!(super::main_window(&app).is_some(), "close destroyed the host");
+                        assert!(
+                            super::main_window(&app).is_some(),
+                            "close destroyed the host"
+                        );
                     }
                     super::show_main_window(&app);
                     window.minimize().unwrap();
-                    wait_for(|| window.is_minimized().unwrap(), "minimize did not complete");
+                    wait_for(
+                        || window.is_minimized().unwrap(),
+                        "minimize did not complete",
+                    );
                     super::show_main_window(&app);
                     wait_for(
-                        || !window.is_minimized().unwrap()
-                            && super::vis::really_visible(&window) == Some(true),
+                        || {
+                            !window.is_minimized().unwrap()
+                                && super::vis::really_visible(&window) == Some(true)
+                        },
                         "tray restore did not unminimize the host",
                     );
                     super::ensure_main_window(&app);
@@ -996,7 +1018,10 @@ mod bubble_box_tests {
         // 菜单撑高只往头顶长：越界夹进 builder 区间，不能让窗建不出来。
         assert_eq!(clamp_bubble_box(112, 4_000), (112, super::BUBBLE_BOX_MAX_H));
         assert_eq!(clamp_bubble_box(4_000, 200), (super::BUBBLE_BOX_MAX_W, 200));
-        assert_eq!(clamp_bubble_box(10, 10), (super::BUBBLE_BOX_MIN, super::BUBBLE_BOX_MIN));
+        assert_eq!(
+            clamp_bubble_box(10, 10),
+            (super::BUBBLE_BOX_MIN, super::BUBBLE_BOX_MIN)
+        );
     }
 
     #[test]
@@ -1043,8 +1068,13 @@ mod bubble_box_tests {
         // 150%：边距 24→36、安全带 96→144，窗 192×208 → 288×312。
         let (x, y) = clamp_to_work_area((0, 0, 2560, 1400), (288, 312), (0, 0), 1.5, NO_INSETS);
         assert_eq!((x, y), (36, 144));
-        let (max_x, max_y) =
-            clamp_to_work_area((0, 0, 2560, 1400), (288, 312), (9_000, 9_000), 1.5, NO_INSETS);
+        let (max_x, max_y) = clamp_to_work_area(
+            (0, 0, 2560, 1400),
+            (288, 312),
+            (9_000, 9_000),
+            1.5,
+            NO_INSETS,
+        );
         assert_eq!((max_x, max_y), (2560 - 288 - 36, 1400 - 312 - 36));
     }
 
@@ -1053,7 +1083,10 @@ mod bubble_box_tests {
         // 拖动松手会连夹两次（前端吸附 + 后端持久化），第二次不该再动。
         for work in [PRIMARY, SECONDARY] {
             let once = clamp_to_work_area(work, (192, 208), (9999, -40), 1.0, NO_INSETS);
-            assert_eq!(clamp_to_work_area(work, (192, 208), once, 1.0, NO_INSETS), once);
+            assert_eq!(
+                clamp_to_work_area(work, (192, 208), once, 1.0, NO_INSETS),
+                once
+            );
         }
         // 同一组坐标在相邻两块屏上得到不同结果：夹取真的跟着 work area 走。
         assert_ne!(

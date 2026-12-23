@@ -237,7 +237,9 @@ fn usages(
         if config["mcpEnabled"] != false {
             for server in servers.iter().filter(|s| {
                 s["enabled"] == true
-                    && config["mcpServerIds"].as_array().is_none_or(|ids| ids.contains(&s["id"]))
+                    && config["mcpServerIds"]
+                        .as_array()
+                        .is_none_or(|ids| ids.contains(&s["id"]))
                     && !text(s, "name").is_empty()
                     && !text(s, "command").is_empty()
             }) {
@@ -662,7 +664,10 @@ async fn mutation_command(
     };
     // Other webviews keep their own stores; publish only after the authoritative
     // resource transaction has committed so they reload the same revision.
-    let _ = app.emit("capability-resources-changed", &snapshot["workspace"]["revision"]);
+    let _ = app.emit(
+        "capability-resources-changed",
+        &snapshot["workspace"]["revision"],
+    );
     let application = match crate::im_runtime::refresh_profiles(&app, &affected).await {
         Ok(result) => serde_json::to_value(result).map_err(|e| e.to_string())?,
         Err(_) => {
@@ -873,11 +878,16 @@ mod tests {
         let db = fixture();
         let value = snapshot(&db, None).unwrap();
         let tools = value["reverseDocBuiltinTools"].as_array().unwrap();
-        let writer = tools.iter().find(|tool| tool["name"] == "document_write").unwrap();
+        let writer = tools
+            .iter()
+            .find(|tool| tool["name"] == "document_write")
+            .unwrap();
         assert_eq!(writer["group"], "documents");
         assert_eq!(writer["roles"], json!(["writer"]));
         assert_eq!(writer["condition"], "tracked");
-        assert!(writer["description"].as_str().is_some_and(|text| !text.is_empty()));
+        assert!(writer["description"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()));
         assert_eq!(value["mcpServers"].as_array().unwrap().len(), 1);
         assert!(resource(&value, "mcp", "document_write").is_none());
     }

@@ -170,12 +170,18 @@ pub fn parse_entitlement(body: &str) -> Vec<TraeWindow> {
         let limit = base
             .and_then(|b| b.get("quota"))
             .and_then(|q| q.get("credits_limit").or_else(|| q.get("creditsLimit")))
-            .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .and_then(|v| {
+                v.as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            })
             .unwrap_or(0.0);
         let used = item
             .get("usage")
             .and_then(|u| u.get("credits_amount").or_else(|| u.get("creditsAmount")))
-            .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .and_then(|v| {
+                v.as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            })
             .unwrap_or(0.0);
         if limit <= 0.0 {
             continue;
@@ -188,7 +194,9 @@ pub fn parse_entitlement(body: &str) -> Vec<TraeWindow> {
 /// usage_summary：`{ usage_summary: { total_amount, consumed_amount } }`。
 pub fn parse_usage_summary(body: &str) -> Option<(f64, f64)> {
     let root: Value = serde_json::from_str(body).ok()?;
-    let s = root.get("usage_summary").or_else(|| root.pointer("/data/usage_summary"))?;
+    let s = root
+        .get("usage_summary")
+        .or_else(|| root.pointer("/data/usage_summary"))?;
     let total = num_of(s, &["total_amount", "totalAmount"])?;
     let used = num_of(s, &["consumed_amount", "consumedAmount"]).unwrap_or(0.0);
     Some((total, used))
@@ -197,13 +205,16 @@ pub fn parse_usage_summary(body: &str) -> Option<(f64, f64)> {
 fn num_of(v: &Value, keys: &[&str]) -> Option<f64> {
     keys.iter().find_map(|k| {
         let x = v.get(*k)?;
-        x.as_f64().or_else(|| x.as_str().and_then(|s| s.trim().parse().ok()))
+        x.as_f64()
+            .or_else(|| x.as_str().and_then(|s| s.trim().parse().ok()))
     })
 }
 
 fn json_code(root: &Value) -> Option<i64> {
-    root.get("code")
-        .and_then(|c| c.as_i64().or_else(|| c.as_str().and_then(|s| s.parse().ok())))
+    root.get("code").and_then(|c| {
+        c.as_i64()
+            .or_else(|| c.as_str().and_then(|s| s.parse().ok()))
+    })
 }
 
 /// 签到 status → (checked_in, credits, enable)。
@@ -216,9 +227,13 @@ pub fn parse_checkin_status(body: &str) -> Option<(bool, Option<f64>, bool)> {
 fn parse_checkin_status_value(root: &Value) -> Option<(bool, Option<f64>, bool)> {
     if json_code(root) == Some(0) {
         return Some((
-            root.get("checked_in").and_then(|v| v.as_bool()).unwrap_or(false),
+            root.get("checked_in")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             root.get("credits").and_then(|v| v.as_f64()),
-            root.get("enable").and_then(|v| v.as_bool()).unwrap_or(false),
+            root.get("enable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
         ));
     }
     None
@@ -312,10 +327,14 @@ fn device_proof_parts(
         h.update(ts.to_le_bytes());
         h.update(client_id);
         let d = h.finalize();
-        d[..16].iter().map(|b| format!("{b:02x}")).collect::<String>()
+        d[..16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     };
     let canonical = format!("POST\n{path}\n{client_id}\n{token_for_signing}\n{ts}\n{nonce}");
-    let signature = device_proof_signature(&identity.private_key_pem, &canonical).unwrap_or_default();
+    let signature =
+        device_proof_signature(&identity.private_key_pem, &canonical).unwrap_or_default();
     let machine_id = if identity.machine_id.is_empty() {
         derived_machine_id(&identity.device_id)
     } else {
@@ -345,7 +364,13 @@ fn device_proof_parts(
 
 /// ECDSA 设备签名的 canonical 串构造（供测试钉住格式）。
 #[allow(dead_code)]
-fn canonical_string(path: &str, refresh_token: &str, ts: i64, nonce: &str, client_id: &str) -> String {
+fn canonical_string(
+    path: &str,
+    refresh_token: &str,
+    ts: i64,
+    nonce: &str,
+    client_id: &str,
+) -> String {
     format!("POST\n{path}\n{client_id}\n{refresh_token}\n{ts}\n{nonce}")
 }
 
@@ -357,7 +382,12 @@ fn client_err(e: reqwest::Error, fallback: &str) -> String {
     crate::config::friendly_http_error(e, fallback)
 }
 
-async fn post_json(client: &reqwest::Client, url: &str, headers: &[(&str, String)], body: &str) -> Result<(u16, String), String> {
+async fn post_json(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(&str, String)],
+    body: &str,
+) -> Result<(u16, String), String> {
     let mut req = client
         .post(url)
         .header("Content-Type", "application/json")
@@ -393,7 +423,11 @@ struct ExchangePair {
 fn parse_exchange(body: &str) -> Option<ExchangePair> {
     let v: Value = serde_json::from_str(body).ok()?;
     let res = v.get("Result")?;
-    let access = res.get("Token").and_then(|t| t.as_str())?.trim().to_string();
+    let access = res
+        .get("Token")
+        .and_then(|t| t.as_str())?
+        .trim()
+        .to_string();
     if access.is_empty() {
         return None;
     }
@@ -406,16 +440,18 @@ fn parse_exchange(body: &str) -> Option<ExchangePair> {
 }
 
 fn exchange_err_message(status: u16, body: &str) -> String {
-    let code = serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|v| {
-            v.pointer("/ResponseMetadata/Error/Code")
-                .and_then(|c| c.as_i64().or_else(|| c.as_str().and_then(|s| s.parse().ok())))
-        });
+    let code = serde_json::from_str::<Value>(body).ok().and_then(|v| {
+        v.pointer("/ResponseMetadata/Error/Code").and_then(|c| {
+            c.as_i64()
+                .or_else(|| c.as_str().and_then(|s| s.parse().ok()))
+        })
+    });
     match code {
         Some(20101) => REAUTH_MESSAGE.to_string(),
         Some(10101) => "refreshToken 与客户端不匹配（可能被别处轮换过），请重新提取".to_string(),
-        Some(20405) => "上游要求设备证明，请补全设备密钥（deviceKeyPem / devicePubPem / deviceId）".to_string(),
+        Some(20405) => {
+            "上游要求设备证明，请补全设备密钥（deviceKeyPem / devicePubPem / deviceId）".to_string()
+        }
         Some(20403) => "设备与 token 不匹配：设备密钥需来自签发该 token 的同一台机器".to_string(),
         _ => format!("续期失败（HTTP {status}）"),
     }
@@ -450,7 +486,12 @@ async fn exchange_token(
             private_key_pem: k.private_pem.clone(),
             machine_id: k.machine_id.clone(),
         };
-        let (proof, info) = device_proof_parts(&identity, "/trae/api/v3/oauth/ExchangeToken", refresh_token, CLIENT_ID_IDE);
+        let (proof, info) = device_proof_parts(
+            &identity,
+            "/trae/api/v3/oauth/ExchangeToken",
+            refresh_token,
+            CLIENT_ID_IDE,
+        );
         let body = serde_json::json!({
             "ClientID": CLIENT_ID_IDE,
             "ClientSecret": "",
@@ -459,7 +500,18 @@ async fn exchange_token(
             "DeviceProof": proof,
             "IDEVersion": APP_VERSION,
         });
-        let (status, text) = post_json(client, EP_EXCHANGE_V3, &[("x-cloudide-token", String::new()), ("x-app-id", OAUTH_APP_ID.to_string()), ("x-platform-code", "IDE_PC".to_string()), ("User-Agent", format!("Trae/{APP_VERSION}"))], &body.to_string()).await?;
+        let (status, text) = post_json(
+            client,
+            EP_EXCHANGE_V3,
+            &[
+                ("x-cloudide-token", String::new()),
+                ("x-app-id", OAUTH_APP_ID.to_string()),
+                ("x-platform-code", "IDE_PC".to_string()),
+                ("User-Agent", format!("Trae/{APP_VERSION}")),
+            ],
+            &body.to_string(),
+        )
+        .await?;
         if (200..300).contains(&status) {
             if let Some(p) = parse_exchange(&text) {
                 return Ok(p);
@@ -475,11 +527,19 @@ enum UsageError {
     Other(String),
 }
 
-async fn request_entitlement(client: &reqwest::Client, token: &str, device_id: &str) -> Result<String, UsageError> {
-    let (status, text) =
-        post_json(client, EP_ENTITLE, &ug_headers(token, device_id), r#"{"require_usage": true, "full_data": true}"#)
-            .await
-            .map_err(UsageError::Other)?;
+async fn request_entitlement(
+    client: &reqwest::Client,
+    token: &str,
+    device_id: &str,
+) -> Result<String, UsageError> {
+    let (status, text) = post_json(
+        client,
+        EP_ENTITLE,
+        &ug_headers(token, device_id),
+        r#"{"require_usage": true, "full_data": true}"#,
+    )
+    .await
+    .map_err(UsageError::Other)?;
     if status == 401 || status == 403 {
         return Err(UsageError::Unauthorized);
     }
@@ -496,7 +556,8 @@ async fn request_checkin(
     device_id: &str,
 ) -> Result<(u16, Value), String> {
     let (status, text) = post_json(client, url, &ug_headers(token, device_id), REQ_BODY).await?;
-    let v: Value = serde_json::from_str(&text).map_err(|_| format!("响应解析失败: {}", &text[..text.len().min(120)]))?;
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|_| format!("响应解析失败: {}", &text[..text.len().min(120)]))?;
     Ok((status, v))
 }
 
@@ -513,7 +574,11 @@ struct UsableToken {
     refreshed: bool,
 }
 
-async fn usable_token(state: &DbState, client: &reqwest::Client, id: i64) -> Result<UsableToken, String> {
+async fn usable_token(
+    state: &DbState,
+    client: &reqwest::Client,
+    id: i64,
+) -> Result<UsableToken, String> {
     let stored = token_for(Arc::clone(&state.conn), id, Provider::Trae).await?;
     let refresh = stored.refresh_token.clone();
     if refresh.trim().is_empty() {
@@ -535,7 +600,11 @@ async fn usable_token(state: &DbState, client: &reqwest::Client, id: i64) -> Res
     let pair = exchange_token(client, &refresh, keys.as_ref(), "").await?;
     store_pair(state, id, &pair).await?;
     // 上游没回新 refreshToken 时视为未轮换，沿用旧值。
-    let new_refresh = if pair.refresh.trim().is_empty() { refresh } else { pair.refresh };
+    let new_refresh = if pair.refresh.trim().is_empty() {
+        refresh
+    } else {
+        pair.refresh
+    };
     Ok(UsableToken {
         label: stored.label,
         access: pair.access,
@@ -547,7 +616,12 @@ async fn usable_token(state: &DbState, client: &reqwest::Client, id: i64) -> Res
 
 /// refresh_token 存储格式：`<refreshToken>|<deviceId>|<machineId>|<privPemB64>|<pubPemB64>`（device 字段可空）。
 fn stored_tag_device(refresh_token: &str) -> String {
-    refresh_token.split('|').nth(1).unwrap_or_default().trim().to_string()
+    refresh_token
+        .split('|')
+        .nth(1)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 fn stored_device_keys(refresh_token: &str) -> Option<DeviceKeys> {
@@ -598,7 +672,10 @@ async fn store_pair(state: &DbState, id: i64, pair: &ExchangePair) -> Result<(),
     let combined = store_format(&pair.refresh_or_empty(), &keys);
     let access = pair.access.clone();
     let exp = jwt_exp(&pair.access);
-    with_db(Arc::clone(&state.conn), move |c| update_tokens(c, id, &access, &combined, exp)).await
+    with_db(Arc::clone(&state.conn), move |c| {
+        update_tokens(c, id, &access, &combined, exp)
+    })
+    .await
 }
 
 impl ExchangePair {
@@ -636,12 +713,32 @@ pub async fn trae_add_refresh_token(
     let pair = exchange_token(&client, &rt, Some(&keys), "").await?;
     // 用新 access 查一次 entitlement 验证可用性；失败也不拦入库（额度字段可能是空套餐）。
     let uid = jwt_uid(&pair.access);
-    let subject = if uid.is_empty() { refresh_subject(&rt) } else { format!("uid:{uid}") };
-    let refresh_body = if pair.refresh.is_empty() { rt.clone() } else { pair.refresh.clone() };
+    let subject = if uid.is_empty() {
+        refresh_subject(&rt)
+    } else {
+        format!("uid:{uid}")
+    };
+    let refresh_body = if pair.refresh.is_empty() {
+        rt.clone()
+    } else {
+        pair.refresh.clone()
+    };
     let combined = store_format(&refresh_body, &keys);
-    let label = if uid.is_empty() { refresh_subject(&rt) } else { format!("uid:{uid}") };
+    let label = if uid.is_empty() {
+        refresh_subject(&rt)
+    } else {
+        format!("uid:{uid}")
+    };
     let id = with_db(Arc::clone(&state.conn), move |c| {
-        upsert_account(c, Provider::Trae, &subject, Some(&label), &pair.access, &combined, now_unix())
+        upsert_account(
+            c,
+            Provider::Trae,
+            &subject,
+            Some(&label),
+            &pair.access,
+            &combined,
+            now_unix(),
+        )
     })
     .await?;
     with_db(Arc::clone(&state.conn), move |c| {
@@ -654,7 +751,10 @@ pub async fn trae_add_refresh_token(
 }
 
 #[tauri::command]
-pub async fn trae_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Result<TraeQuotaDto, String> {
+pub async fn trae_quota_fetch(
+    state: tauri::State<'_, DbState>,
+    id: i64,
+) -> Result<TraeQuotaDto, String> {
     let client = http_client()?;
     let mut t = match usable_token(&state, &client, id).await {
         Ok(t) => t,
@@ -672,7 +772,9 @@ pub async fn trae_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Resu
                     t.refreshed = true;
                     match request_entitlement(&client, &t.access, &t.device_id).await {
                         Ok(b) => b,
-                        Err(UsageError::Unauthorized) => return Ok(TraeQuotaDto::err(id, t.label, REAUTH_MESSAGE)),
+                        Err(UsageError::Unauthorized) => {
+                            return Ok(TraeQuotaDto::err(id, t.label, REAUTH_MESSAGE))
+                        }
                         Err(UsageError::Other(m)) => return Ok(TraeQuotaDto::err(id, t.label, m)),
                     }
                 }
@@ -688,7 +790,11 @@ pub async fn trae_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Resu
     if windows.is_empty() {
         if let Some((total, used)) = parse_usage_summary(&body) {
             if total > 0.0 {
-                windows.push(TraeWindow { plan: "套餐".to_string(), used, limit: total });
+                windows.push(TraeWindow {
+                    plan: "套餐".to_string(),
+                    used,
+                    limit: total,
+                });
             }
         }
     }
@@ -723,7 +829,10 @@ pub async fn trae_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Resu
 }
 
 #[tauri::command]
-pub async fn trae_checkin_now(state: tauri::State<'_, DbState>, id: i64) -> Result<TraeCheckinResult, String> {
+pub async fn trae_checkin_now(
+    state: tauri::State<'_, DbState>,
+    id: i64,
+) -> Result<TraeCheckinResult, String> {
     let label = token_for(Arc::clone(&state.conn), id, Provider::Trae)
         .await
         .ok()
@@ -762,7 +871,10 @@ pub fn derived_machine_id(device_id: &str) -> String {
     let mut h = Sha256::new();
     h.update(format!("trae-oauth-machine:{device_id}"));
     let d = h.finalize();
-    d[..16].iter().map(|b| format!("{b:02x}")).collect::<String>()
+    d[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
 }
 
 // ---------------------------------------------------------------------------
@@ -771,14 +883,16 @@ pub fn derived_machine_id(device_id: &str) -> String {
 
 /// 客户端固定盐（与 Trae 客户端解密逻辑逐字节一致，勿按语义改写）。
 const SALT_A: [u8; 64] = [
-    82, 9, 106, 213, 48, 54, 165, 56, 191, 64, 163, 158, 129, 243, 215, 251, 124, 227, 57, 130, 155,
-    47, 255, 135, 52, 142, 67, 68, 196, 222, 233, 203, 84, 123, 148, 50, 166, 194, 35, 61, 238, 76,
-    149, 11, 66, 250, 195, 78, 8, 46, 161, 102, 40, 217, 36, 178, 118, 91, 162, 73, 109, 139, 209, 37,
+    82, 9, 106, 213, 48, 54, 165, 56, 191, 64, 163, 158, 129, 243, 215, 251, 124, 227, 57, 130,
+    155, 47, 255, 135, 52, 142, 67, 68, 196, 222, 233, 203, 84, 123, 148, 50, 166, 194, 35, 61,
+    238, 76, 149, 11, 66, 250, 195, 78, 8, 46, 161, 102, 40, 217, 36, 178, 118, 91, 162, 73, 109,
+    139, 209, 37,
 ];
 const SALT_B: [u8; 64] = [
-    31, 221, 168, 51, 136, 7, 199, 49, 177, 18, 16, 89, 39, 128, 236, 95, 96, 81, 127, 169, 25, 181,
-    74, 13, 45, 229, 122, 159, 147, 201, 156, 239, 160, 224, 59, 77, 174, 42, 245, 176, 200, 235,
-    187, 60, 131, 83, 153, 97, 23, 43, 4, 126, 186, 119, 214, 38, 225, 105, 20, 99, 85, 33, 12, 125,
+    31, 221, 168, 51, 136, 7, 199, 49, 177, 18, 16, 89, 39, 128, 236, 95, 96, 81, 127, 169, 25,
+    181, 74, 13, 45, 229, 122, 159, 147, 201, 156, 239, 160, 224, 59, 77, 174, 42, 245, 176, 200,
+    235, 187, 60, 131, 83, 153, 97, 23, 43, 4, 126, 186, 119, 214, 38, 225, 105, 20, 99, 85, 33,
+    12, 125,
 ];
 
 fn aes_salt() -> [u8; 64] {
@@ -810,7 +924,12 @@ fn aes_sbox() -> [u8; 256] {
         const AFFINE: [u8; 8] = [1, 1, 0, 0, 0, 1, 1, 0];
         let mut r = 0u8;
         for bit in 0..8u32 {
-            let fb = b.bit(bit) ^ b.bit((bit + 4) % 8) ^ b.bit((bit + 5) % 8) ^ b.bit((bit + 6) % 8) ^ b.bit((bit + 7) % 8) ^ (AFFINE[bit as usize] != 0);
+            let fb = b.bit(bit)
+                ^ b.bit((bit + 4) % 8)
+                ^ b.bit((bit + 5) % 8)
+                ^ b.bit((bit + 6) % 8)
+                ^ b.bit((bit + 7) % 8)
+                ^ (AFFINE[bit as usize] != 0);
             r |= (fb as u8) << bit;
         }
         sbox[i] = r;
@@ -873,11 +992,21 @@ fn aes128_expand_key(key: [u8; 16]) -> [[u8; 16]; 11] {
         let mut temp = words[i - 1];
         if i % 4 == 0 {
             // RotWord + SubWord + Rcon
-            temp = [sbox[temp[1] as usize] ^ rcon, sbox[temp[2] as usize], sbox[temp[3] as usize], sbox[temp[0] as usize]];
+            temp = [
+                sbox[temp[1] as usize] ^ rcon,
+                sbox[temp[2] as usize],
+                sbox[temp[3] as usize],
+                sbox[temp[0] as usize],
+            ];
             rcon = gf_mul(rcon, 2);
         }
         let p = words[i - 4];
-        words[i] = [p[0] ^ temp[0], p[1] ^ temp[1], p[2] ^ temp[2], p[3] ^ temp[3]];
+        words[i] = [
+            p[0] ^ temp[0],
+            p[1] ^ temp[1],
+            p[2] ^ temp[2],
+            p[3] ^ temp[3],
+        ];
     }
     let mut rounds = [[0u8; 16]; 11];
     for r in 0..11 {
@@ -982,9 +1111,17 @@ pub fn decrypt_storage_value(b64: &str) -> Vec<u8> {
 pub fn read_device_identity() -> Option<TraeDeviceIdentity> {
     let appdata = std::env::var("APPDATA").ok()?;
     for name in ["Trae CN", "TRAE SOLO CN", "TRAE SOLO", "Trae"] {
-        let p = std::path::Path::new(&appdata).join(name).join("User").join("globalStorage").join("storage.json");
-        let Ok(text) = std::fs::read_to_string(&p) else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+        let p = std::path::Path::new(&appdata)
+            .join(name)
+            .join("User")
+            .join("globalStorage")
+            .join("storage.json");
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
         let Some(obj) = v.as_object() else { continue };
         let did = obj.keys().find_map(|k| {
             k.strip_prefix("iCubeAuthInfo://icube-dc:")
@@ -1005,8 +1142,16 @@ pub fn read_device_identity() -> Option<TraeDeviceIdentity> {
             .map(|pt| {
                 let dev: Value = serde_json::from_slice(&pt).unwrap_or(Value::Null);
                 (
-                    dev.get("publicKeyPEM").and_then(|s| s.as_str()).unwrap_or_default().trim().to_string(),
-                    dev.get("privateKeyPEM").and_then(|s| s.as_str()).unwrap_or_default().trim().to_string(),
+                    dev.get("publicKeyPEM")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
+                    dev.get("privateKeyPEM")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
                 )
             })
             .unwrap_or_default();
@@ -1043,7 +1188,10 @@ pub fn trae_authorize_url(
         ("client_id", CLIENT_ID_IDE.to_string()),
         ("redirect", "0".to_string()),
         ("login_trace_id", trace_id.to_string()),
-        ("auth_callback_url", format!("http://127.0.0.1:{CALLBACK_PORT}{CALLBACK_PATH}")),
+        (
+            "auth_callback_url",
+            format!("http://127.0.0.1:{CALLBACK_PORT}{CALLBACK_PATH}"),
+        ),
         ("machine_id", machine_id),
         ("device_id", identity.device_id.clone()),
         ("x_device_id", identity.device_id.clone()),
@@ -1069,7 +1217,9 @@ fn urlenc(s: &str) -> String {
     let mut out = String::new();
     for b in s.as_bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
             other => out.push_str(&format!("%{other:02X}")),
         }
     }
@@ -1118,26 +1268,59 @@ pub fn parse_callback_query(raw: &str) -> TraeCallback {
     let raw_user = get(&again, &["userInfo", "user_info", "UserInfo"]);
     if !raw_user.is_empty() {
         if let Ok(v) = serde_json::from_str::<Value>(&raw_user) {
-            cb.name = dig_string(&v, &["ScreenName", "NickName", "nickname", "nickName", "name", "userName", "email"]);
+            cb.name = dig_string(
+                &v,
+                &[
+                    "ScreenName",
+                    "NickName",
+                    "nickname",
+                    "nickName",
+                    "name",
+                    "userName",
+                    "email",
+                ],
+            );
         }
     }
     if cb.name.is_empty() {
-        cb.name = get(&again, &["userName", "user_name", "nickname", "nickName", "ScreenName"]);
+        cb.name = get(
+            &again,
+            &[
+                "userName",
+                "user_name",
+                "nickname",
+                "nickName",
+                "ScreenName",
+            ],
+        );
     }
     // 官网回跳常把凭据包在 authCodeInfo JSON 里：`authCodeInfo={"AuthCode":"…","RefreshToken":"…","host":"…"}`。
     if cb.auth_code.is_empty() {
         let raw_json = get(&again, &["authCodeInfo", "auth_code_info"]);
         if !raw_json.is_empty() {
             if let Ok(v) = serde_json::from_str::<Value>(&raw_json) {
-                cb.auth_code = dig_string(&v, &["AuthCode", "authCode", "auth_code", "Code", "code"]);
+                cb.auth_code =
+                    dig_string(&v, &["AuthCode", "authCode", "auth_code", "Code", "code"]);
                 if cb.refresh_token.is_empty() {
-                    cb.refresh_token = dig_string(&v, &["RefreshToken", "refresh_token", "refreshToken"]);
+                    cb.refresh_token =
+                        dig_string(&v, &["RefreshToken", "refresh_token", "refreshToken"]);
                 }
                 if cb.host.is_empty() {
                     cb.host = dig_string(&v, &["host", "accountHost", "Host"]);
                 }
                 if cb.name.is_empty() {
-                    cb.name = dig_string(&v, &["ScreenName", "NickName", "nickname", "nickName", "name", "userName", "email"]);
+                    cb.name = dig_string(
+                        &v,
+                        &[
+                            "ScreenName",
+                            "NickName",
+                            "nickname",
+                            "nickName",
+                            "name",
+                            "userName",
+                            "email",
+                        ],
+                    );
                 }
             } else {
                 // JSON 解析失败（可能被截断）：兜底用子串抽取 "Key":"…"。
@@ -1165,10 +1348,16 @@ pub fn parse_callback_query(raw: &str) -> TraeCallback {
                     cb.host = extract("host");
                 }
                 if cb.name.is_empty() {
-                    cb.name = [extract("ScreenName"), extract("NickName"), extract("nickname"), extract("userName"), extract("email")]
-                        .into_iter()
-                        .find(|s| !s.is_empty())
-                        .unwrap_or_default();
+                    cb.name = [
+                        extract("ScreenName"),
+                        extract("NickName"),
+                        extract("nickname"),
+                        extract("userName"),
+                        extract("email"),
+                    ]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default();
                 }
             }
         }
@@ -1237,7 +1426,11 @@ fn callback_html(ok: bool, title: &str, lines: &[&str]) -> String {
             .replace('"', "&quot;")
     };
     // 有意写死：独立回调页无主题系统，配色对齐品牌绿 / 错误红的固定值。
-    let (accent, accent_soft, ring) = if ok { ("#3fbf72", "rgba(63,191,114,0.12)", "rgba(63,191,114,0.35)") } else { ("#ef5b5b", "rgba(239,91,91,0.12)", "rgba(239,91,91,0.35)") };
+    let (accent, accent_soft, ring) = if ok {
+        ("#3fbf72", "rgba(63,191,114,0.12)", "rgba(63,191,114,0.35)")
+    } else {
+        ("#ef5b5b", "rgba(239,91,91,0.12)", "rgba(239,91,91,0.35)")
+    };
     let icon = if ok {
         // 对勾
         r#"<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#
@@ -1310,7 +1503,9 @@ async fn wait_for_callback(timeout: Duration) -> Result<String, String> {
 
     let listener = TcpListener::bind(("127.0.0.1", CALLBACK_PORT))
         .await
-        .map_err(|e| format!("回调端口 {CALLBACK_PORT} 被占用（可能有别的 Trae 授权在进行）: {e}"))?;
+        .map_err(|e| {
+            format!("回调端口 {CALLBACK_PORT} 被占用（可能有别的 Trae 授权在进行）: {e}")
+        })?;
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let stream = match tokio::time::timeout_at(deadline, listener.accept()).await {
@@ -1347,15 +1542,25 @@ async fn wait_for_callback(timeout: Duration) -> Result<String, String> {
             .unwrap_or_default();
         if query.is_empty() {
             let _ = stream
-                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
                 .await;
             continue;
         }
         let code = parse_callback_query(&query).auth_code;
         let (ok, title, lines): (bool, &str, Vec<&str>) = if code.is_empty() {
-            (false, "授权失败", vec!["回调里没有拿到 AuthCode，请关闭本页并重试。"])
+            (
+                false,
+                "授权失败",
+                vec!["回调里没有拿到 AuthCode，请关闭本页并重试。"],
+            )
         } else {
-            (true, "授权成功", vec!["已收到授权码，请回到 AI Workbench 查看结果。"])
+            (
+                true,
+                "授权成功",
+                vec!["已收到授权码，请回到 AI Workbench 查看结果。"],
+            )
         };
         let html = callback_html(ok, title, &lines);
         let resp = format!(
@@ -1412,11 +1617,17 @@ fn parse_exchange_tokens(body: &str) -> Option<ExchangePair> {
 
 fn exchange_variant_err(status: u16, body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    let code = v.pointer("/ResponseMetadata/Error/Code").and_then(|c| c.as_i64().or_else(|| c.as_str().and_then(|s| s.parse().ok())));
+    let code = v.pointer("/ResponseMetadata/Error/Code").and_then(|c| {
+        c.as_i64()
+            .or_else(|| c.as_str().and_then(|s| s.parse().ok()))
+    });
     match code {
         Some(20101) => REAUTH_MESSAGE.to_string(),
         Some(c) => {
-            let msg = v.pointer("/ResponseMetadata/Error/Message").and_then(|m| m.as_str()).unwrap_or("");
+            let msg = v
+                .pointer("/ResponseMetadata/Error/Message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("");
             format!("兑换失败（code {c}）{msg}")
         }
         None => format!("兑换失败（HTTP {status}）"),
@@ -1431,7 +1642,12 @@ async fn exchange_auth_code(
     identity: &TraeDeviceIdentity,
 ) -> Result<ExchangePair, String> {
     // v3 主端点：签名用 AuthCode 做 token 材料（客户端对 AuthCode 兑换即签它）。
-    let (proof, info) = device_proof_parts(identity, "/trae/api/v3/oauth/ExchangeToken", auth_code, CLIENT_ID_IDE);
+    let (proof, info) = device_proof_parts(
+        identity,
+        "/trae/api/v3/oauth/ExchangeToken",
+        auth_code,
+        CLIENT_ID_IDE,
+    );
     // EP_EXCHANGE_V3 已是完整 URL（回调里的 host 仅是提示，不参与拼接）。
     let main_url = EP_EXCHANGE_V3.to_string();
     // (名字, URL, 主 body, 额外 header)：候选签名变体表，一行一个变体
@@ -1534,7 +1750,8 @@ pub async fn trae_oauth_start(state: tauri::State<'_, DbState>) -> Result<QuotaA
     let client = http_client()?;
     let pair = if !cb.refresh_token.is_empty() {
         // access 未知：先用 refreshToken 换一份 access。
-        let keys = stored_device_keys(&store_format(&cb.refresh_token, &identity_keys(&identity))).unwrap_or_default();
+        let keys = stored_device_keys(&store_format(&cb.refresh_token, &identity_keys(&identity)))
+            .unwrap_or_default();
         exchange_token(&client, &cb.refresh_token, Some(&keys), "").await?
     } else {
         exchange_auth_code(&client, &auth_code, &verifier, &identity).await?
@@ -1544,7 +1761,11 @@ pub async fn trae_oauth_start(state: tauri::State<'_, DbState>) -> Result<QuotaA
     }
 
     let uid = jwt_uid(&pair.access);
-    let subject = if uid.is_empty() { refresh_subject(&pair.refresh) } else { format!("uid:{uid}") };
+    let subject = if uid.is_empty() {
+        refresh_subject(&pair.refresh)
+    } else {
+        format!("uid:{uid}")
+    };
     // 展示名优先级：回调 userInfo 的昵称/邮箱 → JWT 昵称 → uid 主体串。
     let label = {
         let from_jwt = jwt_payload(&pair.access)
@@ -1552,16 +1773,37 @@ pub async fn trae_oauth_start(state: tauri::State<'_, DbState>) -> Result<QuotaA
             .map(|d| {
                 dig_string(
                     d,
-                    &["nickname", "nickName", "NickName", "ScreenName", "screenName", "username", "userName", "name", "email"],
+                    &[
+                        "nickname",
+                        "nickName",
+                        "NickName",
+                        "ScreenName",
+                        "screenName",
+                        "username",
+                        "userName",
+                        "name",
+                        "email",
+                    ],
                 )
             })
             .unwrap_or_default();
-        [cb.name.clone(), from_jwt].into_iter().find(|s| !s.is_empty()).unwrap_or_else(|| subject.clone())
+        [cb.name.clone(), from_jwt]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_else(|| subject.clone())
     };
     let keys = identity_keys(&identity);
     let combined = store_format(&pair.refresh, &keys);
     let id = with_db(Arc::clone(&state.conn), move |c| {
-        upsert_account(c, Provider::Trae, &subject, Some(&label), &pair.access, &combined, now_unix())
+        upsert_account(
+            c,
+            Provider::Trae,
+            &subject,
+            Some(&label),
+            &pair.access,
+            &combined,
+            now_unix(),
+        )
     })
     .await?;
     with_db(Arc::clone(&state.conn), move |c| {
@@ -1587,8 +1829,6 @@ fn identity_keys(identity: &TraeDeviceIdentity) -> DeviceKeys {
         public_pem: identity.public_key_pem.clone(),
     }
 }
-
-
 
 use std::sync::Mutex;
 
@@ -1666,7 +1906,10 @@ pub fn get_settings(conn: &rusqlite::Connection) -> Result<TraeSettings, String>
     .map_err(|e| e.to_string())
 }
 
-pub fn update_settings(conn: &rusqlite::Connection, patch: &TraeSettingsPatch) -> Result<TraeSettings, String> {
+pub fn update_settings(
+    conn: &rusqlite::Connection,
+    patch: &TraeSettingsPatch,
+) -> Result<TraeSettings, String> {
     conn.execute(
         "UPDATE trae_settings SET
             checkin_enabled = COALESCE(?1, checkin_enabled),
@@ -1696,14 +1939,18 @@ pub async fn trae_update_settings(
     with_db(Arc::clone(&state.conn), move |c| update_settings(c, &patch)).await
 }
 
-async fn run_checkin_round(conn: Arc<Mutex<rusqlite::Connection>>) -> Result<Vec<TraeCheckinResult>, String> {
+async fn run_checkin_round(
+    conn: Arc<Mutex<rusqlite::Connection>>,
+) -> Result<Vec<TraeCheckinResult>, String> {
     let accounts = {
         let guard = conn.lock().map_err(|e| e.to_string())?;
         crate::quota_accounts::list_accounts(&guard, Some(Provider::Trae))?
     };
     let mut results = Vec::new();
     for a in accounts {
-        let state = DbState { conn: Arc::clone(&conn) };
+        let state = DbState {
+            conn: Arc::clone(&conn),
+        };
         results.push(trae_checkin_shared(&state, a.id, a.label).await);
         tokio::time::sleep(crate::daily_schedule::BETWEEN_ACCOUNTS).await;
     }
@@ -1719,7 +1966,9 @@ async fn trae_checkin_shared(state: &DbState, id: i64, label: Option<String>) ->
         Ok(t) => t,
         Err(m) => return TraeCheckinResult::fail(id, label, m),
     };
-    if let Ok((status, v)) = request_checkin(&client, EP_CHECKIN_STATUS, &t.access, &t.device_id).await {
+    if let Ok((status, v)) =
+        request_checkin(&client, EP_CHECKIN_STATUS, &t.access, &t.device_id).await
+    {
         if (200..300).contains(&status) {
             if let Some((true, credits, _)) = parse_checkin_status_value(&v) {
                 return TraeCheckinResult {
@@ -1735,27 +1984,49 @@ async fn trae_checkin_shared(state: &DbState, id: i64, label: Option<String>) ->
             }
         }
     }
-    let (status, v) = match request_checkin(&client, EP_CHECKIN_CLAIM, &t.access, &t.device_id).await {
-        Ok(r) => r,
-        Err(m) => return TraeCheckinResult::fail(id, label, m),
-    };
+    let (status, v) =
+        match request_checkin(&client, EP_CHECKIN_CLAIM, &t.access, &t.device_id).await {
+            Ok(r) => r,
+            Err(m) => return TraeCheckinResult::fail(id, label, m),
+        };
     let code = json_code(&v).unwrap_or(-1);
     if (200..300).contains(&status) && code == 0 {
         let points = v.pointer("/data/points").and_then(|p| p.as_f64());
-        let credits = match request_checkin(&client, EP_CHECKIN_STATUS, &t.access, &t.device_id).await {
-            Ok((s2, v2)) if (200..300).contains(&s2) => parse_checkin_status_value(&v2).and_then(|(_, c, _)| c),
-            _ => None,
-        };
+        let credits =
+            match request_checkin(&client, EP_CHECKIN_STATUS, &t.access, &t.device_id).await {
+                Ok((s2, v2)) if (200..300).contains(&s2) => {
+                    parse_checkin_status_value(&v2).and_then(|(_, c, _)| c)
+                }
+                _ => None,
+            };
         // 记录打卡时刻（今日首签时写入，跨天刷新）。
         let _ = with_db(Arc::clone(&state.conn), move |c| {
             record_checkin_ok(c, id, now_unix());
             Ok(())
         })
         .await;
-        return TraeCheckinResult { id, label, ok: true, skipped: false, points, credits, message: None, needs_reauth: false };
+        return TraeCheckinResult {
+            id,
+            label,
+            ok: true,
+            skipped: false,
+            points,
+            credits,
+            message: None,
+            needs_reauth: false,
+        };
     }
     if code == ALREADY_CODE {
-        return TraeCheckinResult { id, label, ok: true, skipped: true, points: None, credits: None, message: None, needs_reauth: false };
+        return TraeCheckinResult {
+            id,
+            label,
+            ok: true,
+            skipped: true,
+            points: None,
+            credits: None,
+            message: None,
+            needs_reauth: false,
+        };
     }
     let message = v
         .get("message")
@@ -1768,7 +2039,9 @@ async fn trae_checkin_shared(state: &DbState, id: i64, label: Option<String>) ->
 
 /// 手动「全部签到」。
 #[tauri::command]
-pub async fn trae_checkin_all(state: tauri::State<'_, DbState>) -> Result<Vec<TraeCheckinResult>, String> {
+pub async fn trae_checkin_all(
+    state: tauri::State<'_, DbState>,
+) -> Result<Vec<TraeCheckinResult>, String> {
     run_checkin_round(Arc::clone(&state.conn)).await
 }
 
@@ -1832,7 +2105,8 @@ mod tests {
     #[test]
     fn jwt_uid_reads_data_id() {
         // {"exp":1900000000,"data":{"id":"u42"}} 的 URL-safe payload
-        let payload = base64::engine::general_purpose::URL_SAFE.encode(r#"{"exp":1900000000,"data":{"id":"u42"}}"#);
+        let payload = base64::engine::general_purpose::URL_SAFE
+            .encode(r#"{"exp":1900000000,"data":{"id":"u42"}}"#);
         eprintln!("payload={payload}");
         let token = format!("head.{payload}.sig");
         let p = jwt_payload(&token);
@@ -1852,7 +2126,10 @@ mod tests {
 
     #[test]
     fn jwt_uid_empty_for_refresh_style_token() {
-        assert_eq!(jwt_uid("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCD=.0000000000000000"), "");
+        assert_eq!(
+            jwt_uid("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCD=.0000000000000000"),
+            ""
+        );
     }
 
     #[test]
@@ -1886,7 +2163,9 @@ mod tests {
 
     #[test]
     fn parse_checkin_status_shape() {
-        let ok = parse_checkin_status(r#"{"code":0,"checked_in":true,"credits":1500,"enable":true}"#).unwrap();
+        let ok =
+            parse_checkin_status(r#"{"code":0,"checked_in":true,"credits":1500,"enable":true}"#)
+                .unwrap();
         assert!(ok.0);
         assert_eq!(ok.1, Some(1500.0));
         assert!(ok.2);
@@ -1914,7 +2193,10 @@ mod tests {
     #[test]
     fn exchange_error_translates_codes() {
         assert_eq!(
-            exchange_err_message(200, r#"{"ResponseMetadata":{"Error":{"Code":20101,"Message":"x"}}}"#),
+            exchange_err_message(
+                200,
+                r#"{"ResponseMetadata":{"Error":{"Code":20101,"Message":"x"}}}"#
+            ),
             REAUTH_MESSAGE
         );
         assert!(exchange_err_message(500, "boom").contains("500"));
@@ -1931,7 +2213,10 @@ mod tests {
     #[test]
     fn canonical_string_shape() {
         let s = canonical_string("/trae/api/v3/oauth/ExchangeToken", "RT", 1000, "n", "cid");
-        assert_eq!(s, "POST\n/trae/api/v3/oauth/ExchangeToken\ncid\nRT\n1000\nn");
+        assert_eq!(
+            s,
+            "POST\n/trae/api/v3/oauth/ExchangeToken\ncid\nRT\n1000\nn"
+        );
     }
 
     #[test]
@@ -1959,14 +2244,19 @@ mod tests {
     #[test]
     fn local_storage_decrypt_produces_pem_keys() {
         // 本机客户端环境：解密 icube-dc 块应得到 PEM 密钥对；否则跳过。
-        let Some(identity) = read_device_identity() else { return };
+        let Some(identity) = read_device_identity() else {
+            return;
+        };
         eprintln!("device_id={}", identity.device_id);
         eprintln!("pub_sha256={:x?}", {
             let mut h = Sha256::new();
             h.update(identity.public_key_pem.as_bytes());
             h.finalize()
         });
-        assert!(!identity.public_key_pem.is_empty(), "解密失败：AES 实现或盐有误");
+        assert!(
+            !identity.public_key_pem.is_empty(),
+            "解密失败：AES 实现或盐有误"
+        );
         assert!(!identity.private_key_pem.is_empty());
         assert!(identity.public_key_pem.contains("BEGIN PUBLIC KEY"));
         assert!(identity.private_key_pem.contains("BEGIN PRIVATE KEY"));
@@ -1985,7 +2275,8 @@ mod tests {
     fn aes128_expand_key_fips_vectors() {
         // FIPS-197 Appendix A.1：key 2b7e1516… → w4..w7 = a0fafe17 88542cb1 23a33939 2a6c7605。
         let key_a: [u8; 16] = [
-            0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c,
+            0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf,
+            0x4f, 0x3c,
         ];
         let rounds_a = aes128_expand_key(key_a);
         assert_eq!(&rounds_a[1][..4], &[0xa0, 0xfa, 0xfe, 0x17]);
@@ -2002,7 +2293,10 @@ mod tests {
     fn callback_html_escapes_and_carries_title() {
         let html = callback_html(true, "授权成功", &["已收到 <b>授权码</b>"]);
         assert!(html.contains("授权成功"));
-        assert!(html.contains("&lt;b&gt;授权码&lt;/b&gt;"), "文案必须 HTML 转义");
+        assert!(
+            html.contains("&lt;b&gt;授权码&lt;/b&gt;"),
+            "文案必须 HTML 转义"
+        );
         assert!(html.contains("svg"));
         let err = callback_html(false, "授权失败", &["缺少 AuthCode"]);
         assert!(err.contains("授权失败"));
@@ -2065,10 +2359,15 @@ mod tests {
         assert!(u.starts_with("https://www.trae.cn/authorization?"));
         assert!(u.contains("code_challenge=chal123"));
         assert!(u.contains("code_challenge_method=S256"));
-        assert!(u.contains(&format!("auth_callback_url=http%3A%2F%2F127.0.0.1%3A{CALLBACK_PORT}%2Fauthorize")));
+        assert!(u.contains(&format!(
+            "auth_callback_url=http%3A%2F%2F127.0.0.1%3A{CALLBACK_PORT}%2Fauthorize"
+        )));
         assert!(u.contains("client_id=ono9krqynydwx5"));
         // machineId 缺失时由 device_id 派生，且 machine_id 与 x_machine_id 同源。
-        assert!(u.contains(&format!("machine_id={}", derived_machine_id("123456789012345"))));
+        assert!(u.contains(&format!(
+            "machine_id={}",
+            derived_machine_id("123456789012345")
+        )));
     }
 
     #[test]
@@ -2080,11 +2379,15 @@ mod tests {
 
     #[test]
     fn exchange_tokens_digs_nested_variants() {
-        let p = parse_exchange_tokens(r#"{"Result":{"AccessToken":"a1","RefreshToken":"r1"}}"#).unwrap();
+        let p = parse_exchange_tokens(r#"{"Result":{"AccessToken":"a1","RefreshToken":"r1"}}"#)
+            .unwrap();
         assert_eq!(p.access, "a1");
         assert_eq!(p.refresh, "r1");
         // 深层变体：嵌套对象里找 access_token / refresh_token。
-        let deep = parse_exchange_tokens(r#"{"data":{"session":{"access_token":"j","refresh_token":"rr"}}}"#).unwrap();
+        let deep = parse_exchange_tokens(
+            r#"{"data":{"session":{"access_token":"j","refresh_token":"rr"}}}"#,
+        )
+        .unwrap();
         assert_eq!(deep.access, "j");
         assert_eq!(deep.refresh, "rr");
         assert!(parse_exchange_tokens("nope").is_none());

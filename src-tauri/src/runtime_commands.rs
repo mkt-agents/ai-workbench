@@ -130,8 +130,7 @@ fn hidden_cmd(program: &str) -> Command {
 }
 
 fn app_data_dir() -> Result<PathBuf, String> {
-    let appdata =
-        std::env::var("APPDATA").map_err(|_| "Failed to resolve APPDATA".to_string())?;
+    let appdata = std::env::var("APPDATA").map_err(|_| "Failed to resolve APPDATA".to_string())?;
     let dir = Path::new(&appdata).join("com.ai-workbench.app");
     fs::create_dir_all(&dir).map_err(|e| format!("Failed to create app data dir: {}", e))?;
     Ok(dir)
@@ -227,8 +226,9 @@ fn run_capture(exe: &Path, args: &[&str]) -> Option<String> {
 /// 按可执行文件 mtime 缓存版本号：列表刷新一次要对每个安装起一个 `node -v` / `java -version`，
 /// 同一个 exe 没变过就不必再跑。
 fn cached_version(exe: &Path, probe: impl FnOnce() -> Option<String>) -> Option<String> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, (std::time::SystemTime, String)>>> =
-        std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<PathBuf, (std::time::SystemTime, String)>>,
+    > = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let mtime = fs::metadata(exe).and_then(|m| m.modified()).ok();
     if let Some(mtime) = mtime {
@@ -300,12 +300,15 @@ fn is_maven_home(dir: &Path) -> bool {
 /// `lib/maven-core-3.9.6.jar` → `3.9.6`. Reading the jar name avoids `mvn -v`, which
 /// needs a working JAVA_HOME and takes about a second per install.
 fn read_maven_version(home: &Path) -> Option<String> {
-    fs::read_dir(home.join("lib")).ok()?.flatten().find_map(|entry| {
-        let name = entry.file_name().to_string_lossy().to_string();
-        name.strip_prefix("maven-core-")
-            .and_then(|rest| rest.strip_suffix(".jar"))
-            .map(str::to_string)
-    })
+    fs::read_dir(home.join("lib"))
+        .ok()?
+        .flatten()
+        .find_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            name.strip_prefix("maven-core-")
+                .and_then(|rest| rest.strip_suffix(".jar"))
+                .map(str::to_string)
+        })
 }
 
 /// Maven homes up to `depth` levels below `root` (wrapper dists nest them under a hash dir).
@@ -354,7 +357,11 @@ fn scan_maven_dirs(snap: &EnvSnapshot) -> Vec<(PathBuf, String)> {
         }
     }
 
-    for root in [r"C:\Program Files\Apache", r"C:\Program Files\Maven", r"C:\Program Files\apache-maven"] {
+    for root in [
+        r"C:\Program Files\Apache",
+        r"C:\Program Files\Maven",
+        r"C:\Program Files\apache-maven",
+    ] {
         let mut homes = Vec::new();
         scan_maven_tree(Path::new(root), &mut homes, 2);
         for home in homes {
@@ -367,7 +374,11 @@ fn scan_maven_dirs(snap: &EnvSnapshot) -> Vec<(PathBuf, String)> {
         let sources: [(PathBuf, &str, usize); 3] = [
             (home.join(".m2").join("wrapper").join("dists"), "wrapper", 4),
             (home.join("scoop").join("apps").join("maven"), "scoop", 2),
-            (home.join(".sdkman").join("candidates").join("maven"), "sdkman", 2),
+            (
+                home.join(".sdkman").join("candidates").join("maven"),
+                "sdkman",
+                2,
+            ),
         ];
         for (root, source, depth) in sources {
             let mut homes = Vec::new();
@@ -406,7 +417,9 @@ fn parse_python_version(out: &str) -> Option<String> {
 
 fn read_python_version(home: &Path) -> Option<String> {
     let exe = home.join("python.exe");
-    cached_version(&exe, || run_capture(&exe, &["-V"]).and_then(|out| parse_python_version(&out)))
+    cached_version(&exe, || {
+        run_capture(&exe, &["-V"]).and_then(|out| parse_python_version(&out))
+    })
 }
 
 /// Install dirs registered under PEP 514 (`Software\Python\<Company>\<Tag>\InstallPath`):
@@ -432,7 +445,10 @@ fn python_registry_homes() -> Vec<PathBuf> {
                 continue;
             }
             let p = PathBuf::from(value);
-            let home = if p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("python.exe")) {
+            let home = if p
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("python.exe"))
+            {
                 p.parent().map(Path::to_path_buf)
             } else {
                 Some(p)
@@ -471,7 +487,13 @@ fn scan_python_dirs(snap: &EnvSnapshot) -> Vec<(PathBuf, String)> {
 
     let children = |root: &Path| -> Vec<PathBuf> {
         fs::read_dir(root)
-            .map(|entries| entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let starts_with_python = |p: &Path| {
@@ -481,7 +503,10 @@ fn scan_python_dirs(snap: &EnvSnapshot) -> Vec<(PathBuf, String)> {
     };
 
     for root in [r"C:\", r"C:\Program Files", r"C:\Program Files (x86)"] {
-        for p in children(Path::new(root)).into_iter().filter(|p| starts_with_python(p)) {
+        for p in children(Path::new(root))
+            .into_iter()
+            .filter(|p| starts_with_python(p))
+        {
             try_add(p, "system");
         }
     }
@@ -624,7 +649,10 @@ pub(crate) struct EnvSnapshot {
 impl EnvSnapshot {
     /// PATH as a freshly launched process sees it: Machine first, then User.
     pub(crate) fn effective_path(&self) -> String {
-        match (self.machine_path.trim().is_empty(), self.user_path.trim().is_empty()) {
+        match (
+            self.machine_path.trim().is_empty(),
+            self.user_path.trim().is_empty(),
+        ) {
             (true, _) => self.user_path.clone(),
             (false, true) => self.machine_path.clone(),
             (false, false) => format!("{};{}", self.machine_path, self.user_path),
@@ -930,7 +958,11 @@ fn scan_jdk_dirs(snap: &EnvSnapshot) -> Vec<(PathBuf, String)> {
                     .to_ascii_lowercase();
                 if name.contains("jdk")
                     || name.contains("jre")
-                    || name.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                    || name
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_digit())
+                        .unwrap_or(false)
                 {
                     try_add(p, "system");
                 }
@@ -948,7 +980,10 @@ fn scan_jdk_dirs(snap: &EnvSnapshot) -> Vec<(PathBuf, String)> {
                 }
             }
         }
-        let sdkman = Path::new(&home).join(".sdkman").join("candidates").join("java");
+        let sdkman = Path::new(&home)
+            .join(".sdkman")
+            .join("candidates")
+            .join("java");
         if let Ok(entries) = fs::read_dir(sdkman) {
             for entry in entries.flatten() {
                 let p = entry.path();
@@ -958,7 +993,12 @@ fn scan_jdk_dirs(snap: &EnvSnapshot) -> Vec<(PathBuf, String)> {
             }
         }
         let mut jvman_found = Vec::new();
-        scan_jdk_tree(&Path::new(&home).join(".jvman"), "jvman", &mut jvman_found, 6);
+        scan_jdk_tree(
+            &Path::new(&home).join(".jvman"),
+            "jvman",
+            &mut jvman_found,
+            6,
+        );
         for (p, src) in jvman_found {
             try_add(p, &src);
         }
@@ -1048,7 +1088,13 @@ fn user_env_set_opt(name: &str, value: Option<&str>) -> Result<(), String> {
         let name_w = wide(name);
         let mut hkey = HKEY::default();
         let opened = unsafe {
-            RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(key_path.as_ptr()), Some(0), KEY_SET_VALUE, &mut hkey)
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(key_path.as_ptr()),
+                Some(0),
+                KEY_SET_VALUE,
+                &mut hkey,
+            )
         };
         if opened.is_err() {
             return Err(format!("无法打开用户环境变量注册表项（{}）", opened.0));
@@ -1056,12 +1102,24 @@ fn user_env_set_opt(name: &str, value: Option<&str>) -> Result<(), String> {
         let result = match value {
             Some(v) => {
                 let data: Vec<u8> = wide(v).iter().flat_map(|c| c.to_le_bytes()).collect();
-                unsafe { RegSetValueExW(hkey, PCWSTR(name_w.as_ptr()), Some(0), REG_EXPAND_SZ, Some(&data)) }
+                unsafe {
+                    RegSetValueExW(
+                        hkey,
+                        PCWSTR(name_w.as_ptr()),
+                        Some(0),
+                        REG_EXPAND_SZ,
+                        Some(&data),
+                    )
+                }
             }
             None => {
                 let r = unsafe { RegDeleteValueW(hkey, PCWSTR(name_w.as_ptr())) };
                 // 本来就没有这一项也算成功。
-                if r.0 == 2 { windows::Win32::Foundation::ERROR_SUCCESS } else { r }
+                if r.0 == 2 {
+                    windows::Win32::Foundation::ERROR_SUCCESS
+                } else {
+                    r
+                }
             }
         };
         unsafe {
@@ -1097,17 +1155,28 @@ fn user_env_exists(name: &str) -> bool {
     }
 }
 
-const MACHINE_ENV_PS_KEY: &str = r"HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+const MACHINE_ENV_PS_KEY: &str =
+    r"HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
 /// 提权脚本：直接改注册表（`[Environment]::SetEnvironmentVariable` 会逐窗口广播，慢），
 /// 广播统一由调用方最后做一次。`None` 表示删除该项。
 fn machine_env_script(ops: &[(&str, Option<&str>)]) -> String {
     let q = |s: &str| format!("'{}'", s.replace('\'', "''"));
-    let mut lines = vec!["$ErrorActionPreference = 'Stop'".to_string(), format!("$k = {}", q(MACHINE_ENV_PS_KEY))];
+    let mut lines = vec![
+        "$ErrorActionPreference = 'Stop'".to_string(),
+        format!("$k = {}", q(MACHINE_ENV_PS_KEY)),
+    ];
     for (name, value) in ops {
         lines.push(match value {
-            Some(v) => format!("Set-ItemProperty -Path $k -Name {} -Value {} -Type ExpandString", q(name), q(v)),
-            None => format!("Remove-ItemProperty -Path $k -Name {} -ErrorAction SilentlyContinue", q(name)),
+            Some(v) => format!(
+                "Set-ItemProperty -Path $k -Name {} -Value {} -Type ExpandString",
+                q(name),
+                q(v)
+            ),
+            None => format!(
+                "Remove-ItemProperty -Path $k -Name {} -ErrorAction SilentlyContinue",
+                q(name)
+            ),
         });
     }
     lines.push("exit 0".to_string());
@@ -1124,7 +1193,8 @@ fn machine_env_apply_elevated(ops: &[(&str, Option<&str>)]) -> Result<(), String
 fn run_elevated_script(script: &str, cancel_what: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let script_path = std::env::temp_dir().join(format!("ai_workbench_elevated_{}.ps1", std::process::id()));
+        let script_path =
+            std::env::temp_dir().join(format!("ai_workbench_elevated_{}.ps1", std::process::id()));
         fs::write(&script_path, script)
             .map_err(|e| format!("Failed to write elevate script: {}", e))?;
         let script_arg = script_path.to_string_lossy().replace('\'', "''");
@@ -1210,9 +1280,15 @@ fn is_java_shim_dir(p: &str) -> bool {
 }
 
 /// 切换时要从 PATH 里摘掉的条目：列表里的全部安装，JDK 再加上 Oracle 转发目录。
-fn known_runtime_bins(kind: &RuntimeKind, list: &[RuntimeVersion], snap: &EnvSnapshot) -> HashSet<String> {
+fn known_runtime_bins(
+    kind: &RuntimeKind,
+    list: &[RuntimeVersion],
+    snap: &EnvSnapshot,
+) -> HashSet<String> {
     match kind {
-        RuntimeKind::Node | RuntimeKind::Maven | RuntimeKind::Python => collect_known_bins(list, kind),
+        RuntimeKind::Node | RuntimeKind::Maven | RuntimeKind::Python => {
+            collect_known_bins(list, kind)
+        }
         RuntimeKind::Jdk => {
             let mut known = collect_known_bins(list, kind);
             known.extend(
@@ -1237,9 +1313,13 @@ fn mark_active(list: &mut [RuntimeVersion], kind: &RuntimeKind, snap: &EnvSnapsh
         // variable to consult, so PATH order alone decides.
         RuntimeKind::Maven | RuntimeKind::Python => {
             let kind_s = kind.as_str();
-            let active_bin = merged_path_parts(snap).into_iter().map(|p| path_key(&p)).find(|key| {
-                list.iter().any(|r| r.kind == kind_s && path_key(&r.bin_path) == *key)
-            });
+            let active_bin = merged_path_parts(snap)
+                .into_iter()
+                .map(|p| path_key(&p))
+                .find(|key| {
+                    list.iter()
+                        .any(|r| r.kind == kind_s && path_key(&r.bin_path) == *key)
+                });
             for item in list.iter_mut().filter(|r| r.kind == kind_s) {
                 item.active = active_bin.as_deref() == Some(path_key(&item.bin_path).as_str());
             }
@@ -1259,7 +1339,8 @@ fn mark_active(list: &mut [RuntimeVersion], kind: &RuntimeKind, snap: &EnvSnapsh
             if active_bin.is_none() {
                 if let Ok(output) = hidden_cmd("cmd").args(["/c", "where", "node"]).output() {
                     if output.status.success() {
-                        if let Some(first) = String::from_utf8_lossy(&output.stdout).lines().next() {
+                        if let Some(first) = String::from_utf8_lossy(&output.stdout).lines().next()
+                        {
                             if let Some(parent) = Path::new(first.trim()).parent() {
                                 active_bin = Some(path_key(&parent.to_string_lossy()));
                             }
@@ -1308,7 +1389,8 @@ fn mark_active(list: &mut [RuntimeVersion], kind: &RuntimeKind, snap: &EnvSnapsh
             if !matched {
                 if let Ok(output) = hidden_cmd("cmd").args(["/c", "where", "java"]).output() {
                     if output.status.success() {
-                        if let Some(first) = String::from_utf8_lossy(&output.stdout).lines().next() {
+                        if let Some(first) = String::from_utf8_lossy(&output.stdout).lines().next()
+                        {
                             if let Some(bin) = Path::new(first.trim()).parent() {
                                 if let Some(home) = bin.parent() {
                                     let home_s = normalize_path(home);
@@ -1424,7 +1506,10 @@ fn build_list(kind: &RuntimeKind) -> Result<Vec<RuntimeVersion>, String> {
             }
         }
         RuntimeKind::Maven => {
-            let customs_iter = customs.maven.iter().map(|c| (PathBuf::from(c), "custom".to_string()));
+            let customs_iter = customs
+                .maven
+                .iter()
+                .map(|c| (PathBuf::from(c), "custom".to_string()));
             for (home, source) in scan_maven_dirs(&snap).into_iter().chain(customs_iter) {
                 if !is_maven_home(&home) {
                     continue;
@@ -1446,7 +1531,10 @@ fn build_list(kind: &RuntimeKind) -> Result<Vec<RuntimeVersion>, String> {
         }
         // python.exe lives in the install root, so `bin_path` == `path`.
         RuntimeKind::Python => {
-            let customs_iter = customs.python.iter().map(|c| (PathBuf::from(c), "custom".to_string()));
+            let customs_iter = customs
+                .python
+                .iter()
+                .map(|c| (PathBuf::from(c), "custom".to_string()));
             for (home, source) in scan_python_dirs(&snap).into_iter().chain(customs_iter) {
                 if !is_python_home(&home) {
                     continue;
@@ -1454,14 +1542,15 @@ fn build_list(kind: &RuntimeKind) -> Result<Vec<RuntimeVersion>, String> {
                 let custom = source == "custom";
                 let version = read_python_version(&home).unwrap_or_else(|| "?".to_string());
                 let norm = normalize_path(&home);
-                push_unique(&mut list, make_item("python", version, norm.clone(), norm, source, custom));
+                push_unique(
+                    &mut list,
+                    make_item("python", version, norm.clone(), norm, source, custom),
+                );
             }
         }
     }
 
-    list.sort_by(|a, b| {
-        compare_versions(&b.version, &a.version).then_with(|| a.path.cmp(&b.path))
-    });
+    list.sort_by(|a, b| compare_versions(&b.version, &a.version).then_with(|| a.path.cmp(&b.path)));
     mark_active(&mut list, kind, &snap);
     list.sort_by(|a, b| {
         b.active
@@ -1500,7 +1589,10 @@ fn compute_switch_plan(
 }
 
 /// 返回（是否命中目标, 实际版本, 新终端实际会用到的目录）。
-fn verify_resolved(kind: &RuntimeKind, expected_bin: &str) -> (bool, Option<String>, Option<String>) {
+fn verify_resolved(
+    kind: &RuntimeKind,
+    expected_bin: &str,
+) -> (bool, Option<String>, Option<String>) {
     #[cfg(target_os = "windows")]
     {
         let (file, ver_args) = match kind {
@@ -1519,21 +1611,34 @@ fn verify_resolved(kind: &RuntimeKind, expected_bin: &str) -> (bool, Option<Stri
             return (false, None, None);
         };
         let found_dir = found.parent().map(normalize_path).unwrap_or_default();
-        let path_ok = !found_dir.is_empty() && path_eq(&found_dir, &normalize_path(Path::new(expected_bin)));
+        let path_ok =
+            !found_dir.is_empty() && path_eq(&found_dir, &normalize_path(Path::new(expected_bin)));
 
         let version = match kind {
-            RuntimeKind::Maven => found.parent().and_then(Path::parent).and_then(read_maven_version),
+            RuntimeKind::Maven => found
+                .parent()
+                .and_then(Path::parent)
+                .and_then(read_maven_version),
             _ => run_capture(&found, &[ver_args]).and_then(|out| match kind {
                 RuntimeKind::Jdk => parse_java_version(&out),
                 RuntimeKind::Python => parse_python_version(&out),
                 _ => {
-                    let v = out.lines().next().unwrap_or("").trim().trim_start_matches('v');
+                    let v = out
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .trim_start_matches('v');
                     (!v.is_empty()).then(|| v.to_string())
                 }
             }),
         };
 
-        (path_ok, version, (!found_dir.is_empty()).then_some(found_dir))
+        (
+            path_ok,
+            version,
+            (!found_dir.is_empty()).then_some(found_dir),
+        )
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -1664,7 +1769,9 @@ fn add_custom_runtime_sync(kind: String, path: String) -> Result<RuntimeVersion,
             } else if p.parent().is_some_and(is_python_home) {
                 p.parent().unwrap().to_path_buf()
             } else {
-                return Err("未在该目录找到有效的 Python（缺少 python.exe 或 Lib\\os.py）".to_string());
+                return Err(
+                    "未在该目录找到有效的 Python（缺少 python.exe 或 Lib\\os.py）".to_string(),
+                );
             };
             let norm = normalize_path(&home);
             if !customs.python.iter().any(|x| path_eq(x, &norm)) {
@@ -1672,7 +1779,14 @@ fn add_custom_runtime_sync(kind: String, path: String) -> Result<RuntimeVersion,
                 save_customs(&customs)?;
             }
             let version = read_python_version(&home).unwrap_or_else(|| "?".to_string());
-            Ok(make_item("python", version, norm.clone(), norm, "custom".into(), true))
+            Ok(make_item(
+                "python",
+                version,
+                norm.clone(),
+                norm,
+                "custom".into(),
+                true,
+            ))
         }
     }
 }
@@ -1706,7 +1820,10 @@ fn open_runtime_terminal_sync(kind: RuntimeKind, bin_path: Option<String>) -> Re
     };
     let mut maven_home: Option<String> = None;
 
-    if let Some(bin) = bin_path.map(|b| b.trim().to_string()).filter(|b| !b.is_empty()) {
+    if let Some(bin) = bin_path
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty())
+    {
         let bin = PathBuf::from(normalize_path(Path::new(&bin)));
         if bin.is_dir() {
             let mut entries = kind.path_entries(&bin.to_string_lossy());
@@ -1744,16 +1861,12 @@ fn open_runtime_terminal_sync(kind: RuntimeKind, bin_path: Option<String>) -> Re
     }
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NEW_CONSOLE);
-    cmd.spawn()
-        .map_err(|e| format!("无法打开终端: {}", e))?;
+    cmd.spawn().map_err(|e| format!("无法打开终端: {}", e))?;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn open_runtime_terminal(
-    kind: String,
-    bin_path: Option<String>,
-) -> Result<(), String> {
+pub async fn open_runtime_terminal(kind: String, bin_path: Option<String>) -> Result<(), String> {
     let kind = RuntimeKind::from_str(&kind)?;
     tokio::task::spawn_blocking(move || open_runtime_terminal_sync(kind, bin_path))
         .await
@@ -1837,7 +1950,11 @@ fn switch_runtime_sync(kind: String, path: String) -> Result<SwitchResult, Strin
     // User scope last: these writes cannot prompt, and the machine scope is
     // already committed, so a failure here must not read as a no-op.
     let mut user_error: Option<String> = None;
-    let new_user = rewrite_path(&snap.user_path, &known, &kind.path_entries(&target.bin_path));
+    let new_user = rewrite_path(
+        &snap.user_path,
+        &known,
+        &kind.path_entries(&target.bin_path),
+    );
     let path_write = user_env_set("Path", &new_user);
     let env_changed = elevated || path_write.is_ok();
     if let Err(e) = path_write {
@@ -1876,23 +1993,35 @@ fn switch_runtime_sync(kind: String, path: String) -> Result<SwitchResult, Strin
     };
     let mut message = if let Some(err) = user_error.as_deref() {
         if elevated {
-            format!("系统环境变量已更新，但用户环境变量写入失败：{}。请重试一次", err)
+            format!(
+                "系统环境变量已更新，但用户环境变量写入失败：{}。请重试一次",
+                err
+            )
         } else {
             format!("用户环境变量写入失败：{}", err)
         }
     } else if verified && notified {
         format!("已切换至 {}（从桌面新启动的终端生效）", label)
     } else if verified {
-        format!("已保存 {}，未能确认桌面环境已刷新。可点击版本卡片的终端按钮验证", label)
+        format!(
+            "已保存 {}，未能确认桌面环境已刷新。可点击版本卡片的终端按钮验证",
+            label
+        )
     } else if let Some(dir) = resolved_dir.as_deref() {
         format!(
             "已写入环境变量（{}），但新终端会先找到 {}{}，请把它从 PATH 中移除",
             label,
             dir,
-            verified_version.as_deref().map(|v| format!("（版本 {}）", v)).unwrap_or_default()
+            verified_version
+                .as_deref()
+                .map(|v| format!("（版本 {}）", v))
+                .unwrap_or_default()
         )
     } else {
-        format!("已写入环境变量（{}），但在 PATH 中找不到可执行文件，请确认 PATH", label)
+        format!(
+            "已写入环境变量（{}），但在 PATH 中找不到可执行文件，请确认 PATH",
+            label
+        )
     };
     if elevated && user_error.is_none() {
         message.push_str("；已把运行时从系统 PATH 移到用户 PATH，之后切换免授权");
@@ -2057,11 +2186,7 @@ fn source_host(url: &str) -> String {
 
 /// Stream one source to `archive`, reporting progress. Gives up after 30s without
 /// data so a stalled host falls through to the next source instead of hanging.
-async fn download_archive(
-    url: &str,
-    archive: &Path,
-    window: &tauri::Window,
-) -> Result<(), String> {
+async fn download_archive(url: &str, archive: &Path, window: &tauri::Window) -> Result<(), String> {
     let mut resp = http_client(1800)?
         .get(url)
         .send()
@@ -2089,7 +2214,10 @@ async fn download_archive(
         downloaded += chunk.len() as u64;
         if downloaded - reported >= 1_048_576 {
             reported = downloaded;
-            let percent = (downloaded * 100).checked_div(total).map(|p| p.min(99) as u8).unwrap_or(0);
+            let percent = (downloaded * 100)
+                .checked_div(total)
+                .map(|p| p.min(99) as u8)
+                .unwrap_or(0);
             emit_progress(
                 window,
                 "download",
@@ -2135,7 +2263,9 @@ fn emit_progress(window: &tauri::Window, stage: &str, percent: u8, message: &str
 /// Newest patch release per major version, LTS lines flagged. Node's index lists
 /// every patch ever published; showing all 584 of them is useless, and the newest
 /// patch of each major is what people actually pick.
-async fn list_installable_node(installed: &[RuntimeVersion]) -> Result<Vec<InstallableVersion>, String> {
+async fn list_installable_node(
+    installed: &[RuntimeVersion],
+) -> Result<Vec<InstallableVersion>, String> {
     let data = fetch_json(NODE_INDEX_URL).await?;
     let entries = data
         .as_array()
@@ -2204,7 +2334,9 @@ fn jdk_installed_aliases(name: &str) -> Vec<String> {
 /// Newest GA build of every major Adoptium still serves. `release_names` caps a page
 /// at 20 names, which a handful of recent majors (each with several patches) used up
 /// on their own, hiding 8/11/17/21 entirely — so ask per major instead.
-async fn list_installable_jdk(installed: &[RuntimeVersion]) -> Result<Vec<InstallableVersion>, String> {
+async fn list_installable_jdk(
+    installed: &[RuntimeVersion],
+) -> Result<Vec<InstallableVersion>, String> {
     let info = fetch_json(ADOPTIUM_AVAILABLE_URL).await?;
     let majors = |key: &str| -> Vec<u64> {
         info.get(key)
@@ -2228,7 +2360,11 @@ async fn list_installable_jdk(installed: &[RuntimeVersion]) -> Result<Vec<Instal
         Some((*major, name))
     });
     let mut out = Vec::new();
-    for (major, name) in futures_util::future::join_all(lookups).await.into_iter().flatten() {
+    for (major, name) in futures_util::future::join_all(lookups)
+        .await
+        .into_iter()
+        .flatten()
+    {
         let aliases = jdk_installed_aliases(&name);
         out.push(InstallableVersion {
             installed: installed.iter().any(|i| aliases.contains(&i.version)),
@@ -2256,14 +2392,21 @@ fn parse_maven_versions(xml: &str) -> Vec<String> {
         .filter_map(|chunk| chunk.split("</version>").next())
         .map(|v| v.trim().to_string())
         .filter(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
-        .filter(|v| v.split('.').next().and_then(|m| m.parse::<u64>().ok()).is_some_and(|m| m >= 3))
+        .filter(|v| {
+            v.split('.')
+                .next()
+                .and_then(|m| m.parse::<u64>().ok())
+                .is_some_and(|m| m >= 3)
+        })
         .collect();
     versions.sort_by(|a, b| compare_versions(b, a));
     versions.dedup();
     versions
 }
 
-async fn list_installable_maven(installed: &[RuntimeVersion]) -> Result<Vec<InstallableVersion>, String> {
+async fn list_installable_maven(
+    installed: &[RuntimeVersion],
+) -> Result<Vec<InstallableVersion>, String> {
     let mut last_err = String::new();
     for url in MAVEN_METADATA_URLS {
         let text = match http_client(20)?.get(url).send().await {
@@ -2301,18 +2444,27 @@ fn parse_python_versions(index: &serde_json::Value) -> Vec<String> {
     let mut versions: Vec<String> = index
         .get("versions")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default();
     versions.retain(|v| {
         let nums: Vec<u64> = v.split('.').map_while(|p| p.parse().ok()).collect();
-        v.chars().all(|c| c.is_ascii_digit() || c == '.') && nums.len() == 3 && (nums[0], nums[1]) >= (3, 8)
+        v.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && nums.len() == 3
+            && (nums[0], nums[1]) >= (3, 8)
     });
     versions.sort_by(|a, b| compare_versions(b, a));
     versions.dedup();
     versions
 }
 
-async fn list_installable_python(installed: &[RuntimeVersion]) -> Result<Vec<InstallableVersion>, String> {
+async fn list_installable_python(
+    installed: &[RuntimeVersion],
+) -> Result<Vec<InstallableVersion>, String> {
     let index = fetch_json(PYTHON_NUGET_INDEX_URL).await?;
     let versions = parse_python_versions(&index);
     if versions.is_empty() {
@@ -2502,8 +2654,17 @@ fn remove_dir_with_retry(path: &Path, attempts: u32) -> Result<(), String> {
 /// runtime must not be able to take a whole profile / Program Files / drive with it.
 fn protected_dir_keys() -> Vec<String> {
     let mut keys: Vec<String> = [
-        "SystemDrive", "SystemRoot", "WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
-        "ProgramData", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PUBLIC",
+        "SystemDrive",
+        "SystemRoot",
+        "WINDIR",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PUBLIC",
     ]
     .iter()
     .filter_map(|v| std::env::var(v).ok())
@@ -2513,7 +2674,10 @@ fn protected_dir_keys() -> Vec<String> {
     if let Ok(dir) = managed_runtimes_dir() {
         keys.push(path_key(&normalize_path(&dir)));
     }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
         keys.push(path_key(&normalize_path(&dir)));
     }
     keys
@@ -2523,16 +2687,18 @@ fn protected_dir_keys() -> Vec<String> {
 fn is_protected_dir(target_key: &str, protected: &[String]) -> bool {
     let is_drive_root = target_key.len() <= 2 || !target_key.contains('\\');
     is_drive_root
-        || protected.iter().any(|p| {
-            p == target_key || p.starts_with(&format!("{}\\", target_key))
-        })
+        || protected
+            .iter()
+            .any(|p| p == target_key || p.starts_with(&format!("{}\\", target_key)))
 }
 
 /// The directory really is a runtime distribution, not a shared bin folder that merely
 /// holds a `node.exe` / `java.exe` shim (`chocolatey\bin`, `scoop\shims`, `javapath`).
 fn looks_like_runtime_home(kind: &RuntimeKind, dir: &Path) -> bool {
     match kind {
-        RuntimeKind::Node => dir.join("node.exe").is_file() && dir.join("node_modules").join("npm").is_dir(),
+        RuntimeKind::Node => {
+            dir.join("node.exe").is_file() && dir.join("node_modules").join("npm").is_dir()
+        }
         RuntimeKind::Jdk => {
             is_jdk_home(dir)
                 && !is_java_shim_dir(&dir.join("bin").to_string_lossy())
@@ -2553,7 +2719,10 @@ fn can_write_into(dir: &Path) -> bool {
 /// Rename first, then delete: a rename fails up front when any file inside is open,
 /// whereas `remove_dir_all` would stop halfway and leave a broken install behind.
 fn delete_runtime_dir(target: &Path) -> Result<(), String> {
-    let leaf = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let leaf = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -2561,8 +2730,13 @@ fn delete_runtime_dir(target: &Path) -> Result<(), String> {
     let trash_leaf = format!("{leaf}.aiwb-uninstall-{stamp}");
     let trash = target.with_file_name(&trash_leaf);
     match fs::rename(target, &trash) {
-        Ok(()) => remove_dir_with_retry(&trash, 3)
-            .map_err(|e| format!("已移出原位置，但部分文件未能删除（{}）：{}", e, trash.display())),
+        Ok(()) => remove_dir_with_retry(&trash, 3).map_err(|e| {
+            format!(
+                "已移出原位置，但部分文件未能删除（{}）：{}",
+                e,
+                trash.display()
+            )
+        }),
         Err(_) if target.parent().is_some_and(can_write_into) => {
             Err("有程序正在使用该目录（IDE、终端或正在运行的服务），请关闭后重试".to_string())
         }
@@ -2605,7 +2779,10 @@ fn uninstall_runtime_sync(kind: RuntimeKind, path: String) -> Result<(), String>
         return Err(format!("出于安全考虑，不删除该目录：{}", target_s));
     }
     if !looks_like_runtime_home(&kind, &target) {
-        return Err("该目录不像一个完整的运行时安装（可能是多个工具共用的目录），为安全起见不删除".to_string());
+        return Err(
+            "该目录不像一个完整的运行时安装（可能是多个工具共用的目录），为安全起见不删除"
+                .to_string(),
+        );
     }
 
     delete_runtime_dir(&target)?;
@@ -2622,14 +2799,20 @@ fn uninstall_runtime_sync(kind: RuntimeKind, path: String) -> Result<(), String>
     let entries = kind.path_entries(&item.bin_path);
     let is_entry = |p: &String| entries.iter().any(|e| path_eq(p, e));
     if split_path(&snap.user_path).iter().any(is_entry) {
-        let kept: Vec<String> = split_path(&snap.user_path).into_iter().filter(|p| !is_entry(p)).collect();
+        let kept: Vec<String> = split_path(&snap.user_path)
+            .into_iter()
+            .filter(|p| !is_entry(p))
+            .collect();
         env_changed |= user_env_set("Path", &join_path(&kept)).is_ok();
     }
     if matches!(kind, RuntimeKind::Maven) {
         #[cfg(target_os = "windows")]
         if let Some(user) = reg_query_env(r"HKCU\Environment") {
             for name in ["MAVEN_HOME", "M2_HOME"] {
-                if user.iter().any(|(k, v)| k.eq_ignore_ascii_case(name) && path_eq(v, &target_s)) {
+                if user
+                    .iter()
+                    .any(|(k, v)| k.eq_ignore_ascii_case(name) && path_eq(v, &target_s))
+                {
                     env_changed |= user_env_set_opt(name, None).is_ok();
                 }
             }
@@ -2659,9 +2842,13 @@ mod tests {
 
     #[test]
     fn strip_known_removes_runtimes_and_keeps_order() {
-        let machine = r"C:\Windows\system32;C:\Program Files\nodejs\;C:\Windows;D:\jdk-17\bin;C:\Tools";
+        let machine =
+            r"C:\Windows\system32;C:\Program Files\nodejs\;C:\Windows;D:\jdk-17\bin;C:\Tools";
         let k = known(&[r"c:\program files\nodejs", r"D:\JDK-17\bin\"]);
-        assert_eq!(strip_known(machine, &k), r"C:\Windows\system32;C:\Windows;C:\Tools");
+        assert_eq!(
+            strip_known(machine, &k),
+            r"C:\Windows\system32;C:\Windows;C:\Tools"
+        );
     }
 
     #[test]
@@ -2674,13 +2861,18 @@ mod tests {
     fn rewrite_path_moves_target_to_front_once() {
         let user = r"C:\a;D:\node18;C:\b;D:\node20\";
         let k = known(&[r"D:\node18", r"D:\node20"]);
-        assert_eq!(rewrite_path(user, &k, &[r"D:\node20".to_string()]), r"D:\node20;C:\a;C:\b");
+        assert_eq!(
+            rewrite_path(user, &k, &[r"D:\node20".to_string()]),
+            r"D:\node20;C:\a;C:\b"
+        );
     }
 
     #[test]
     fn machine_env_script_sets_and_deletes_in_one_run() {
         let script = machine_env_script(&[("Path", Some(r"C:\it's")), ("JAVA_HOME", None)]);
-        assert!(script.contains(r"Set-ItemProperty -Path $k -Name 'Path' -Value 'C:\it''s' -Type ExpandString"));
+        assert!(script.contains(
+            r"Set-ItemProperty -Path $k -Name 'Path' -Value 'C:\it''s' -Type ExpandString"
+        ));
         assert!(script.contains("Remove-ItemProperty -Path $k -Name 'JAVA_HOME'"));
         assert!(!script.contains("SetEnvironmentVariable"));
     }
@@ -2689,21 +2881,30 @@ mod tests {
     fn jdk_known_bins_include_oracle_javapath_shim() {
         let snap = EnvSnapshot {
             machine_path: r"C:\ProgramData\Oracle\Java\javapath;C:\WINDOWS\system32".into(),
-            user_path: r"C:\Program Files (x86)\Common Files\Oracle\Java\javapath\;D:\jdk21\bin".into(),
+            user_path: r"C:\Program Files (x86)\Common Files\Oracle\Java\javapath\;D:\jdk21\bin"
+                .into(),
             user_java_home: String::new(),
             machine_java_home: String::new(),
         };
         let known = known_runtime_bins(&RuntimeKind::Jdk, &[], &snap);
         assert!(known.contains(&path_key(r"C:\ProgramData\Oracle\Java\javapath")));
-        assert!(known.contains(&path_key(r"C:\Program Files (x86)\Common Files\Oracle\Java\javapath")));
+        assert!(known.contains(&path_key(
+            r"C:\Program Files (x86)\Common Files\Oracle\Java\javapath"
+        )));
         assert!(!known.contains(&path_key(r"C:\WINDOWS\system32")));
         assert!(known_runtime_bins(&RuntimeKind::Node, &[], &snap).is_empty());
-        assert_eq!(strip_known(&snap.machine_path, &known), r"C:\WINDOWS\system32");
+        assert_eq!(
+            strip_known(&snap.machine_path, &known),
+            r"C:\WINDOWS\system32"
+        );
     }
 
     #[test]
     fn jdk_release_names_map_to_installed_versions() {
-        assert_eq!(jdk_installed_aliases("jdk-21.0.2+13"), vec!["21.0.2", "21.0.2+13"]);
+        assert_eq!(
+            jdk_installed_aliases("jdk-21.0.2+13"),
+            vec!["21.0.2", "21.0.2+13"]
+        );
         assert_eq!(jdk_installed_aliases("jdk8u504-b01"), vec!["1.8.0_504"]);
         let urls = archive_urls(&RuntimeKind::Jdk, "jdk8u504-b01").unwrap();
         assert_eq!(urls.len(), 1, "JDK 8 has no TUNA mirror URL: {urls:?}");
@@ -2730,7 +2931,8 @@ mod tests {
 
     #[test]
     fn custom_runtimes_file_without_maven_key_still_parses() {
-        let parsed: CustomRuntimesFile = serde_json::from_str(r#"{"node":["D:\\n"],"jdk":[]}"#).unwrap();
+        let parsed: CustomRuntimesFile =
+            serde_json::from_str(r#"{"node":["D:\\n"],"jdk":[]}"#).unwrap();
         assert_eq!(parsed.node, vec![r"D:\n"]);
         assert!(parsed.maven.is_empty());
     }
@@ -2740,9 +2942,18 @@ mod tests {
         let protected = vec![path_key(r"C:\Users\me"), path_key(r"C:\Program Files")];
         assert!(is_protected_dir(&path_key(r"D:\"), &protected));
         assert!(is_protected_dir(&path_key(r"C:\Users"), &protected));
-        assert!(is_protected_dir(&path_key(r"C:\Program Files\"), &protected));
-        assert!(!is_protected_dir(&path_key(r"C:\Program Files\Java\jdk-17"), &protected));
-        assert!(!is_protected_dir(&path_key(r"C:\Users\me\.jvman\jdk\temurin\jdk-21"), &protected));
+        assert!(is_protected_dir(
+            &path_key(r"C:\Program Files\"),
+            &protected
+        ));
+        assert!(!is_protected_dir(
+            &path_key(r"C:\Program Files\Java\jdk-17"),
+            &protected
+        ));
+        assert!(!is_protected_dir(
+            &path_key(r"C:\Users\me\.jvman\jdk\temurin\jdk-21"),
+            &protected
+        ));
         assert!(!is_protected_dir(&path_key(r"D:\nodejs"), &protected));
     }
 
@@ -2765,7 +2976,8 @@ mod tests {
             .flat_map(|h| kind.path_entries(h))
             .map(|p| path_key(&p))
             .collect();
-        let user = r"D:\py38\Scripts;C:\tools;D:\py38;C:\Users\me\AppData\Local\Microsoft\WindowsApps";
+        let user =
+            r"D:\py38\Scripts;C:\tools;D:\py38;C:\Users\me\AppData\Local\Microsoft\WindowsApps";
         assert_eq!(
             rewrite_path(user, &k, &kind.path_entries(r"D:\py312")),
             r"D:\py312;D:\py312\Scripts;C:\tools;C:\Users\me\AppData\Local\Microsoft\WindowsApps"
@@ -2774,11 +2986,20 @@ mod tests {
 
     #[test]
     fn python_versions_parse_banner_and_nuget_index() {
-        assert_eq!(parse_python_version("Python 3.12.10\r\n").as_deref(), Some("3.12.10"));
-        assert_eq!(parse_python_version("Python 2.7.18").as_deref(), Some("2.7.18"));
+        assert_eq!(
+            parse_python_version("Python 3.12.10\r\n").as_deref(),
+            Some("3.12.10")
+        );
+        assert_eq!(
+            parse_python_version("Python 2.7.18").as_deref(),
+            Some("2.7.18")
+        );
         assert_eq!(parse_python_version("'python' 不是内部或外部命令"), None);
         let index = serde_json::json!({"versions": ["3.7.9", "3.8.10", "3.13.0-rc1", "3.12.10", "3.12.9", "3.15.0"]});
-        assert_eq!(parse_python_versions(&index), vec!["3.15.0", "3.12.10", "3.12.9", "3.8.10"]);
+        assert_eq!(
+            parse_python_versions(&index),
+            vec!["3.15.0", "3.12.10", "3.12.9", "3.8.10"]
+        );
     }
 
     #[test]

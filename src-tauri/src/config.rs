@@ -244,6 +244,9 @@ mod tests {
     #[test]
     fn unrelated_error_keeps_prefix_without_url() {
         let raw = "unexpected eof for url (https://example.com/x)";
-        assert_eq!(friendly_http_error(raw, "请求失败"), "请求失败: unexpected eof");
+        assert_eq!(
+            friendly_http_error(raw, "请求失败"),
+            "请求失败: unexpected eof"
+        );
     }
 }

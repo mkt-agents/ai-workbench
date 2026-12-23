@@ -373,7 +373,8 @@ async fn fetch_snapshot(client: &reqwest::Client, cookie: &str) -> Result<QuotaS
     let mut fuel_total = None;
     let mut fuel_available = None;
     let mut fuel_expire_at = None;
-    if let Ok((st, body)) = request_json(client, reqwest::Method::GET, PENDING_FUEL, &cookie).await {
+    if let Ok((st, body)) = request_json(client, reqwest::Method::GET, PENDING_FUEL, &cookie).await
+    {
         if is_auth_failure(st, &body) {
             return Err(SESSION_EXPIRED.to_string());
         }
@@ -552,12 +553,15 @@ fn join_longcat_cookies(host: &str, cookies: &[(String, String, String)]) -> (St
     (joined, names)
 }
 
-async fn capture_window_cookies(app: &AppHandle, label: &str) -> Result<LongcatCookieCapture, String> {
+async fn capture_window_cookies(
+    app: &AppHandle,
+    label: &str,
+) -> Result<LongcatCookieCapture, String> {
     let handle = app.clone();
     let label = label.to_string();
     #[allow(clippy::type_complexity)]
-    let (page_url, host, cookies) =
-        tokio::task::spawn_blocking(move || -> Result<(String, String, Vec<(String, String, String)>), String> {
+    let (page_url, host, cookies) = tokio::task::spawn_blocking(
+        move || -> Result<(String, String, Vec<(String, String, String)>), String> {
             let win = handle
                 .get_webview_window(&label)
                 .ok_or_else(|| format!("窗口 {label} 已关闭"))?;
@@ -576,9 +580,10 @@ async fn capture_window_cookies(app: &AppHandle, label: &str) -> Result<LongcatC
                 })
                 .collect();
             Ok((url.to_string(), host, cookies))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())??;
 
     let (joined, names) = join_longcat_cookies(&host, &cookies);
     let ready = !joined.is_empty() && names.len() >= 2;
@@ -626,13 +631,15 @@ pub async fn longcat_close_login_window(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn longcat_capture_login_cookies(app: AppHandle) -> Result<LongcatCookieCapture, String> {
-    capture_window_cookies(&app, WINDOW_LABEL).await.map_err(|e| {
-        if e.contains("已关闭") {
-            "登录窗已关闭，请重新点「打开登录」".to_string()
-        } else {
-            e
-        }
-    })
+    capture_window_cookies(&app, WINDOW_LABEL)
+        .await
+        .map_err(|e| {
+            if e.contains("已关闭") {
+                "登录窗已关闭，请重新点「打开登录」".to_string()
+            } else {
+                e
+            }
+        })
 }
 
 #[derive(Debug, Clone, Serialize)]

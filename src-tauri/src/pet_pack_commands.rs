@@ -14,15 +14,7 @@ const PACK_SUBDIR: &str = "pets/custom";
 
 /// 允许的文件名前缀：七个情绪 + 两个交互片段。
 const PACK_NAMES: [&str; 9] = [
-    "idle",
-    "thinking",
-    "working",
-    "waiting",
-    "happy",
-    "error",
-    "sleepy",
-    "drag",
-    "tap",
+    "idle", "thinking", "working", "waiting", "happy", "error", "sleepy", "drag", "tap",
 ];
 
 /// 写入口只收规范化产物；读目录多收两种格式，方便用户手动往目录里放素材。

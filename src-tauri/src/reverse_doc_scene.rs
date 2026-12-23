@@ -137,25 +137,44 @@ pub(super) fn details(run: &Run) -> serde_json::Value {
             })
             .collect();
     }
-    let sources = run.config.sources.iter().filter_map(|source| {
-        let sha = run.view.source_heads.get(&source.path)?;
-        let base = run.research.bases.get(&source.path).or_else(|| {
-            run.scene_brief.as_ref()?.sources.iter().find(|item| item.path == source.path)?.base.as_ref()
-        });
-        Some(json!({"path":source.path,"branch":source.branch,"sha":sha,"base":base}))
-    }).collect::<Vec<_>>();
-    let findings = run.research.findings.iter().map(|item| {
-        let mut value = json!(item);
-        if run.scene_prompt.is_some()
-            && item.impact == "business"
-            && item.disposition == Some(research::Disposition::Updated)
-            && valid_disposition_paths(run, item)
-            && item.documents.iter().all(|path| run.view.files.contains(path))
-        {
-            value["verifiedDocuments"] = json!(item.documents);
-        }
-        value
-    }).collect::<Vec<_>>();
+    let sources = run
+        .config
+        .sources
+        .iter()
+        .filter_map(|source| {
+            let sha = run.view.source_heads.get(&source.path)?;
+            let base = run.research.bases.get(&source.path).or_else(|| {
+                run.scene_brief
+                    .as_ref()?
+                    .sources
+                    .iter()
+                    .find(|item| item.path == source.path)?
+                    .base
+                    .as_ref()
+            });
+            Some(json!({"path":source.path,"branch":source.branch,"sha":sha,"base":base}))
+        })
+        .collect::<Vec<_>>();
+    let findings = run
+        .research
+        .findings
+        .iter()
+        .map(|item| {
+            let mut value = json!(item);
+            if run.scene_prompt.is_some()
+                && item.impact == "business"
+                && item.disposition == Some(research::Disposition::Updated)
+                && valid_disposition_paths(run, item)
+                && item
+                    .documents
+                    .iter()
+                    .all(|path| run.view.files.contains(path))
+            {
+                value["verifiedDocuments"] = json!(item.documents);
+            }
+            value
+        })
+        .collect::<Vec<_>>();
     json!({"summary":summary,"logs":run.logs,"coverage":coverage,"deliveries":run.deliveries,
         "results":run.research.results,"findings":findings,"sources":sources,"legacyAnalysis":run.analysis})
 }
@@ -254,9 +273,13 @@ pub(super) async fn check_model(
     let roots_checked = run.prepared
         && !run.snapshots.is_empty()
         && run.snapshots.len() == run.config.sources.len()
-        && run.snapshots.iter().zip(&run.config.sources).all(|(snap, src)| {
-            snap.path == src.path && snap.branch == src.branch && !src.branch.trim().is_empty()
-        });
+        && run
+            .snapshots
+            .iter()
+            .zip(&run.config.sources)
+            .all(|(snap, src)| {
+                snap.path == src.path && snap.branch == src.branch && !src.branch.trim().is_empty()
+            });
     let (settings, _) = if roots_checked {
         select_model(app, &run.config).await?
     } else {
@@ -407,7 +430,9 @@ fn evidence(brief: &SceneBrief, summary: &str, counts: &mut LineCounts) -> Vec<C
                         branch: source.branch.clone(),
                     };
                     git::source_file(&snapshot, relative, 4 * 1024 * 1024)
-                        .ok().flatten().map_or(0, |file| file.text.lines().count())
+                        .ok()
+                        .flatten()
+                        .map_or(0, |file| file.text.lines().count())
                 });
                 if *end <= *lines {
                     row.status = "verified".into();
@@ -476,7 +501,10 @@ fn assess(brief: &SceneBrief, summary: &str, findings: &[research::Finding]) -> 
         let topic = &finding.topic;
         if finding.impact == "pending" {
             let services = finding.services.join("、");
-            issues.push(format!("「{topic}」{services} 待核实：{}", finding.conclusion));
+            issues.push(format!(
+                "「{topic}」{services} 待核实：{}",
+                finding.conclusion
+            ));
             blocked.extend(finding.services.iter().cloned());
             continue;
         }
@@ -543,23 +571,45 @@ fn assess(brief: &SceneBrief, summary: &str, findings: &[research::Finding]) -> 
 
 fn valid_disposition_paths(run: &Run, item: &research::Finding) -> bool {
     let daily = run.daily_log_path();
-    !item.documents.is_empty() && item.documents.iter().all(|path| {
-        documents::within_docs(&run.config.doc_dir, path)
-            && path.to_ascii_lowercase().ends_with(".md")
-            && !daily.as_ref().is_some_and(|log| path.eq_ignore_ascii_case(log))
-    })
+    !item.documents.is_empty()
+        && item.documents.iter().all(|path| {
+            documents::within_docs(&run.config.doc_dir, path)
+                && path.to_ascii_lowercase().ends_with(".md")
+                && !daily
+                    .as_ref()
+                    .is_some_and(|log| path.eq_ignore_ascii_case(log))
+        })
 }
 
-fn disposition_error(run: &Run, item: &research::Finding, docs: &documents::DocumentState) -> Option<String> {
+fn disposition_error(
+    run: &Run,
+    item: &research::Finding,
+    docs: &documents::DocumentState,
+) -> Option<String> {
     use research::Disposition::*;
     let reason = if !valid_disposition_paths(run, item) {
         "请提供文档仓相对的目标 Markdown 路径（不能使用自动日更日志）"
     } else {
         match item.disposition {
-            Some(Updated) if item.documents.iter().all(|path| docs.changed.contains(path)) => return None,
+            Some(Updated)
+                if item
+                    .documents
+                    .iter()
+                    .all(|path| docs.changed.contains(path)) =>
+            {
+                return None
+            }
             Some(Updated) => "已更新的文档必须有实际差异",
-            Some(Covered) if !item.section.trim().is_empty() && !item.reason.trim().is_empty()
-                && item.documents.iter().all(|path| docs.markdown.contains(path)) => return None,
+            Some(Covered)
+                if !item.section.trim().is_empty()
+                    && !item.reason.trim().is_empty()
+                    && item
+                        .documents
+                        .iter()
+                        .all(|path| docs.markdown.contains(path)) =>
+            {
+                return None
+            }
             Some(Covered) => "请提供现存非空文档、具体章节和保留理由",
             None => "请说明已更新（updated）或现有文档已覆盖（covered）",
         }
@@ -572,7 +622,10 @@ fn location_error(
     mut markdown: impl FnMut(&str) -> Result<String, String>,
 ) -> Option<String> {
     if item.locations.is_empty()
-        || item.documents.iter().any(|path| !item.locations.iter().any(|location| &location.path == path))
+        || item
+            .documents
+            .iter()
+            .any(|path| !item.locations.iter().any(|location| &location.path == path))
     {
         return Some(format!("「{}」缺少每份业务文档的具体行号位置", item.topic));
     }
@@ -580,12 +633,23 @@ fn location_error(
         if !item.documents.contains(&location.path)
             || !research::valid_review_range(location.start_line, location.end_line)
         {
-            return Some(format!("「{}」的文档定位无效：{}", item.topic, location.label()));
+            return Some(format!(
+                "「{}」的文档定位无效：{}",
+                item.topic,
+                location.label()
+            ));
         }
         let Ok(text) = markdown(&location.path) else {
-            return Some(format!("「{}」无法读取文档位置：{}", item.topic, location.label()));
+            return Some(format!(
+                "「{}」无法读取文档位置：{}",
+                item.topic,
+                location.label()
+            ));
         };
-        let lines = &mut text.lines().skip(location.start_line - 1).take(location.end_line - location.start_line + 1);
+        let lines = &mut text
+            .lines()
+            .skip(location.start_line - 1)
+            .take(location.end_line - location.start_line + 1);
         let mut count = 0;
         let mut has_content = false;
         for line in lines {
@@ -593,7 +657,11 @@ fn location_error(
             has_content |= !line.trim().is_empty();
         }
         if count != location.end_line - location.start_line + 1 || !has_content {
-            return Some(format!("「{}」的文档行号超出范围或无内容：{}", item.topic, location.label()));
+            return Some(format!(
+                "「{}」的文档行号超出范围或无内容：{}",
+                item.topic,
+                location.label()
+            ));
         }
     }
     None
@@ -611,7 +679,11 @@ fn check_run(
         let path = format!("{}/index.html", run.config.doc_dir);
         result.issues.push(format!("子文档已更新，需用 document_sync_portal 将本版日志同步到 {path}；仅更新研究记录不足以交付。"));
     }
-    if let Some(error) = run.latest_documents.as_ref().and_then(|snapshot| snapshot.check_portal_source().err()) {
+    if let Some(error) = run
+        .latest_documents
+        .as_ref()
+        .and_then(|snapshot| snapshot.check_portal_source().err())
+    {
         result.issues.push(error);
     }
     if run.scene_prompt.is_some() {
@@ -619,12 +691,16 @@ fn check_run(
         for item in &run.research.findings {
             match item.impact.as_str() {
                 "business" => match disposition_error(run, item, docs).or_else(|| {
-                    run.structured_quality.then(|| location_error(item, &mut markdown)).flatten()
+                    run.structured_quality
+                        .then(|| location_error(item, &mut markdown))
+                        .flatten()
                 }) {
                     Some(error) => {
                         result.issues.push(error);
                         for (source, row) in brief.sources.iter().zip(&mut result.rows) {
-                            if required(brief, source) && item.services.contains(&model::source_key(brief, source)) {
+                            if required(brief, source)
+                                && item.services.contains(&model::source_key(brief, source))
+                            {
                                 row.status = "pending".into();
                             }
                         }
@@ -642,7 +718,9 @@ fn check_run(
                 let service = model::source_key(brief, source);
                 if required(brief, source) && !handled.contains(service.as_str()) {
                     row.status = "pending".into();
-                    result.issues.push(format!("{service} 缺少业务文档处置或纯维护说明"));
+                    result
+                        .issues
+                        .push(format!("{service} 缺少业务文档处置或纯维护说明"));
                 }
             }
         }
@@ -707,7 +785,9 @@ fn notes(run: &Run) -> String {
     if !run.protected_documents.is_empty() {
         notes.push_str("运行前已有未提交的文档必须保持原样。document_read 返回 writable=false 时，只可参考，不得修改；把需要补齐的业务内容写到不冲突的文档中。\n");
         if run.protects_document(&format!("{}/index.html", run.config.doc_dir)) {
-            notes.push_str("现有 index.html 有未提交改动，本轮跳过门户同步，不要另外写入或声称已同步。\n");
+            notes.push_str(
+                "现有 index.html 有未提交改动，本轮跳过门户同步，不要另外写入或声称已同步。\n",
+            );
         }
     }
     if run.pending_repair.is_empty()
@@ -725,7 +805,12 @@ fn notes(run: &Run) -> String {
             "定向修订以下问题，保留正确内容。完成后简述本次任务的整体成果。\n{}",
             run.pending_repair
         ));
-        if run.research.findings.iter().any(|finding| finding.impact == "pending") {
+        if run
+            .research
+            .findings
+            .iter()
+            .any(|finding| finding.impact == "pending")
+        {
             notes.push_str("\n查询 findings 中原待核实主题。若仅剩不影响本轮结论的运行验证，确认文档已明确标注后，按原 topic 改为 note，保留已有 business、固定源码证据和文档定位。若本轮结论确实缺证，补足依据或修订结论和对应文档，再用 research_check 核对。");
         }
     }
@@ -740,7 +825,8 @@ fn review_handoff(run: &Run, quality_check: bool, verify_dispositions: bool) -> 
     use research::Disposition::*;
     const MAX_BYTES: usize = 4000;
     const MAX_TOPICS: usize = 8;
-    const PAGINATION: &str = "\n主题和定位仅为节选；用 research_results(section=findings) 分页读取完整记录和依据。";
+    const PAGINATION: &str =
+        "\n主题和定位仅为节选；用 research_results(section=findings) 分页读取完整记录和依据。";
 
     let scope = match (run.request.kind, run.request.baseline_mode) {
         (Kind::Baseline, BaselineMode::Atlas) => "概览基线：按各来源固定版本核对整体关系与关键流程。",
@@ -749,12 +835,23 @@ fn review_handoff(run: &Run, quality_check: bool, verify_dispositions: bool) -> 
         (Kind::Backfill, _) => "日期回填：核对固定版本可达历史内日期区间的提交（按本地提交者日期，含首尾）；区分当时与现在。",
     };
     let daily = run.daily_log_path();
-    let changed = run.view.files.iter().filter(|path| {
-        !daily.as_ref().is_some_and(|log| path.eq_ignore_ascii_case(log))
-    }).count();
+    let changed = run
+        .view
+        .files
+        .iter()
+        .filter(|path| {
+            !daily
+                .as_ref()
+                .is_some_and(|log| path.eq_ignore_ascii_case(log))
+        })
+        .count();
     let date = run.request.date_label(&run.view.started_at);
     let mut handoff = format!("宿主检查点事实：{scope}\n任务日期：{date}\n实际变更文档共 {changed} 份（含删除，不计自动日更日志）。");
-    if let Some(path) = run.view.files.iter().find(|path| run.latest_documents.as_ref().is_some_and(|snapshot| snapshot.is_synced_portal(path))) {
+    if let Some(path) = run.view.files.iter().find(|path| {
+        run.latest_documents
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.is_synced_portal(path))
+    }) {
         handoff.push_str(&format!("\n门户也在本轮检查点内，用 research_results(section=diff, path={path}) 核对版本和摘要。"));
     }
     if changed == 0 {
@@ -762,23 +859,39 @@ fn review_handoff(run: &Run, quality_check: bool, verify_dispositions: bool) -> 
     }
     handoff.push_str("\n作者待核线索（仅用于定位，不是证据或核验结论）：");
 
-    let mut topics: Vec<_> = run.research.findings.iter().filter_map(|finding| {
-        let cross_repo = finding.services.first().is_some_and(|first| {
-            finding.services.iter().any(|service| service != first)
-        });
-        let (priority, disposition) = match (finding.impact.as_str(), finding.disposition) {
-            ("business", Some(Updated)) => (if cross_repo { 0 } else { 2 }, "updated"),
-            ("business", Some(Covered)) => (1, "covered"),
-            ("maintenance", _) => (3, "maintenance"),
-            _ => return None,
-        };
-        Some((priority, disposition, finding))
-    }).collect();
+    let mut topics: Vec<_> = run
+        .research
+        .findings
+        .iter()
+        .filter_map(|finding| {
+            let cross_repo = finding
+                .services
+                .first()
+                .is_some_and(|first| finding.services.iter().any(|service| service != first));
+            let (priority, disposition) = match (finding.impact.as_str(), finding.disposition) {
+                ("business", Some(Updated)) => (if cross_repo { 0 } else { 2 }, "updated"),
+                ("business", Some(Covered)) => (1, "covered"),
+                ("maintenance", _) => (3, "maintenance"),
+                _ => return None,
+            };
+            Some((priority, disposition, finding))
+        })
+        .collect();
     topics.sort_by_key(|(priority, _, _)| *priority);
     for (_, disposition, finding) in topics.into_iter().take(MAX_TOPICS) {
         // Use complete paths or leave them to pagination; a shortened path isn't a tool argument.
-        let services: Vec<_> = finding.services.iter().filter(|s| s.len() <= 120).take(3).collect();
-        let documents: Vec<_> = finding.documents.iter().filter(|p| p.len() <= 160).take(2).collect();
+        let services: Vec<_> = finding
+            .services
+            .iter()
+            .filter(|s| s.len() <= 120)
+            .take(3)
+            .collect();
+        let documents: Vec<_> = finding
+            .documents
+            .iter()
+            .filter(|p| p.len() <= 160)
+            .take(2)
+            .collect();
         let row = json!({
             "topic": locator_excerpt(&finding.topic), "disposition": disposition,
             "services": services, "documents": documents, "section": locator_excerpt(&finding.section),
@@ -819,7 +932,9 @@ pub(super) async fn verify(
         let after = saved.latest_documents.as_ref().ok_or("缺少本轮文档快照")?;
         let docs = before.snapshot_state(after);
         after.append_citations(&docs.changed, &mut summary);
-        Ok::<_, String>(check_run(&brief, &saved, &summary, &docs, |path| after.snapshot_markdown(path)))
+        Ok::<_, String>(check_run(&brief, &saved, &summary, &docs, |path| {
+            after.snapshot_markdown(path)
+        }))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -873,10 +988,16 @@ struct ReviewerIssue {
 }
 
 fn observed_source(
-    reads: &HashSet<research::ReviewReference>, service: &str, citations: &[String],
+    reads: &HashSet<research::ReviewReference>,
+    service: &str,
+    citations: &[String],
 ) -> bool {
     reads.iter().any(|reference| {
-        let research::ReviewReference::Source { service: observed, citation } = reference else {
+        let research::ReviewReference::Source {
+            service: observed,
+            citation,
+        } = reference
+        else {
             return false;
         };
         if observed != service {
@@ -884,13 +1005,21 @@ fn observed_source(
         }
         model::citation(citation).is_some_and(|(path, sha, start, end)| {
             let path = path.strip_prefix("./").unwrap_or(path);
-            if service != "." && !path.strip_prefix(service).is_some_and(|relative| relative.starts_with('/')) {
+            if service != "."
+                && !path
+                    .strip_prefix(service)
+                    .is_some_and(|relative| relative.starts_with('/'))
+            {
                 return false;
             }
-            citations.iter().filter_map(|raw| model::citation(raw)).any(|(expected_path, expected_sha, from, to)| {
-                path == expected_path.strip_prefix("./").unwrap_or(expected_path)
-                    && sha == expected_sha && start >= from && end <= to
-            })
+            citations.iter().filter_map(|raw| model::citation(raw)).any(
+                |(expected_path, expected_sha, from, to)| {
+                    path == expected_path.strip_prefix("./").unwrap_or(expected_path)
+                        && sha == expected_sha
+                        && start >= from
+                        && end <= to
+                },
+            )
         })
     })
 }
@@ -901,11 +1030,20 @@ fn structured_review(
     observation: &research::ReviewObservation,
 ) -> research::QualityReview {
     use research::{QualityReview, QualityVerdict::*, ReviewReference::*};
-    let evidence: BTreeSet<_> = observation.reads.iter().map(|reference| match reference {
-        Source { service, citation } => format!("{service}: {citation}"),
-        Document(location) => location.label(),
-    }).chain(observation.diffs.iter().map(|path| format!("diff: {path}")))
-        .chain(observation.source_diffs.iter().map(|(service, path, sha)| format!("source diff: {service}: {path}@{sha}")))
+    let evidence: BTreeSet<_> = observation
+        .reads
+        .iter()
+        .map(|reference| match reference {
+            Source { service, citation } => format!("{service}: {citation}"),
+            Document(location) => location.label(),
+        })
+        .chain(observation.diffs.iter().map(|path| format!("diff: {path}")))
+        .chain(
+            observation
+                .source_diffs
+                .iter()
+                .map(|(service, path, sha)| format!("source diff: {service}: {path}@{sha}")),
+        )
         .collect();
     let mut result = QualityReview {
         verdict: Unverified,
@@ -922,43 +1060,87 @@ fn structured_review(
         Err(reason) => return unverified(result, reason),
     };
     let text = output.trim();
-    let text = text.strip_prefix("```json\n").and_then(|report| report.strip_suffix("```")).unwrap_or(text);
+    let text = text
+        .strip_prefix("```json\n")
+        .and_then(|report| report.strip_suffix("```"))
+        .unwrap_or(text);
     let Ok(report) = serde_json::from_str::<ReviewerReport>(text) else {
         return unverified(result, "质检未返回有效的结构化结论，可继续质检");
     };
     match report.verdict {
-        Blocked if !report.issues.is_empty() && report.issues.iter().all(|issue| {
-            !issue.message.trim().is_empty()
-                && issue.evidence.iter().any(|r| matches!(r, Source { .. }))
-                && issue.evidence.iter().all(|reference| observation.reads.contains(reference))
-        }) => {
+        Blocked
+            if !report.issues.is_empty()
+                && report.issues.iter().all(|issue| {
+                    !issue.message.trim().is_empty()
+                        && issue.evidence.iter().any(|r| matches!(r, Source { .. }))
+                        && issue
+                            .evidence
+                            .iter()
+                            .all(|reference| observation.reads.contains(reference))
+                }) =>
+        {
             result.verdict = Blocked;
-            result.issues = report.issues.into_iter().map(|issue| {
-                let refs = issue.evidence.iter().map(research::ReviewReference::label).collect::<Vec<_>>().join("、");
-                let message: String = issue.message.trim().chars().take(500).collect();
-                format!("{message}（{refs}）")
-            }).collect();
+            result.issues = report
+                .issues
+                .into_iter()
+                .map(|issue| {
+                    let refs = issue
+                        .evidence
+                        .iter()
+                        .map(research::ReviewReference::label)
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    let message: String = issue.message.trim().chars().take(500).collect();
+                    format!("{message}（{refs}）")
+                })
+                .collect();
         }
         Approved if report.issues.is_empty() => {
-            let topics = report.checked_topics.iter().map(String::as_str).collect::<HashSet<_>>();
+            let topics = report
+                .checked_topics
+                .iter()
+                .map(String::as_str)
+                .collect::<HashSet<_>>();
             for finding in &run.research.findings {
                 let confirmed = match finding.impact.as_str() {
-                    "business" => !finding.locations.is_empty() && !finding.services.is_empty()
-                        && finding.locations.iter().all(|location| observation.reads.contains(&Document(location.clone())))
-                        && finding.services.iter().all(|service| observed_source(&observation.reads, service, &finding.evidence)),
-                    "maintenance" => !finding.services.is_empty() && finding.services.iter().all(|service| {
-                        observation.source_diffs.iter().any(|(observed, ..)| observed == service)
-                    }),
+                    "business" => {
+                        !finding.locations.is_empty()
+                            && !finding.services.is_empty()
+                            && finding.locations.iter().all(|location| {
+                                observation.reads.contains(&Document(location.clone()))
+                            })
+                            && finding.services.iter().all(|service| {
+                                observed_source(&observation.reads, service, &finding.evidence)
+                            })
+                    }
+                    "maintenance" => {
+                        !finding.services.is_empty()
+                            && finding.services.iter().all(|service| {
+                                observation
+                                    .source_diffs
+                                    .iter()
+                                    .any(|(observed, ..)| observed == service)
+                            })
+                    }
                     _ => continue,
                 };
                 if !confirmed || !topics.contains(finding.topic.as_str()) {
-                    result.issues.push(format!("「{}」缺少质检读到的固定证据或核验结果", finding.topic));
+                    result.issues.push(format!(
+                        "「{}」缺少质检读到的固定证据或核验结果",
+                        finding.topic
+                    ));
                 }
             }
             let log = run.daily_log_path();
             for path in &run.view.files {
-                if (path.to_ascii_lowercase().ends_with(".md") || run.latest_documents.as_ref().is_some_and(|snapshot| snapshot.is_synced_portal(path)))
-                    && !log.as_ref().is_some_and(|log| path.eq_ignore_ascii_case(log))
+                if (path.to_ascii_lowercase().ends_with(".md")
+                    || run
+                        .latest_documents
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.is_synced_portal(path)))
+                    && !log
+                        .as_ref()
+                        .is_some_and(|log| path.eq_ignore_ascii_case(log))
                     && !observation.diffs.contains(path)
                 {
                     result.issues.push(format!("未检查文档差异：{path}"));
@@ -971,7 +1153,9 @@ fn structured_review(
                 result.verdict = Approved;
             }
         }
-        _ => result.issues.push("质检依据不足，请读取文档快照和固定版本源码后继续核验".into()),
+        _ => result
+            .issues
+            .push("质检依据不足，请读取文档快照和固定版本源码后继续核验".into()),
     }
     result
 }
@@ -1092,13 +1276,7 @@ pub(super) async fn execute(
                 session.stop().await;
                 return Ok(());
             }
-            update_phase(
-                app,
-                id,
-                run_id,
-                "quality",
-                "正在独立核对文档与固定提交",
-            )?;
+            update_phase(app, id, run_id, "quality", "正在独立核对文档与固定提交")?;
             // The reviewer owns a read-only process. The writer stays idle with its lease.
             let mut review_settings = settings.clone();
             if run.structured_quality {
@@ -1147,7 +1325,12 @@ pub(super) async fn execute(
                     finish_turn(saved, true);
                     let report = match verdict {
                         Approved => "已通过质检".into(),
-                        Blocked => review.issues.iter().map(|issue| format!("[阻断] {issue}")).collect::<Vec<_>>().join("\n"),
+                        Blocked => review
+                            .issues
+                            .iter()
+                            .map(|issue| format!("[阻断] {issue}"))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
                         Unverified | Skipped => review.issues.join("\n"),
                     };
                     if verdict == Blocked {
@@ -1164,7 +1347,10 @@ pub(super) async fn execute(
                     Ok(saved.clone())
                 })?;
                 if verdict == Unverified {
-                    return Err(format!("本轮质检未核验，文档已保留，可继续质检。\n{}", run.view.quality));
+                    return Err(format!(
+                        "本轮质检未核验，文档已保留，可继续质检。\n{}",
+                        run.view.quality
+                    ));
                 }
                 if verdict == Approved {
                     session.stop().await;
@@ -1219,7 +1405,11 @@ mod tests {
         use research::{QualityVerdict::*, ReviewReference::*};
         let mut run = review_run(Kind::Incremental);
         let path = "doc/orders.md";
-        let location = research::DocumentLocation { path: path.into(), start_line: 2, end_line: 4 };
+        let location = research::DocumentLocation {
+            path: path.into(),
+            start_line: 2,
+            end_line: 4,
+        };
         let sha = "f".repeat(40);
         let producer = format!("producer/order.rs@{sha}:L2-L4");
         let consumer = format!("consumer/order.rs@{sha}:L6");
@@ -1234,20 +1424,44 @@ mod tests {
         });
         let mut observed = research::ReviewObservation::default();
         let approval = r#"{"verdict":"approved","checkedTopics":["订单"],"issues":[]}"#;
-        assert_eq!(structured_review(&run, Ok("未发现过时或矛盾"), &observed).verdict, Unverified);
-        assert_eq!(structured_review(&run, Ok(approval), &observed).verdict, Unverified);
+        assert_eq!(
+            structured_review(&run, Ok("未发现过时或矛盾"), &observed).verdict,
+            Unverified
+        );
+        assert_eq!(
+            structured_review(&run, Ok(approval), &observed).verdict,
+            Unverified
+        );
         observed.reads.insert(Document(location));
-        observed.reads.insert(Source { service: "producer".into(), citation: format!("producer/order.rs@{sha}:L3") });
-        observed.reads.insert(Source { service: "consumer".into(), citation: producer });
+        observed.reads.insert(Source {
+            service: "producer".into(),
+            citation: format!("producer/order.rs@{sha}:L3"),
+        });
+        observed.reads.insert(Source {
+            service: "consumer".into(),
+            citation: producer,
+        });
         observed.diffs.insert(path.into());
-        assert_eq!(structured_review(&run, Ok(approval), &observed).verdict, Unverified);
-        observed.reads.insert(Source { service: "consumer".into(), citation: consumer });
+        assert_eq!(
+            structured_review(&run, Ok(approval), &observed).verdict,
+            Unverified
+        );
+        observed.reads.insert(Source {
+            service: "consumer".into(),
+            citation: consumer,
+        });
         observed.diffs.clear();
-        assert_eq!(structured_review(&run, Ok(approval), &observed).verdict, Unverified);
+        assert_eq!(
+            structured_review(&run, Ok(approval), &observed).verdict,
+            Unverified
+        );
         observed.diffs.insert(path.into());
         let review = structured_review(&run, Ok(approval), &observed);
         assert_eq!(review.verdict, Approved);
-        assert!(review.evidence.iter().any(|proof| proof == "doc/orders.md:L2-L4"));
+        assert!(review
+            .evidence
+            .iter()
+            .any(|proof| proof == "doc/orders.md:L2-L4"));
     }
 
     #[test]
@@ -1258,12 +1472,23 @@ mod tests {
         let source = json!({"kind":"source", "service":".", "citation":citation});
         let doc = json!({"kind":"document", "path":"doc/orders.md", "startLine":7, "endLine":8});
         let blocker = json!({"verdict":"blocked", "checkedTopics":[],
-            "issues":[{"message":"订单章节与实现矛盾", "evidence":[source,doc]}]}).to_string();
+            "issues":[{"message":"订单章节与实现矛盾", "evidence":[source,doc]}]})
+        .to_string();
         let mut observed = research::ReviewObservation::default();
-        observed.reads.insert(serde_json::from_value::<ReviewReference>(source).unwrap());
-        assert_eq!(structured_review(&run, Ok(&blocker), &observed).verdict, Unverified);
-        observed.reads.insert(serde_json::from_value::<ReviewReference>(doc).unwrap());
-        assert_eq!(structured_review(&run, Ok(&blocker), &observed).verdict, Blocked);
+        observed
+            .reads
+            .insert(serde_json::from_value::<ReviewReference>(source).unwrap());
+        assert_eq!(
+            structured_review(&run, Ok(&blocker), &observed).verdict,
+            Unverified
+        );
+        observed
+            .reads
+            .insert(serde_json::from_value::<ReviewReference>(doc).unwrap());
+        assert_eq!(
+            structured_review(&run, Ok(&blocker), &observed).verdict,
+            Blocked
+        );
     }
 
     #[test]
@@ -1271,25 +1496,43 @@ mod tests {
         use research::QualityVerdict::*;
         let mut run = review_run(Kind::Incremental);
         run.research.findings.push(research::Finding {
-            impact: "maintenance".into(), topic: "构建维护".into(),
-            services: vec!["a".into(), "b".into()], ..Default::default()
+            impact: "maintenance".into(),
+            topic: "构建维护".into(),
+            services: vec!["a".into(), "b".into()],
+            ..Default::default()
         });
         let mut observed = research::ReviewObservation::default();
         let output = r#"{"verdict":"approved","checkedTopics":["构建维护"],"issues":[]}"#;
-        observed.source_diffs.insert(("a".into(), "a/Cargo.toml".into(), "a".repeat(40)));
-        assert_eq!(structured_review(&run, Ok(output), &observed).verdict, Unverified);
-        observed.source_diffs.insert(("b".into(), "b/Cargo.toml".into(), "b".repeat(40)));
-        assert_eq!(structured_review(&run, Ok(output), &observed).verdict, Approved);
-        assert_eq!(structured_review(&run, Err("质检关闭"), &observed).verdict, Unverified);
+        observed
+            .source_diffs
+            .insert(("a".into(), "a/Cargo.toml".into(), "a".repeat(40)));
+        assert_eq!(
+            structured_review(&run, Ok(output), &observed).verdict,
+            Unverified
+        );
+        observed
+            .source_diffs
+            .insert(("b".into(), "b/Cargo.toml".into(), "b".repeat(40)));
+        assert_eq!(
+            structured_review(&run, Ok(output), &observed).verdict,
+            Approved
+        );
+        assert_eq!(
+            structured_review(&run, Err("质检关闭"), &observed).verdict,
+            Unverified
+        );
     }
 
     fn review_run(kind: Kind) -> Run {
-        new_run(fixture_config("review-handoff"), Request {
-            kind,
-            baseline_mode: BaselineMode::Atlas,
-            start_date: Some("2026-11-30".into()),
-            end_date: Some("2026-12-02".into()),
-        })
+        new_run(
+            fixture_config("review-handoff"),
+            Request {
+                kind,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: Some("2026-11-30".into()),
+                end_date: Some("2026-12-02".into()),
+            },
+        )
     }
 
     #[test]
@@ -1314,11 +1557,24 @@ mod tests {
         run.structured_quality = true;
         run.tracked_writes = true;
         run.scene_prompt = Some("@sync-portal index.html".into());
-        let mut docs = documents::DocumentState { changed: vec!["doc/guide.md".into()], markdown: HashSet::new() };
-        let missing = |run: &Run, docs: &documents::DocumentState| check_run(&SceneBrief::default(), run, "门户已完成", docs, |_| Ok(String::new()))
-            .issues.iter().any(|issue| issue.contains("document_sync_portal"));
+        let mut docs = documents::DocumentState {
+            changed: vec!["doc/guide.md".into()],
+            markdown: HashSet::new(),
+        };
+        let missing = |run: &Run, docs: &documents::DocumentState| {
+            check_run(&SceneBrief::default(), run, "门户已完成", docs, |_| {
+                Ok(String::new())
+            })
+            .issues
+            .iter()
+            .any(|issue| issue.contains("document_sync_portal"))
+        };
         assert!(missing(&run, &docs));
-        run.research.findings.push(research::Finding { topic: "门户".into(), impact: "maintenance".into(), ..Default::default() });
+        run.research.findings.push(research::Finding {
+            topic: "门户".into(),
+            impact: "maintenance".into(),
+            ..Default::default()
+        });
         assert!(missing(&run, &docs));
         run.pending_repair = "继续修订".into();
         assert!(notes(&run).contains("document_sync_portal"));
@@ -1338,11 +1594,21 @@ mod tests {
         let daily = run.daily_log_path().unwrap();
         run.view.files = vec![daily.to_ascii_uppercase()];
         run.research.findings = vec![
-            research::Finding { topic: "构建维护".into(), impact: "maintenance".into(),
-                conclusion: "作者维护结论".into(), ..Default::default() },
-            research::Finding { topic: "订单已有覆盖".into(), impact: "business".into(),
-                disposition: Some(Covered), documents: vec!["doc/orders.md".into()],
-                section: "订单状态".into(), reason: "作者保留理由".into(), ..Default::default() },
+            research::Finding {
+                topic: "构建维护".into(),
+                impact: "maintenance".into(),
+                conclusion: "作者维护结论".into(),
+                ..Default::default()
+            },
+            research::Finding {
+                topic: "订单已有覆盖".into(),
+                impact: "business".into(),
+                disposition: Some(Covered),
+                documents: vec!["doc/orders.md".into()],
+                section: "订单状态".into(),
+                reason: "作者保留理由".into(),
+                ..Default::default()
+            },
         ];
         let empty = review_handoff(&run, true, true).unwrap();
         assert!(empty.contains("实际变更文档共 0 份") && empty.contains("无差异也须核对"));
@@ -1352,19 +1618,38 @@ mod tests {
         assert!(review_handoff(&run, true, false).is_none());
 
         // A new checkpoint changes the count and locators; deleted documents are still listed.
-        run.view.files.extend(["doc/local.md".into(), "doc/deleted.md".into()]);
-        run.research.findings.insert(0, research::Finding { topic: "单仓更新".into(), impact: "business".into(),
-            disposition: Some(Updated), services: vec!["api".into(), "api".into()],
-            documents: vec!["doc/local.md".into()], ..Default::default() });
-        run.research.findings.push(research::Finding { topic: "跨仓删除".into(), impact: "business".into(),
-            disposition: Some(Updated), services: vec!["api".into(), "worker".into()],
-            documents: vec!["doc/deleted.md".into()], evidence: vec!["作者原始引用".into()],
-            ..Default::default() });
+        run.view
+            .files
+            .extend(["doc/local.md".into(), "doc/deleted.md".into()]);
+        run.research.findings.insert(
+            0,
+            research::Finding {
+                topic: "单仓更新".into(),
+                impact: "business".into(),
+                disposition: Some(Updated),
+                services: vec!["api".into(), "api".into()],
+                documents: vec!["doc/local.md".into()],
+                ..Default::default()
+            },
+        );
+        run.research.findings.push(research::Finding {
+            topic: "跨仓删除".into(),
+            impact: "business".into(),
+            disposition: Some(Updated),
+            services: vec!["api".into(), "worker".into()],
+            documents: vec!["doc/deleted.md".into()],
+            evidence: vec!["作者原始引用".into()],
+            ..Default::default()
+        });
         let latest = review_handoff(&run, true, true).unwrap();
         assert!(latest.contains("实际变更文档共 2 份") && latest.contains("采集点到固定版本"));
         assert!(latest.contains("doc/deleted.md") && latest.contains("worker"));
         assert!(!latest.contains(&daily) && !latest.contains("作者原始引用"));
-        for (first, second) in [("跨仓删除", "订单已有覆盖"), ("订单已有覆盖", "单仓更新"), ("单仓更新", "构建维护")] {
+        for (first, second) in [
+            ("跨仓删除", "订单已有覆盖"),
+            ("订单已有覆盖", "单仓更新"),
+            ("单仓更新", "构建维护"),
+        ] {
             assert!(latest.find(first).unwrap() < latest.find(second).unwrap());
         }
     }
@@ -1372,9 +1657,13 @@ mod tests {
     #[test]
     fn review_handoff_bounds_backfill_topics_and_keeps_pagination() {
         let mut run = review_run(Kind::Backfill);
-        let findings = (0..40).map(|i| research::Finding {
-            topic: format!("主题{i}"), impact: "maintenance".into(), ..Default::default()
-        }).collect::<Vec<_>>();
+        let findings = (0..40)
+            .map(|i| research::Finding {
+                topic: format!("主题{i}"),
+                impact: "maintenance".into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
         run.research.findings = findings.clone();
         let compact = review_handoff(&run, true, true).unwrap();
         assert!(compact.contains("2026-11-30 ~ 2026-12-02") && compact.contains("区分当时与现在"));
@@ -1473,7 +1762,11 @@ mod tests {
                 scene.sources.iter().filter(|s| required(&scene, s)).count(),
                 if baseline { 28 } else { 2 }
             );
-            let rows = evidence(&scene, "## 覆盖\n所有来源仓都已覆盖", &mut LineCounts::new());
+            let rows = evidence(
+                &scene,
+                "## 覆盖\n所有来源仓都已覆盖",
+                &mut LineCounts::new(),
+            );
             assert_eq!(rows[0].status, "pending");
             assert_eq!(
                 rows[27].status,
@@ -1558,7 +1851,10 @@ mod tests {
         item.evidence = vec![format!("order model.rs@{sha}:L22")];
         assert_eq!(assess(&scene, &summary, &[item]).rows[0].status, "pending");
         let mut counts = LineCounts::new();
-        assert_eq!(evidence(&scene, &summary, &mut counts)[0].status, "verified");
+        assert_eq!(
+            evidence(&scene, &summary, &mut counts)[0].status,
+            "verified"
+        );
         assert_eq!(
             evidence(&scene, &summary.replace(":L1", ":L99"), &mut counts)[0].status,
             "pending"
@@ -1581,21 +1877,56 @@ mod tests {
             git_stdout(path, &["init", "-b", "main"]).unwrap();
             std::fs::write(repo.join("order.rs"), "fn order() {}\n").unwrap();
             git_stdout(path, &["add", "order.rs"]).unwrap();
-            git_stdout(path, &["-c", "user.name=Doc", "-c", "user.email=doc@example.test",
-                "-c", "commit.gpgsign=false", "commit", "-m", "fixture"]).unwrap();
+            git_stdout(
+                path,
+                &[
+                    "-c",
+                    "user.name=Doc",
+                    "-c",
+                    "user.email=doc@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-m",
+                    "fixture",
+                ],
+            )
+            .unwrap();
             let sha = git_stdout(path, &["rev-parse", "HEAD"]).unwrap();
-            SceneSource { path: path.into(), sha, change_files: vec!["order.rs".into()], ..Default::default() }
+            SceneSource {
+                path: path.into(),
+                sha,
+                change_files: vec!["order.rs".into()],
+                ..Default::default()
+            }
         };
         let producer = initialize("producer");
         let consumer = initialize("consumer");
-        let citations = [format!("producer/order.rs@{}:L1", producer.sha),
-            format!("consumer/order.rs@{}:L1", consumer.sha)];
-        let summary = citations.iter().map(|raw| format!("- `{raw}`")).collect::<Vec<_>>().join("\n");
-        let brief = SceneBrief { workspace: root.to_string_lossy().into(), kind: "incremental".into(),
-            sources: vec![producer, consumer], ..Default::default() };
+        let citations = [
+            format!("producer/order.rs@{}:L1", producer.sha),
+            format!("consumer/order.rs@{}:L1", consumer.sha),
+        ];
+        let summary = citations
+            .iter()
+            .map(|raw| format!("- `{raw}`"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let brief = SceneBrief {
+            workspace: root.to_string_lossy().into(),
+            kind: "incremental".into(),
+            sources: vec![producer, consumer],
+            ..Default::default()
+        };
         let config = fixture_config("dispositions");
-        let mut run = new_run(config.clone(), Request { kind: Kind::Incremental,
-            baseline_mode: BaselineMode::Atlas, start_date: None, end_date: None });
+        let mut run = new_run(
+            config.clone(),
+            Request {
+                kind: Kind::Incremental,
+                baseline_mode: BaselineMode::Atlas,
+                start_date: None,
+                end_date: None,
+            },
+        );
         let daily = run.daily_log_path().unwrap();
         let docs = documents::DocumentState {
             changed: vec!["doc/deleted.md".into(), daily.clone()],
@@ -1603,19 +1934,31 @@ mod tests {
         };
         let check = |run: &Run, summary: &str| {
             check_run(&brief, run, summary, &docs, |path| {
-                if path == "doc/current.md" { Ok("## 状态流转\n状态说明\n".into()) } else { Err("不存在".into()) }
+                if path == "doc/current.md" {
+                    Ok("## 状态流转\n状态说明\n".into())
+                } else {
+                    Err("不存在".into())
+                }
             })
         };
         assert!(check(&run, &summary).issues.is_empty());
         run.capture_policy(&config, None);
         assert_eq!(check(&run, &summary).issues.len(), 2);
         run.research.findings.push(research::Finding {
-            topic: "订单状态".into(), impact: "business".into(), conclusion: "确认消费端映射".into(),
-            services: vec!["producer".into(), "consumer".into()], evidence: citations.to_vec(),
+            topic: "订单状态".into(),
+            impact: "business".into(),
+            conclusion: "确认消费端映射".into(),
+            services: vec!["producer".into(), "consumer".into()],
+            evidence: citations.to_vec(),
             ..Default::default()
         });
         assert!(!check(&run, "").issues.is_empty());
-        for path in ["doc/current.md", "doc/../outside.md", daily.as_str(), "doc/missing.md"] {
+        for path in [
+            "doc/current.md",
+            "doc/../outside.md",
+            daily.as_str(),
+            "doc/missing.md",
+        ] {
             let item = &mut run.research.findings[0];
             item.disposition = Some(research::Disposition::Updated);
             item.documents = vec![path.into()];
@@ -1632,9 +1975,13 @@ mod tests {
         assert!(check(&run, "").issues.is_empty());
         run.structured_quality = true;
         assert!(!check(&run, "").issues.is_empty());
-        run.research.findings[0].locations.push(research::DocumentLocation {
-            path: "doc/current.md".into(), start_line: 2, end_line: 3,
-        });
+        run.research.findings[0]
+            .locations
+            .push(research::DocumentLocation {
+                path: "doc/current.md".into(),
+                start_line: 2,
+                end_line: 3,
+            });
         assert!(!check(&run, "").issues.is_empty());
         run.research.findings[0].locations[0].end_line = 2;
         assert!(check(&run, "").issues.is_empty());
@@ -1692,7 +2039,14 @@ mod tests {
         let check = assess(&brief, "", &[finding.clone(), note]);
         assert_eq!(check.issues.len(), 1);
         assert!(check.issues[0].contains("service-10、service-11、service-12、service-13）"));
-        assert_eq!(check.rows.iter().filter(|row| row.status == "pending").count(), 4);
+        assert_eq!(
+            check
+                .rows
+                .iter()
+                .filter(|row| row.status == "pending")
+                .count(),
+            4
+        );
         assert_eq!(
             check
                 .rows
@@ -1712,11 +2066,18 @@ mod tests {
         let brief = SceneBrief {
             kind: "backfill".into(),
             workspace: "fixture".into(),
-            sources: ["api", "ui", "docs"].into_iter().map(|name| SceneSource {
-                path: format!("fixture/{name}"),
-                commits: if name != "ui" { vec!["pinned".into()] } else { Vec::new() },
-                ..Default::default()
-            }).collect(),
+            sources: ["api", "ui", "docs"]
+                .into_iter()
+                .map(|name| SceneSource {
+                    path: format!("fixture/{name}"),
+                    commits: if name != "ui" {
+                        vec!["pinned".into()]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         };
         let mut followup = research::Finding {
@@ -1727,7 +2088,14 @@ mod tests {
             ..Default::default()
         };
         let before = assess(&brief, "", &[followup.clone()]);
-        assert_eq!(before.issues.iter().filter(|issue| issue.contains(&followup.topic)).count(), 1);
+        assert_eq!(
+            before
+                .issues
+                .iter()
+                .filter(|issue| issue.contains(&followup.topic))
+                .count(),
+            1
+        );
         assert!(before.issues[0].contains("api、ui"));
         assert_eq!(before.rows[1].status, "unchanged");
         followup.impact = "note".into();

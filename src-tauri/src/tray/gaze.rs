@@ -175,10 +175,7 @@ fn probe<R: Runtime>(win: &tauri::WebviewWindow<R>) -> Option<Probe> {
         };
         let cx = cursor.x as f64;
         let cy = cursor.y as f64;
-        let hot = cx >= hit_left
-            && cx < hit_left + hit_w
-            && cy >= hit_top
-            && cy < hit_top + hit_h;
+        let hot = cx >= hit_left && cx < hit_left + hit_w && cy >= hit_top && cy < hit_top + hit_h;
         let hit_pos = if hot {
             (
                 ((cx - hit_left) / hit_w.max(1.0)).clamp(0.0, 1.0),

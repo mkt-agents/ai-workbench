@@ -160,7 +160,11 @@ fn parse_f64(v: &Value) -> f64 {
 /// 套餐 Credits 上游常是「个」量级（数十亿），展示换算成「亿」。
 fn scale_credits(used: f64, limit: f64) -> (f64, f64, &'static str) {
     if limit >= 1_000_000.0 {
-        (used / 100_000_000.0, limit / 100_000_000.0, "本月 Credits（亿）")
+        (
+            used / 100_000_000.0,
+            limit / 100_000_000.0,
+            "本月 Credits（亿）",
+        )
     } else {
         (used, limit, "本月 Credits")
     }
@@ -173,7 +177,8 @@ fn usage_items(root: &Value) -> Option<&Vec<Value>> {
 }
 
 pub fn parse_platform_usage(body: &str) -> Result<(Option<String>, Vec<MimoWindow>), String> {
-    let root: Value = serde_json::from_str(body).map_err(|_| "用量响应不是合法 JSON".to_string())?;
+    let root: Value =
+        serde_json::from_str(body).map_err(|_| "用量响应不是合法 JSON".to_string())?;
     if let Some(code) = root.get("code").and_then(|c| c.as_i64()) {
         if code == 401 {
             return Err(SESSION_EXPIRED.to_string());
@@ -196,7 +201,10 @@ pub fn parse_platform_usage(body: &str) -> Result<(Option<String>, Vec<MimoWindo
         if limit_raw <= 0.0 {
             continue;
         }
-        let (used, limit, label) = if matches!(name, "plan_total_token" | "month_total_token" | "tokens_monthly") {
+        let (used, limit, label) = if matches!(
+            name,
+            "plan_total_token" | "month_total_token" | "tokens_monthly"
+        ) {
             scale_credits(used_raw, limit_raw)
         } else {
             (used_raw, limit_raw, name)
@@ -220,8 +228,12 @@ pub fn parse_platform_usage(body: &str) -> Result<(Option<String>, Vec<MimoWindo
 }
 
 #[allow(clippy::type_complexity)] // (套餐名, 余额列表, 窗口列表)：解析结果直接摊给调用方
-pub fn parse_balance(body: &str, mode: MimoMode) -> Result<(Option<String>, Vec<MimoBalance>, Vec<MimoWindow>), String> {
-    let root: Value = serde_json::from_str(body).map_err(|_| "余额响应不是合法 JSON".to_string())?;
+pub fn parse_balance(
+    body: &str,
+    mode: MimoMode,
+) -> Result<(Option<String>, Vec<MimoBalance>, Vec<MimoWindow>), String> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|_| "余额响应不是合法 JSON".to_string())?;
     if let Some(code) = root.get("code").and_then(|c| c.as_i64()) {
         if code != 0 {
             let msg = root
@@ -250,7 +262,9 @@ pub fn parse_balance(body: &str, mode: MimoMode) -> Result<(Option<String>, Vec<
     let mut windows = Vec::new();
     let mut balances = Vec::new();
 
-    let tok_bal = data.get("token_balance").or_else(|| data.get("tokenBalance"));
+    let tok_bal = data
+        .get("token_balance")
+        .or_else(|| data.get("tokenBalance"));
     let tok_lim = data.get("token_limit").or_else(|| data.get("tokenLimit"));
     if let (Some(bal), Some(lim)) = (tok_bal, tok_lim) {
         let remaining = parse_f64(bal);
@@ -274,7 +288,9 @@ pub fn parse_balance(body: &str, mode: MimoMode) -> Result<(Option<String>, Vec<
     ] {
         if let Some(v) = data.get(key).or_else(|| data.get(alt)) {
             let amount = parse_f64(v);
-            if (amount > 0.0 || key == "balance") && !balances.iter().any(|b: &MimoBalance| b.label == label) {
+            if (amount > 0.0 || key == "balance")
+                && !balances.iter().any(|b: &MimoBalance| b.label == label)
+            {
                 balances.push(MimoBalance {
                     label: label.to_string(),
                     amount,
@@ -326,12 +342,17 @@ pub fn normalize_cookie_header(raw: &str) -> Result<String, String> {
         }
     }
     // 个别抓包只有 serviceToken：映射成当前平台的服务票据。
-    if !pairs.iter().any(|(n, _)| n == "mimo-mi-st_serviceToken" || n == "api-platform_serviceToken") {
+    if !pairs
+        .iter()
+        .any(|(n, _)| n == "mimo-mi-st_serviceToken" || n == "api-platform_serviceToken")
+    {
         if let Some((_, v)) = pairs.iter().find(|(n, _)| n == "serviceToken") {
             pairs.push(("mimo-mi-st_serviceToken".to_string(), v.clone()));
         }
     }
-    let has_token = pairs.iter().any(|(n, _)| n == "mimo-mi-st_serviceToken" || n == "api-platform_serviceToken");
+    let has_token = pairs
+        .iter()
+        .any(|(n, _)| n == "mimo-mi-st_serviceToken" || n == "api-platform_serviceToken");
     let has_user = pairs.iter().any(|(n, _)| n == "userId");
     if !has_token || !has_user {
         return Err("Cookie 需包含 mimo-mi-st_serviceToken（兼容旧版 api-platform_serviceToken）与 userId，请从开放平台用量请求里复制完整 Cookie".to_string());
@@ -386,8 +407,15 @@ fn ensure_same_user(subject: Option<&str>, cookie: &str) -> Result<(), String> {
     }
 }
 
-async fn get_json_key(client: &reqwest::Client, url: &str, key: &str) -> Result<(u16, String), String> {
-    for (name, value) in [("api-key", key.to_string()), ("Authorization", format!("Bearer {key}"))] {
+async fn get_json_key(
+    client: &reqwest::Client,
+    url: &str,
+    key: &str,
+) -> Result<(u16, String), String> {
+    for (name, value) in [
+        ("api-key", key.to_string()),
+        ("Authorization", format!("Bearer {key}")),
+    ] {
         let resp = client
             .get(url)
             .header(name, &value)
@@ -407,7 +435,11 @@ async fn get_json_key(client: &reqwest::Client, url: &str, key: &str) -> Result<
     Ok((401, String::new()))
 }
 
-async fn get_json_cookie(client: &reqwest::Client, url: &str, cookie: &str) -> Result<(u16, String), String> {
+async fn get_json_cookie(
+    client: &reqwest::Client,
+    url: &str,
+    cookie: &str,
+) -> Result<(u16, String), String> {
     let resp = client
         .get(url)
         .header("Cookie", cookie)
@@ -416,7 +448,10 @@ async fn get_json_cookie(client: &reqwest::Client, url: &str, cookie: &str) -> R
         .send()
         .await
         .map_err(|e| crate::config::friendly_http_error(e, "请求失败"))?;
-    Ok((resp.status().as_u16(), resp.text().await.unwrap_or_default()))
+    Ok((
+        resp.status().as_u16(),
+        resp.text().await.unwrap_or_default(),
+    ))
 }
 
 /// 解析 `currentPeriodEnd`：如 `2026-05-04 23:59 UTC` / RFC3339 / 日期。
@@ -475,7 +510,10 @@ fn parse_plan_detail(body: &str) -> Option<PlanDetail> {
         .or_else(|| data.get("current_period_end"))
         .and_then(|v| v.as_str())
         .and_then(parse_period_end_ms);
-    let expired = data.get("expired").and_then(|v| v.as_bool()).unwrap_or(false);
+    let expired = data
+        .get("expired")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     Some(PlanDetail {
         plan,
         period_end_ms,
@@ -491,7 +529,10 @@ struct CookieFetch {
     expired: bool,
 }
 
-async fn fetch_usage_with_cookie(client: &reqwest::Client, cookie: &str) -> Result<CookieFetch, String> {
+async fn fetch_usage_with_cookie(
+    client: &reqwest::Client,
+    cookie: &str,
+) -> Result<CookieFetch, String> {
     let cookie = normalize_cookie_header(cookie)?;
     let (status, text) = get_json_cookie(client, PLATFORM_USAGE, &cookie).await?;
     if status == 401 || status == 403 {
@@ -503,7 +544,9 @@ async fn fetch_usage_with_cookie(client: &reqwest::Client, cookie: &str) -> Resu
     let (mut plan, windows) = parse_platform_usage(&text)?;
 
     let mut balances = Vec::new();
-    if let Ok((st, body)) = get_json_cookie(client, &format!("{PLATFORM_API}/balance"), &cookie).await {
+    if let Ok((st, body)) =
+        get_json_cookie(client, &format!("{PLATFORM_API}/balance"), &cookie).await
+    {
         if (200..300).contains(&st) {
             if let Ok((_, b, _)) = parse_balance(&body, MimoMode::TokenPlan) {
                 balances = b;
@@ -513,7 +556,9 @@ async fn fetch_usage_with_cookie(client: &reqwest::Client, cookie: &str) -> Resu
 
     let mut period_end_ms = None;
     let mut expired = false;
-    if let Ok((st, body)) = get_json_cookie(client, &format!("{PLATFORM_API}/tokenPlan/detail"), &cookie).await {
+    if let Ok((st, body)) =
+        get_json_cookie(client, &format!("{PLATFORM_API}/tokenPlan/detail"), &cookie).await
+    {
         if (200..300).contains(&st) {
             if let Some(detail) = parse_plan_detail(&body) {
                 if detail.plan.is_some() {
@@ -534,7 +579,10 @@ async fn fetch_usage_with_cookie(client: &reqwest::Client, cookie: &str) -> Resu
     })
 }
 
-async fn detect_token_plan_base(client: &reqwest::Client, key: &str) -> Result<Option<&'static str>, String> {
+async fn detect_token_plan_base(
+    client: &reqwest::Client,
+    key: &str,
+) -> Result<Option<&'static str>, String> {
     for base in [TOKEN_PLAN_CN, TOKEN_PLAN_SGP, TOKEN_PLAN_AMS] {
         let (status, _) = get_json_key(client, &format!("{base}/models"), key).await?;
         if status == 200 {
@@ -554,7 +602,11 @@ struct FetchOk {
     message: Option<String>,
 }
 
-async fn fetch_quota(client: &reqwest::Client, key: &str, session_cookie: &str) -> Result<FetchOk, String> {
+async fn fetch_quota(
+    client: &reqwest::Client,
+    key: &str,
+    session_cookie: &str,
+) -> Result<FetchOk, String> {
     if key.trim().is_empty() {
         if session_cookie.trim().is_empty() {
             return Err(SESSION_EXPIRED.to_string());
@@ -645,7 +697,11 @@ async fn fetch_quota(client: &reqwest::Client, key: &str, session_cookie: &str) 
     })
 }
 
-async fn save_session_cookie(conn: Arc<std::sync::Mutex<rusqlite::Connection>>, id: i64, cookie: String) -> Result<(), String> {
+async fn save_session_cookie(
+    conn: Arc<std::sync::Mutex<rusqlite::Connection>>,
+    id: i64,
+    cookie: String,
+) -> Result<(), String> {
     with_db(conn, move |c| {
         c.execute(
             "UPDATE quota_accounts SET refresh_token = ?1, updated_at = ?2 WHERE id = ?3 AND provider = ?4",
@@ -657,11 +713,17 @@ async fn save_session_cookie(conn: Arc<std::sync::Mutex<rusqlite::Connection>>, 
     .await
 }
 
-async fn clear_session_cookie(conn: Arc<std::sync::Mutex<rusqlite::Connection>>, id: i64) -> Result<(), String> {
+async fn clear_session_cookie(
+    conn: Arc<std::sync::Mutex<rusqlite::Connection>>,
+    id: i64,
+) -> Result<(), String> {
     save_session_cookie(conn, id, String::new()).await
 }
 
-async fn account_subject(conn: Arc<std::sync::Mutex<rusqlite::Connection>>, id: i64) -> Option<String> {
+async fn account_subject(
+    conn: Arc<std::sync::Mutex<rusqlite::Connection>>,
+    id: i64,
+) -> Option<String> {
     with_db(conn, move |c| {
         c.query_row(
             "SELECT subject FROM quota_accounts WHERE id = ?1 AND provider = ?2",
@@ -676,7 +738,10 @@ async fn account_subject(conn: Arc<std::sync::Mutex<rusqlite::Connection>>, id: 
 
 /// 先查一次额度 / 校验 Key，通过才入库。
 #[tauri::command]
-pub async fn mimo_add_key(state: tauri::State<'_, DbState>, api_key: String) -> Result<QuotaAccountDto, String> {
+pub async fn mimo_add_key(
+    state: tauri::State<'_, DbState>,
+    api_key: String,
+) -> Result<QuotaAccountDto, String> {
     let key = api_key.trim().to_string();
     if key.is_empty() {
         return Err("请填写 API Key".to_string());
@@ -684,7 +749,15 @@ pub async fn mimo_add_key(state: tauri::State<'_, DbState>, api_key: String) -> 
     fetch_quota(&http_client()?, &key, "").await?;
     let masked = mask_api_key(&key);
     with_db(Arc::clone(&state.conn), move |c| {
-        let id = upsert_account(c, Provider::Mimo, &masked, Some(&masked), &key, "", now_unix())?;
+        let id = upsert_account(
+            c,
+            Provider::Mimo,
+            &masked,
+            Some(&masked),
+            &key,
+            "",
+            now_unix(),
+        )?;
         crate::quota_accounts::list_accounts(c, Some(Provider::Mimo))?
             .into_iter()
             .find(|a| a.id == id)
@@ -706,7 +779,9 @@ pub async fn mimo_set_cookie(
     let c = fetch_usage_with_cookie(&client, &cookie).await?;
     let full = persistable_cookie_header(&cookie)?;
     save_session_cookie(Arc::clone(&state.conn), id, full).await?;
-    let stored = token_for(Arc::clone(&state.conn), id, Provider::Mimo).await.ok();
+    let stored = token_for(Arc::clone(&state.conn), id, Provider::Mimo)
+        .await
+        .ok();
     Ok(MimoQuotaDto::ok(
         id,
         stored.as_ref().and_then(|s| s.label.clone()),
@@ -737,7 +812,11 @@ fn dto_from_fetch(id: i64, label: Option<String>, has_session: bool, ok: FetchOk
 }
 
 #[tauri::command]
-pub async fn mimo_quota_fetch(app: AppHandle, state: tauri::State<'_, DbState>, id: i64) -> Result<MimoQuotaDto, String> {
+pub async fn mimo_quota_fetch(
+    app: AppHandle,
+    state: tauri::State<'_, DbState>,
+    id: i64,
+) -> Result<MimoQuotaDto, String> {
     let stored = match token_for(Arc::clone(&state.conn), id, Provider::Mimo).await {
         Ok(t) => t,
         Err(m) => return Ok(MimoQuotaDto::err(id, None, false, m)),
@@ -748,7 +827,16 @@ pub async fn mimo_quota_fetch(app: AppHandle, state: tauri::State<'_, DbState>, 
         Err(m) if m == SESSION_EXPIRED => {
             let subject = account_subject(Arc::clone(&state.conn), id).await;
             let stale = service_token(&stored.refresh_token);
-            match silent_renew(&app, Arc::clone(&state.conn), id, stored.label.clone(), subject, stale).await {
+            match silent_renew(
+                &app,
+                Arc::clone(&state.conn),
+                id,
+                stored.label.clone(),
+                subject,
+                stale,
+            )
+            .await
+            {
                 Ok(dto) => Ok(dto),
                 Err(_) => {
                     let _ = clear_session_cookie(Arc::clone(&state.conn), id).await;
@@ -810,7 +898,10 @@ fn domain_matches(host: &str, cookie_domain: &str) -> bool {
     !d.is_empty() && (h == d || h.ends_with(&format!(".{d}")))
 }
 
-fn join_platform_cookies(_host: &str, cookies: &[(String, String, String)]) -> (String, Vec<String>) {
+fn join_platform_cookies(
+    _host: &str,
+    cookies: &[(String, String, String)],
+) -> (String, Vec<String>) {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for (name, value, domain) in cookies {
         if name.is_empty() || value.is_empty() {
@@ -842,26 +933,28 @@ async fn capture_window_cookies(app: &AppHandle, label: &str) -> Result<MimoCook
     let label = label.to_string();
     // (页面地址, host, cookie 三元组)：上层拿这三样拼 Cookie 头
     #[allow(clippy::type_complexity)]
-    let (page_url, host, cookies) = tokio::task::spawn_blocking(move || -> Result<(String, String, Vec<(String, String, String)>), String> {
-        let win = handle
-            .get_webview_window(&label)
-            .ok_or_else(|| format!("窗口 {label} 已关闭"))?;
-        let url = win.url().map_err(|e| e.to_string())?;
-        let host = url.host_str().unwrap_or_default().to_string();
-        let cookies = win
-            .cookies()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|c| {
-                (
-                    c.name().to_string(),
-                    c.value().to_string(),
-                    c.domain().unwrap_or_default().to_string(),
-                )
-            })
-            .collect();
-        Ok((url.to_string(), host, cookies))
-    })
+    let (page_url, host, cookies) = tokio::task::spawn_blocking(
+        move || -> Result<(String, String, Vec<(String, String, String)>), String> {
+            let win = handle
+                .get_webview_window(&label)
+                .ok_or_else(|| format!("窗口 {label} 已关闭"))?;
+            let url = win.url().map_err(|e| e.to_string())?;
+            let host = url.host_str().unwrap_or_default().to_string();
+            let cookies = win
+                .cookies()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|c| {
+                    (
+                        c.name().to_string(),
+                        c.value().to_string(),
+                        c.domain().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect();
+            Ok((url.to_string(), host, cookies))
+        },
+    )
     .await
     .map_err(|e| e.to_string())??;
 
@@ -898,7 +991,9 @@ fn close_labeled_window(app: &AppHandle, label: &str) {
 async fn ensure_renew_window(app: &AppHandle) -> Result<(), String> {
     let parsed = Url::parse(LOGIN_ENTRY).map_err(|e| format!("登录 URL 非法: {e}"))?;
     if let Some(existing) = app.get_webview_window(RENEW_LABEL) {
-        existing.navigate(parsed).map_err(|e| format!("续期窗跳转失败: {e}"))?;
+        existing
+            .navigate(parsed)
+            .map_err(|e| format!("续期窗跳转失败: {e}"))?;
         return Ok(());
     }
     WebviewWindowBuilder::new(app, RENEW_LABEL, WebviewUrl::External(parsed))
@@ -936,8 +1031,14 @@ async fn silent_renew(
     // 若用户登录窗还开着，优先直接抓它（已登录态）。
     if let Ok(capture) = capture_window_cookies(app, WINDOW_LABEL).await {
         if capture.ready && fresh(&capture.cookie_header) {
-            if let Ok(dto) =
-                bind_captured_cookie(conn.clone(), id, label.clone(), subject.as_deref(), &capture.cookie_header).await
+            if let Ok(dto) = bind_captured_cookie(
+                conn.clone(),
+                id,
+                label.clone(),
+                subject.as_deref(),
+                &capture.cookie_header,
+            )
+            .await
             {
                 return Ok(dto);
             }
@@ -970,7 +1071,15 @@ async fn silent_renew(
             last_err = "续期窗尚未拿到新的 serviceToken".to_string();
             continue;
         }
-        match bind_captured_cookie(conn.clone(), id, label.clone(), subject.as_deref(), &capture.cookie_header).await {
+        match bind_captured_cookie(
+            conn.clone(),
+            id,
+            label.clone(),
+            subject.as_deref(),
+            &capture.cookie_header,
+        )
+        .await
+        {
             Ok(dto) => {
                 close_labeled_window(app, RENEW_LABEL);
                 return Ok(dto);
@@ -1047,11 +1156,20 @@ pub async fn mimo_poll_login(
             id
         }
         None => {
-            let uid = cookie_value(&full, "userId").ok_or_else(|| "登录 Cookie 缺少 userId".to_string())?;
+            let uid = cookie_value(&full, "userId")
+                .ok_or_else(|| "登录 Cookie 缺少 userId".to_string())?;
             let subject = session_subject(&uid);
             let label = format!("小米 ID {uid}");
             with_db(Arc::clone(&state.conn), move |c| {
-                upsert_account(c, Provider::Mimo, &subject, Some(&label), "", &full, now_unix())
+                upsert_account(
+                    c,
+                    Provider::Mimo,
+                    &subject,
+                    Some(&label),
+                    "",
+                    &full,
+                    now_unix(),
+                )
             })
             .await?
         }
@@ -1105,16 +1223,26 @@ mod tests {
     fn generic_cookie_token_is_mapped_to_current_platform_session() {
         let normalized = normalize_cookie_header("serviceToken=current; userId=42").unwrap();
         assert!(normalized.contains("mimo-mi-st_serviceToken=current"));
-        assert!(!normalized.split("; ").any(|pair| pair.starts_with("serviceToken=")));
+        assert!(!normalized
+            .split("; ")
+            .any(|pair| pair.starts_with("serviceToken=")));
     }
 
     #[test]
     fn passport_capture_includes_migrated_platform_cookie_domain() {
         let cookies = vec![
-            ("mimo-mi-st_serviceToken".into(), "current".into(), ".mi.com".into()),
+            (
+                "mimo-mi-st_serviceToken".into(),
+                "current".into(),
+                ".mi.com".into(),
+            ),
             ("userId".into(), "42".into(), "mimo.mi.com".into()),
             ("passToken".into(), "passport".into(), ".xiaomi.com".into()),
-            ("api-platform_ph".into(), "legacy".into(), ".xiaomimimo.com".into()),
+            (
+                "api-platform_ph".into(),
+                "legacy".into(),
+                ".xiaomimimo.com".into(),
+            ),
         ];
         let (header, _) = join_platform_cookies(PASSPORT_HOST, &cookies);
         assert!(normalize_cookie_header(&header).is_ok());
@@ -1126,9 +1254,17 @@ mod tests {
     fn platform_capture_rejects_domains_that_only_contain_xiaomi() {
         let cookies = vec![
             ("userId".into(), "42".into(), "mimo.mi.com".into()),
-            ("mimo-mi-st_serviceToken".into(), "current".into(), "mimo.mi.com".into()),
+            (
+                "mimo-mi-st_serviceToken".into(),
+                "current".into(),
+                "mimo.mi.com".into(),
+            ),
             ("userId".into(), "wrong".into(), "xiaomi.example.com".into()),
-            ("unrelated".into(), "secret".into(), "fake-xiaomimimo.com".into()),
+            (
+                "unrelated".into(),
+                "secret".into(),
+                "fake-xiaomimimo.com".into(),
+            ),
         ];
         let (header, _) = join_platform_cookies("mimo.mi.com", &cookies);
         assert_eq!(cookie_value(&header, "userId").as_deref(), Some("42"));
@@ -1149,15 +1285,24 @@ mod tests {
                 assert!(count > 0, "request ended before headers");
                 request.extend_from_slice(&buf[..count]);
             }
-            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
             String::from_utf8(request).unwrap().to_ascii_lowercase()
         });
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
         let (status, _) = get_json_cookie(
             &client,
             &format!("http://{addr}/platform/api/v1/tokenPlan/usage"),
             "mimo-mi-st_serviceToken=current; userId=42",
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         assert_eq!(status, 200);
         let request = server.await.unwrap();
         assert!(request.contains("\r\nreferer: https://mimo.mi.com/platform/\r\n"));
@@ -1170,17 +1315,29 @@ mod tests {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15))
-            .build().unwrap();
+            .build()
+            .unwrap();
         let response = client.get(LOGIN_ENTRY).send().await.unwrap();
         assert_eq!(response.status().as_u16(), 302);
-        let location = Url::parse(response.headers().get("location").unwrap().to_str().unwrap()).unwrap();
+        let location = Url::parse(
+            response
+                .headers()
+                .get("location")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(location.host_str(), Some("account.xiaomi.com"));
         let params: std::collections::HashMap<_, _> = location.query_pairs().collect();
         assert_eq!(params.get("sid").map(|v| v.as_ref()), Some("mimo-mi-st"));
         let callback = Url::parse(params.get("callback").unwrap()).unwrap();
         assert_eq!(callback.host_str(), Some("mimo.mi.com"));
         let callback_params: std::collections::HashMap<_, _> = callback.query_pairs().collect();
-        assert_eq!(callback_params.get("followup").map(|v| v.as_ref()), Some("https://mimo.mi.com/platform/console/plan-manage"));
+        assert_eq!(
+            callback_params.get("followup").map(|v| v.as_ref()),
+            Some("https://mimo.mi.com/platform/console/plan-manage")
+        );
     }
 
     #[tokio::test]
@@ -1189,8 +1346,13 @@ mod tests {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15))
-            .build().unwrap();
-        for endpoint in [PLATFORM_USAGE.to_string(), format!("{PLATFORM_API}/balance"), format!("{PLATFORM_API}/tokenPlan/detail")] {
+            .build()
+            .unwrap();
+        for endpoint in [
+            PLATFORM_USAGE.to_string(),
+            format!("{PLATFORM_API}/balance"),
+            format!("{PLATFORM_API}/tokenPlan/detail"),
+        ] {
             let response = client.get(&endpoint).send().await.unwrap();
             assert_eq!(response.status().as_u16(), 401, "quota endpoint {endpoint}");
         }
@@ -1238,7 +1400,10 @@ mod tests {
         assert_eq!(cookie_value(raw, "userId").as_deref(), Some("1"));
         assert_eq!(service_token(raw).as_deref(), Some("new"));
         assert_eq!(cookie_value(raw, "x"), None);
-        assert_eq!(service_token("serviceToken=st; userId=2").as_deref(), Some("st"));
+        assert_eq!(
+            service_token("serviceToken=st; userId=2").as_deref(),
+            Some("st")
+        );
     }
 
     #[test]
@@ -1257,8 +1422,12 @@ mod tests {
 
     #[test]
     fn passport_page_detection() {
-        assert!(on_passport("https://account.xiaomi.com/fe/service/login/password?sid=api-platform"));
-        assert!(!on_passport("https://platform.xiaomimimo.com/console/plan-manage"));
+        assert!(on_passport(
+            "https://account.xiaomi.com/fe/service/login/password?sid=api-platform"
+        ));
+        assert!(!on_passport(
+            "https://platform.xiaomimimo.com/console/plan-manage"
+        ));
         assert!(!on_passport("not a url"));
     }
 
@@ -1286,7 +1455,8 @@ mod tests {
 
     #[test]
     fn parse_balance_reads_cny_and_tokens() {
-        let body = r#"{ "data": { "balance": "12.5", "granted_balance": "1.0", "plan_name": "PAYG" } }"#;
+        let body =
+            r#"{ "data": { "balance": "12.5", "granted_balance": "1.0", "plan_name": "PAYG" } }"#;
         let (plan, balances, windows) = parse_balance(body, MimoMode::Payg).unwrap();
         assert_eq!(plan.as_deref(), Some("PAYG"));
         assert!(windows.is_empty());
@@ -1303,11 +1473,13 @@ mod tests {
     fn parse_period_end_utc_string() {
         // 官方：有效期至 2026-11-07 23:59:59 (UTC)；API 常给到分钟
         let ms = parse_period_end_ms("2026-11-07 23:59 UTC").unwrap();
-        assert_eq!(ms, chrono::DateTime::parse_from_rfc3339("2026-11-07T23:59:59Z").unwrap().timestamp_millis());
         assert_eq!(
-            parse_period_end_ms("2026-11-07 23:59:59 UTC"),
-            Some(ms)
+            ms,
+            chrono::DateTime::parse_from_rfc3339("2026-11-07T23:59:59Z")
+                .unwrap()
+                .timestamp_millis()
         );
+        assert_eq!(parse_period_end_ms("2026-11-07 23:59:59 UTC"), Some(ms));
         let d = parse_plan_detail(
             r#"{"code":0,"data":{"planCode":"Standard","currentPeriodEnd":"2026-11-07 23:59 UTC","expired":false}}"#,
         )

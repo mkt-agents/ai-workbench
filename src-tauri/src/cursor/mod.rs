@@ -1,19 +1,19 @@
+use crate::config::{
+    CURSOR_SOFT_QUIT_TIMEOUT_MS, CURSOR_STOP_SETTLE_MS, CURSOR_STOP_WAIT_TIMEOUT_MS,
+    DIR_REMOVE_RETRY_INTERVAL_MS, DIR_SIZE_SCAN_MAX_ENTRIES, DIR_SIZE_SCAN_TIMEOUT_MS,
+    FILE_COPY_MAX_RETRIES, FILE_COPY_RETRY_INTERVAL_MS, MAX_LIVE_DB_COPY_BYTES,
+};
+use base64::Engine;
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use base64::Engine;
-use rusqlite::{Connection, OpenFlags};
-use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 use url::Url;
-use crate::config::{
-    CURSOR_SOFT_QUIT_TIMEOUT_MS, CURSOR_STOP_SETTLE_MS, CURSOR_STOP_WAIT_TIMEOUT_MS,
-    DIR_REMOVE_RETRY_INTERVAL_MS, DIR_SIZE_SCAN_MAX_ENTRIES, DIR_SIZE_SCAN_TIMEOUT_MS,
-    FILE_COPY_MAX_RETRIES, FILE_COPY_RETRY_INTERVAL_MS, MAX_LIVE_DB_COPY_BYTES,
-};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -134,17 +134,12 @@ const ERR_INVALID_ACCOUNT_ID: &str = "[INVALID_ACCOUNT_ID]";
 /// files. Using one of these as an account id silently discards all data
 /// written for that account (e.g. "NUL" → the null device).
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL",
-    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 fn is_windows_reserved_name(name: &str) -> bool {
-    let base = name
-        .split('.')
-        .next()
-        .unwrap_or(name)
-        .to_ascii_uppercase();
+    let base = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
     WINDOWS_RESERVED_NAMES.iter().any(|r| *r == base)
 }
 
@@ -155,7 +150,9 @@ fn validate_account_id(account_id: &str) -> Result<(), String> {
         || account_id.contains('\\')
         || account_id.contains(':')
     {
-        return Err(format!("{ERR_INVALID_ACCOUNT_ID} 账号 ID 包含非法字符或为空"));
+        return Err(format!(
+            "{ERR_INVALID_ACCOUNT_ID} 账号 ID 包含非法字符或为空"
+        ));
     }
     #[cfg(windows)]
     {
@@ -173,8 +170,7 @@ fn validate_account_id(account_id: &str) -> Result<(), String> {
 /// probe turns "never captured" into a phantom snapshot slot.
 fn backup_dir_path(account_id: &str) -> Result<PathBuf, String> {
     validate_account_id(account_id)?;
-    let appdata = std::env::var("APPDATA")
-        .map_err(|_| "Failed to resolve APPDATA".to_string())?;
+    let appdata = std::env::var("APPDATA").map_err(|_| "Failed to resolve APPDATA".to_string())?;
     Ok(Path::new(&appdata)
         .join("com.ai-workbench.app")
         .join("cursor-backups")
@@ -201,7 +197,9 @@ fn cursor_profile_dir(account_id: &str) -> Result<PathBuf, String> {
 /// Legacy `cursor-shared` layer path. Not created on read: after the
 /// single-source migration it is deleted and must stay deleted.
 fn cursor_shared_dir() -> PathBuf {
-    app_data_dir().map(|d| d.join("cursor-shared")).unwrap_or_default()
+    app_data_dir()
+        .map(|d| d.join("cursor-shared"))
+        .unwrap_or_default()
 }
 
 #[cfg(windows)]
@@ -393,8 +391,7 @@ fn ensure_dir_junction(link: &Path, target: &Path) -> Result<(), String> {
     if link.exists() {
         return Ok(());
     }
-    std::os::unix::fs::symlink(target, link)
-        .map_err(|e| format!("创建符号链接失败: {}", e))
+    std::os::unix::fs::symlink(target, link).map_err(|e| format!("创建符号链接失败: {}", e))
 }
 
 #[cfg(not(windows))]
@@ -409,8 +406,7 @@ fn ensure_file_link(link: &Path, target: &Path) -> Result<(), String> {
         remove_path_for_link(link)?;
     }
     if target.exists() && !link.exists() {
-        std::os::unix::fs::symlink(target, link)
-            .map_err(|e| format!("创建符号链接失败: {}", e))?;
+        std::os::unix::fs::symlink(target, link).map_err(|e| format!("创建符号链接失败: {}", e))?;
     }
     Ok(())
 }
@@ -469,7 +465,10 @@ fn save_profile_auth_snapshot(account_id: &str, profile: &Path) {
 /// across via `copy_composer_tables` and the login via `auth.json`. Copying a
 /// foreign `-wal`/`-shm` sidecar next to the default DB would have SQLite
 /// apply a WAL from another database — corruption, not just staleness.
-fn merge_global_storage_excluding_login_db(profile_user: &Path, default_user: &Path) -> Result<(), String> {
+fn merge_global_storage_excluding_login_db(
+    profile_user: &Path,
+    default_user: &Path,
+) -> Result<(), String> {
     let src = profile_user.join("globalStorage");
     let dst = default_user.join("globalStorage");
     if !src.is_dir() || is_reparse_point(&src) {
@@ -628,7 +627,9 @@ pub fn ensure_shared_workspace_migration() -> Result<(), String> {
 
     let profiles_root = profiles_root_dir()?;
     if profiles_root.exists() && !is_cursor_process_running() {
-        for entry in fs::read_dir(&profiles_root).map_err(|e| format!("读取 profiles 失败: {}", e))? {
+        for entry in
+            fs::read_dir(&profiles_root).map_err(|e| format!("读取 profiles 失败: {}", e))?
+        {
             let entry = entry.map_err(|e| format!("读取 profile 项失败: {}", e))?;
             if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 continue;
@@ -796,10 +797,7 @@ fn jwt_exp_unix(token: &str) -> Option<i64> {
 
 fn token_expiry_warning(token: &str) -> Option<String> {
     let exp = jwt_exp_unix(token)?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
     let left = exp - now;
     if left <= 0 {
         Some("token 已过期，请重新登录并捕获".to_string())
@@ -827,7 +825,12 @@ fn copy_file_retry(src: &Path, dst: &Path) -> Result<(), String> {
             }
         }
     }
-    Err(format!("复制失败 {} -> {}: {}", src.display(), dst.display(), last_err))
+    Err(format!(
+        "复制失败 {} -> {}: {}",
+        src.display(),
+        dst.display(),
+        last_err
+    ))
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
@@ -837,7 +840,9 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("Failed to create dir: {}", e))?;
     for entry in fs::read_dir(src).map_err(|e| format!("Failed to read dir: {}", e))? {
         let entry = entry.map_err(|e| format!("Failed to read entry: {}", e))?;
-        let file_type = entry.file_type().map_err(|e| format!("Failed to get file type: {}", e))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("Failed to get file type: {}", e))?;
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
         if file_type.is_dir() {
@@ -933,8 +938,7 @@ fn wait_until_cursor_stopped(timeout_ms: u64) -> Result<(), String> {
 }
 
 fn app_data_dir() -> Result<PathBuf, String> {
-    let appdata = std::env::var("APPDATA")
-        .map_err(|_| "Failed to resolve APPDATA".to_string())?;
+    let appdata = std::env::var("APPDATA").map_err(|_| "Failed to resolve APPDATA".to_string())?;
     let dir = Path::new(&appdata).join("com.ai-workbench.app");
     fs::create_dir_all(&dir).map_err(|e| format!("Failed to create app data dir: {}", e))?;
     Ok(dir)
@@ -1024,8 +1028,18 @@ Get-ItemProperty $keys -ErrorAction SilentlyContinue |
 fn cursor_exe_default_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        candidates.push(PathBuf::from(&local).join("Programs").join("cursor").join("Cursor.exe"));
-        candidates.push(PathBuf::from(&local).join("Programs").join("Cursor").join("Cursor.exe"));
+        candidates.push(
+            PathBuf::from(&local)
+                .join("Programs")
+                .join("cursor")
+                .join("Cursor.exe"),
+        );
+        candidates.push(
+            PathBuf::from(&local)
+                .join("Programs")
+                .join("Cursor")
+                .join("Cursor.exe"),
+        );
     }
     if let Ok(pf) = std::env::var("ProgramFiles") {
         candidates.push(PathBuf::from(&pf).join("Cursor").join("Cursor.exe"));
@@ -1035,7 +1049,12 @@ fn cursor_exe_default_candidates() -> Vec<PathBuf> {
     }
     // Custom install paths seen in the wild
     for drive in ["C:", "D:", "E:"] {
-        for sub in ["d_app\\cursor", "apps\\cursor", "Program Files\\Cursor", "cursor"] {
+        for sub in [
+            "d_app\\cursor",
+            "apps\\cursor",
+            "Program Files\\Cursor",
+            "cursor",
+        ] {
             candidates.push(PathBuf::from(format!("{}\\{}\\Cursor.exe", drive, sub)));
         }
     }
@@ -1220,7 +1239,7 @@ fn src_has_table(conn: &Connection, alias: &str, table: &str) -> bool {
         |r| r.get::<_, i64>(0),
     )
     .unwrap_or(0)
-    > 0
+        > 0
 }
 
 /// Stream composerHeaders src→dst in one SQL statement. Upsert keyed on
@@ -1312,7 +1331,8 @@ fn copy_composer_tables(src_db: &Path, dst_db: &Path) -> Result<(), String> {
 /// below a real session DB. Opening normally with `query_only` takes only read
 /// locks, so nothing can be written.
 fn open_state_db_for_read(path: &Path) -> Result<Connection, String> {
-    let conn = Connection::open(path).map_err(|e| format!("打开数据库失败 {}: {}", path.display(), e))?;
+    let conn =
+        Connection::open(path).map_err(|e| format!("打开数据库失败 {}: {}", path.display(), e))?;
     conn.execute_batch("PRAGMA busy_timeout=8000; PRAGMA query_only=ON;")
         .map_err(|e| format!("初始化只读连接失败: {}", e))?;
     Ok(conn)
@@ -1364,11 +1384,8 @@ fn backup_cursor_data_from_root(account_id: &str, data_root: &Path) -> Result<St
     fs::write(backup.join("auth.json"), auth_json)
         .map_err(|e| format!("写入 auth.json 失败: {}", e))?;
 
-    copy_file_retry(
-        &data_root.join("Local State"),
-        &backup.join("Local State"),
-    )
-    .map_err(|e| format!("复制 Local State 失败: {}", e))?;
+    copy_file_retry(&data_root.join("Local State"), &backup.join("Local State"))
+        .map_err(|e| format!("复制 Local State 失败: {}", e))?;
     let _ = copy_file_retry(
         &data_root.join("sentry").join("session.json"),
         &backup.join("sentry").join("session.json"),
@@ -1379,15 +1396,10 @@ fn backup_cursor_data_from_root(account_id: &str, data_root: &Path) -> Result<St
 
     let copied_cookies = backup.join("Network").join("Cookies").exists();
     for (backup_dst, _) in session_dir_pairs_for(&backup, data_root) {
-        let live = data_root.join(
-            backup_dst
-                .file_name()
-                .unwrap_or_default(),
-        );
+        let live = data_root.join(backup_dst.file_name().unwrap_or_default());
         if live.exists() {
-            replace_dir(&live, &backup_dst).map_err(|e| {
-                format!("复制会话目录 {} 失败: {}", live.display(), e)
-            })?;
+            replace_dir(&live, &backup_dst)
+                .map_err(|e| format!("复制会话目录 {} 失败: {}", live.display(), e))?;
         }
     }
     if !copied_cookies {
@@ -1586,10 +1598,7 @@ fn inspect_backup_dir(account_id: &str, backup: &Path) -> CursorBackupStatus {
     } else {
         None
     };
-    let auth_email = snap
-        .as_ref()
-        .map(|s| s.email.clone())
-        .unwrap_or_default();
+    let auth_email = snap.as_ref().map(|s| s.email.clone()).unwrap_or_default();
     let token = snap
         .as_ref()
         .and_then(|s| s.items.get("cursorAuth/accessToken"))
@@ -1644,11 +1653,16 @@ fn load_auth_snapshot(backup: &Path) -> Result<CursorAuthSnapshot, String> {
     if !auth_json.exists() {
         return Err("快照不完整：缺少 auth.json。请登录目标账号后重新「捕获」。".to_string());
     }
-    let content = fs::read_to_string(&auth_json)
-        .map_err(|e| format!("读取 auth.json 失败: {}", e))?;
+    let content =
+        fs::read_to_string(&auth_json).map_err(|e| format!("读取 auth.json 失败: {}", e))?;
     let snap: CursorAuthSnapshot =
         serde_json::from_str(&content).map_err(|e| format!("解析 auth.json 失败: {}", e))?;
-    if snap.items.get("cursorAuth/accessToken").map(|t| t.is_empty()).unwrap_or(true) {
+    if snap
+        .items
+        .get("cursorAuth/accessToken")
+        .map(|t| t.is_empty())
+        .unwrap_or(true)
+    {
         return Err("快照不完整：缺少 accessToken，请重新捕获。".to_string());
     }
     Ok(snap)
@@ -1820,10 +1834,7 @@ fn restore_into_data_dir(account_id: &str, data_root: &Path) -> Result<(), Strin
         snapshot.email.clone()
     };
 
-    copy_file_retry(
-        &backup.join("Local State"),
-        &data_root.join("Local State"),
-    )?;
+    copy_file_retry(&backup.join("Local State"), &data_root.join("Local State"))?;
     copy_network_session(&backup.join("Network"), &data_root.join("Network"))?;
     apply_auth_to_data_root(data_root, &snapshot)?;
     copy_file_retry(
@@ -1843,7 +1854,9 @@ fn restore_into_data_dir(account_id: &str, data_root: &Path) -> Result<(), Strin
 fn verify_restored_login_in(data_root: &Path, expected_email: &str) -> Result<(), String> {
     let cookies = data_root.join("Network").join("Cookies");
     if !cookies.exists() {
-        return Err("恢复后缺少 Cookies，token 与浏览器会话不匹配。请重新捕获目标账号。".to_string());
+        return Err(
+            "恢复后缺少 Cookies，token 与浏览器会话不匹配。请重新捕获目标账号。".to_string(),
+        );
     }
     if cookies.metadata().map(|m| m.len() == 0).unwrap_or(true) {
         return Err("恢复后 Cookies 为空，请重新捕获目标账号。".to_string());
@@ -2268,7 +2281,9 @@ pub async fn launch_cursor(
 
 #[tauri::command]
 pub fn get_cursor_profile_dir(account_id: String) -> Result<String, String> {
-    Ok(cursor_profile_dir(&account_id)?.to_string_lossy().to_string())
+    Ok(cursor_profile_dir(&account_id)?
+        .to_string_lossy()
+        .to_string())
 }
 
 #[tauri::command]
@@ -2315,7 +2330,10 @@ fn init_account_profile_impl(
     emit_switch_progress(Some(window), "launch", "正在打开独立配置（可能需数十秒）…");
     launch_cursor_impl(Some(window), Some(account_id), expected_email)?;
     emit_switch_progress(Some(window), "done", "已打开独立配置");
-    Ok("已打开该账号的独立 Cursor 配置。请在其中登录，然后回到 AI Workbench 点「完成初始化」。".to_string())
+    Ok(
+        "已打开该账号的独立 Cursor 配置。请在其中登录，然后回到 AI Workbench 点「完成初始化」。"
+            .to_string(),
+    )
 }
 
 fn path_same(a: &Path, b: &Path) -> bool {
@@ -2338,17 +2356,15 @@ fn read_auth_snapshot_from_root(data_root: &Path) -> Result<CursorAuthSnapshot, 
     if !live_db.exists() {
         return Err("未找到 Cursor 登录数据库".into());
     }
-    extract_auth_from_db(&live_db).or_else(|direct_err| {
-        match copy_live_db_for_read_at(&live_db) {
-            Ok(temp_db) => {
-                let result = extract_auth_from_db(&temp_db);
-                if let Some(parent) = temp_db.parent() {
-                    let _ = fs::remove_dir_all(parent);
-                }
-                result.map_err(|e| format!("{direct_err}; {e}"))
+    extract_auth_from_db(&live_db).or_else(|direct_err| match copy_live_db_for_read_at(&live_db) {
+        Ok(temp_db) => {
+            let result = extract_auth_from_db(&temp_db);
+            if let Some(parent) = temp_db.parent() {
+                let _ = fs::remove_dir_all(parent);
             }
-            Err(copy_err) => Err(format!("{direct_err}; {copy_err}")),
+            result.map_err(|e| format!("{direct_err}; {e}"))
         }
+        Err(copy_err) => Err(format!("{direct_err}; {copy_err}")),
     })
 }
 
@@ -2422,10 +2438,7 @@ fn check_capture_identity(
 /// Same Cursor login cannot occupy two slots. Remove leftover backup/profile
 /// dirs that already captured this email under a different account id
 /// (common after failed/re-added inits), so the current slot can finish.
-fn reclaim_duplicate_email_slots(
-    keep_account_id: &str,
-    email: &str,
-) -> Result<usize, String> {
+fn reclaim_duplicate_email_slots(keep_account_id: &str, email: &str) -> Result<usize, String> {
     let email = email.trim();
     if email.is_empty() {
         return Ok(0);
@@ -2472,9 +2485,8 @@ fn finish_account_profile_impl(
     let row_email = known_account_email(&account_id, expected_email.as_deref());
 
     emit_switch_progress(Some(window), "save", "正在保存登录态…");
-    let preflight = read_auth_snapshot_from_root(&capture_root).map_err(|e| {
-        format!("读取登录态失败: {e}")
-    })?;
+    let preflight =
+        read_auth_snapshot_from_root(&capture_root).map_err(|e| format!("读取登录态失败: {e}"))?;
     check_capture_identity(&account_id, row_email.as_deref(), &preflight)?;
     match reclaim_duplicate_email_slots(&account_id, &preflight.email) {
         Ok(n) if n > 0 => {
@@ -2496,7 +2508,11 @@ fn finish_account_profile_impl(
                     "{first_err}。请确认已在 Cursor 中登录该账号后重试。"
                 ));
             }
-            emit_switch_progress(Some(window), "quit", "正在关闭 Cursor 以便完整保存 Cookies…");
+            emit_switch_progress(
+                Some(window),
+                "quit",
+                "正在关闭 Cursor 以便完整保存 Cookies…",
+            );
             quit_cursor_sync()?;
             capture_root = resolve_finish_capture_root(&profile)?;
             let retry_snap = read_auth_snapshot_from_root(&capture_root)?;
@@ -2517,9 +2533,8 @@ fn finish_account_profile_impl(
             quit_cursor_sync()?;
         }
         emit_switch_progress(Some(window), "seed", "正在写入独立账号配置…");
-        restore_into_data_dir(&account_id, &profile).map_err(|e| {
-            format!("登录态已备份，但写入独立配置失败: {e}")
-        })?;
+        restore_into_data_dir(&account_id, &profile)
+            .map_err(|e| format!("登录态已备份，但写入独立配置失败: {e}"))?;
     }
 
     mark_profile_initialized_at(&profile)?;
@@ -2610,7 +2625,11 @@ fn switch_cursor_account_impl(
     }
 
     emit_switch_progress(window, "launch", "正在以新账号打开 Cursor…");
-    launch_cursor_impl(window, Some(target_account_id.clone()), Some(expected.clone()))?;
+    launch_cursor_impl(
+        window,
+        Some(target_account_id.clone()),
+        Some(expected.clone()),
+    )?;
 
     let live = extract_auth_from_live().unwrap_or_default();
     let matched = expected.is_empty()
@@ -2623,7 +2642,11 @@ fn switch_cursor_account_impl(
         ));
     }
     emit_switch_progress(window, "done", "切换完成");
-    let switched_email = if live.email.is_empty() { expected } else { live.email };
+    let switched_email = if live.email.is_empty() {
+        expected
+    } else {
+        live.email
+    };
     Ok(format!("已切换到 {switched_email}"))
 }
 
@@ -2830,7 +2853,10 @@ fn cleanup_cursor_orphan_profiles_sync() -> Result<CursorCleanupResult, String> 
         message: if removed == 0 {
             "没有可清理的无主配置".into()
         } else {
-            format!("已清理 {removed} 个无主配置，释放约 {}", format_bytes(freed))
+            format!(
+                "已清理 {removed} 个无主配置，释放约 {}",
+                format_bytes(freed)
+            )
         },
     })
 }
@@ -3144,10 +3170,15 @@ fn inspect_cursor_update_state_sync() -> Result<CursorUpdateState, String> {
     } else if staging_present {
         "更新似乎仍在进行中（暂存目录还在），先让 Cursor 完成更新".to_string()
     } else {
-        format!("未找到 Cursor.exe（安装目录处于半更新状态），共 {} 个陈旧标记", markers.len())
+        format!(
+            "未找到 Cursor.exe（安装目录处于半更新状态），共 {} 个陈旧标记",
+            markers.len()
+        )
     };
     Ok(CursorUpdateState {
-        install_dir: install.map(|dir| dir.display().to_string()).unwrap_or_default(),
+        install_dir: install
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_default(),
         exe_present,
         staging_present,
         backup_bytes,
@@ -3165,7 +3196,8 @@ fn inspect_cursor_update_state_sync() -> Result<CursorUpdateState, String> {
 
 #[tauri::command]
 pub async fn inspect_cursor_update_state() -> Result<CursorUpdateState, String> {
-    tokio::task::spawn_blocking(inspect_cursor_update_state_sync).await
+    tokio::task::spawn_blocking(inspect_cursor_update_state_sync)
+        .await
         .map_err(|e| format!("检查更新状态失败: {e}"))?
 }
 
@@ -3204,7 +3236,9 @@ fn cleanup_cursor_update_state_sync() -> Result<CursorCleanupResult, String> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let quarantine = app_data_dir()?.join("cursor-update-quarantine").join(stamp.to_string());
+    let quarantine = app_data_dir()?
+        .join("cursor-update-quarantine")
+        .join(stamp.to_string());
     fs::create_dir_all(&quarantine).map_err(|e| format!("创建还原目录失败: {e}"))?;
     let mut moved = 0_u32;
     let mut bytes = 0_u64;
@@ -3232,7 +3266,12 @@ fn cleanup_cursor_update_state_sync() -> Result<CursorCleanupResult, String> {
         )
     };
     if let Some(first) = failures.first() {
-        message.push_str(&format!("；{}/{} 失败：{}", failures.len(), state.files.len(), first));
+        message.push_str(&format!(
+            "；{}/{} 失败：{}",
+            failures.len(),
+            state.files.len(),
+            first
+        ));
     }
     if !leftover.files.is_empty() && failures.is_empty() {
         message.push_str("；请重启 Cursor 生效");
@@ -3392,7 +3431,10 @@ fn cleanup_cursor_sealed_backups_sync() -> Result<CursorCleanupResult, String> {
         }
     }
     let message = if failures.is_empty() {
-        format!("已清理 {removed} 份旧配置封存，释放约 {}", format_bytes(freed))
+        format!(
+            "已清理 {removed} 份旧配置封存，释放约 {}",
+            format_bytes(freed)
+        )
     } else {
         format!(
             "已清理 {removed} 份，{} 份失败：{}",
@@ -3528,17 +3570,24 @@ fn list_cursor_backups_uncached() -> Result<Vec<CursorBackupInfo>, String> {
     }
 
     let mut results = Vec::new();
-    let entries = fs::read_dir(&backups_root).map_err(|e| format!("Failed to read backups: {}", e))?;
+    let entries =
+        fs::read_dir(&backups_root).map_err(|e| format!("Failed to read backups: {}", e))?;
     for entry in entries.flatten() {
         if !entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
             continue;
         }
         let path = entry.path();
-        let account_id = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let account_id = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         // Same scope as the disk bar: dir_size skips the legacy full DB
         // copies, so add them back rather than showing a smaller number
         // than "清理冗余备份" reports for this slot.
-        let stale_bytes: u64 = stale_full_backup_dbs_in(&path).iter().map(|db| file_size(db)).sum();
+        let stale_bytes: u64 = stale_full_backup_dbs_in(&path)
+            .iter()
+            .map(|db| file_size(db))
+            .sum();
         let size = dir_size(&path) + stale_bytes;
         results.push(CursorBackupInfo {
             account_id,
@@ -3792,7 +3841,11 @@ fn wait_for_login(expected_email: &str, timeout_ms: u64) -> Result<CursorLoginSt
             last = status.clone();
             if status.is_logged_in {
                 let live = status.email.trim().to_lowercase();
-                if expected.is_empty() || live == expected || live.contains(&expected) || expected.contains(&live) {
+                if expected.is_empty()
+                    || live == expected
+                    || live.contains(&expected)
+                    || expected.contains(&live)
+                {
                     return Ok(status);
                 }
             }
@@ -3847,7 +3900,10 @@ pub fn run_cursor_switch_self_test(personal_id: &str, company_id: &str) -> Resul
             return Err(format!("profile {} 未链接 User 目录", id));
         }
         if !is_reparse_point(&link) {
-            return Err(format!("profile {} 的 User 不是 junction（单一真源未生效）", id));
+            return Err(format!(
+                "profile {} 的 User 不是 junction（单一真源未生效）",
+                id
+            ));
         }
         if let (Ok(link_target), Ok(default_target)) =
             (fs::canonicalize(&link), fs::canonicalize(&default_user))
@@ -3873,19 +3929,13 @@ pub fn run_cursor_switch_self_test(personal_id: &str, company_id: &str) -> Resul
     let r1 = switch_cursor_account_impl(None, personal_id.to_string(), Some(true))?;
     log(format!("  结果: {}", r1));
     let login1 = wait_for_login(&personal.auth_email, 45_000)?;
-    log(format!(
-        "  登录验证: {} ({})",
-        login1.email, login1.name
-    ));
+    log(format!("  登录验证: {} ({})", login1.email, login1.name));
 
     log("切换 个人 → 公司…".to_string());
     let r2 = switch_cursor_account_impl(None, company_id.to_string(), Some(true))?;
     log(format!("  结果: {}", r2));
     let login2 = wait_for_login(&company.auth_email, 45_000)?;
-    log(format!(
-        "  登录验证: {} ({})",
-        login2.email, login2.name
-    ));
+    log(format!("  登录验证: {} ({})", login2.email, login2.name));
 
     log("全部通过 ✓".to_string());
     Ok(lines.join("\n"))
@@ -3949,7 +3999,10 @@ mod junction_tests {
         make_junction(&profile.join("extensions"), &root.join("gone-target"));
         make_junction(&profile.join("User"), &live_target);
         assert!(is_reparse_point(&profile.join("extensions")));
-        assert!(!profile.join("extensions").exists(), "precondition: dangling");
+        assert!(
+            !profile.join("extensions").exists(),
+            "precondition: dangling"
+        );
 
         // Why remove_link must not pick by attributes: a dangling junction is
         // neither `is_dir()` (that follows the link) nor a directory per its own

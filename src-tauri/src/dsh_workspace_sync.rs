@@ -66,11 +66,8 @@ fn sessions_root() -> Option<PathBuf> {
 
 /// 用户 DSH 桌面端 profile 的 patch 文件。
 fn desktop_patch() -> Option<PathBuf> {
-    crate::dsh_workspace_registry::dsh_home().map(|home| {
-        home.join("profiles")
-            .join("desktop")
-            .join(PATCH_FILE)
-    })
+    crate::dsh_workspace_registry::dsh_home()
+        .map(|home| home.join("profiles").join("desktop").join(PATCH_FILE))
 }
 
 /// 插件 apply 时写的回执：宿主只在启动时读 profile，所以「已注入但没有回执」
@@ -264,7 +261,9 @@ fn backup_once(patch: &Path, original: &str) -> Result<(), String> {
 
 /// 临时文件 + rename：避免写到一半让 DSH 加载到半截 patch。
 fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
-    let parent = path.parent().ok_or_else(|| "配置路径没有父目录".to_string())?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "配置路径没有父目录".to_string())?;
     let temp = parent.join(format!(
         ".{}.aw-tmp-{}",
         path.file_name()
@@ -329,13 +328,15 @@ mod tests {
 
     #[test]
     fn block_is_valid_yaml_and_escapes_windows_paths() {
-        let plugin = Path::new(r"D:\data\com.ai-workbench.app\dsh-workspace-sync\workspace-sync.mjs");
+        let plugin =
+            Path::new(r"D:\data\com.ai-workbench.app\dsh-workspace-sync\workspace-sync.mjs");
         let sessions = Path::new(r"C:\Users\me\.dsh\sessions");
         // 覆盖层里的正文（内嵌 Harness 用这份，不带标记）。
         let body = row_yaml(plugin, sessions).unwrap();
         let block = block_yaml(plugin, sessions).unwrap();
         assert!(block.starts_with(BLOCK_START) && block.trim_end().ends_with(BLOCK_END));
-        let parsed: serde_yaml::Value = serde_yaml::from_str(&body).expect("insert 行应是合法 YAML");
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&body).expect("insert 行应是合法 YAML");
         let entry = &parsed.as_sequence().unwrap()[0]["insert"][0];
         assert_eq!(entry["id"].as_str(), Some(PLUGIN_ID));
         assert_eq!(
@@ -365,7 +366,13 @@ mod tests {
 
         // 重复安装不会叠加块。
         install_into(&patch, &plugin, &sessions).unwrap();
-        assert_eq!(std::fs::read_to_string(&patch).unwrap().matches(BLOCK_START).count(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&patch)
+                .unwrap()
+                .matches(BLOCK_START)
+                .count(),
+            1
+        );
 
         // 备份保留的是最初的原文。
         let backup = PathBuf::from(format!("{}{BACKUP_SUFFIX}", patch.display()));
@@ -393,6 +400,9 @@ mod tests {
         assert!(source.contains("export const name = 'ai-workbench-workspace-sync'"));
         assert!(source.contains("export const inject = ['workspaceRegistry']"));
         assert!(source.contains("export function apply(ctx, config)"));
-        assert!(source.contains("attachSession("), "必须走宿主自己的 attachSession");
+        assert!(
+            source.contains("attachSession("),
+            "必须走宿主自己的 attachSession"
+        );
     }
 }

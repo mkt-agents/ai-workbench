@@ -391,8 +391,8 @@ pub fn harness_config_load(app: tauri::AppHandle, path: String) -> Result<Harnes
             return Err(format!("工作区不存在：{}", root.to_string_lossy()));
         }
     }
-    let mut config=load(root.as_deref());
-    crate::im_services::apply_shared_skills(&app,root.as_deref(),&mut config)?;
+    let mut config = load(root.as_deref());
+    crate::im_services::apply_shared_skills(&app, root.as_deref(), &mut config)?;
     Ok(config)
 }
 

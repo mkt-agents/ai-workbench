@@ -35,7 +35,9 @@ fn tag_attr(tag: &str, name: &str) -> Option<String> {
         let rest = &tag[at + needle.len()..];
         let value = match rest.chars().next()? {
             q @ ('"' | '\'') => rest[1..].split(q).next()?,
-            _ => rest.split(|c: char| c.is_ascii_whitespace() || c == '>').next()?,
+            _ => rest
+                .split(|c: char| c.is_ascii_whitespace() || c == '>')
+                .next()?,
         };
         return Some(value.replace("&amp;", "&").trim().to_string());
     }
@@ -45,8 +47,14 @@ fn tag_attr(tag: &str, name: &str) -> Option<String> {
 /// 估算图标边长（px），用来挑清晰的：SVG 与 `sizes="any"` 视为无限大；
 /// 没写 sizes 时 apple-touch-icon 按惯例 180、`.ico` 按 16、其余按 32。
 fn icon_score(tag: &str, href: &str, is_touch: bool) -> u32 {
-    let path = href.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
-    let ty = tag_attr(tag, "type").unwrap_or_default().to_ascii_lowercase();
+    let path = href
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let ty = tag_attr(tag, "type")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if path.ends_with(".svg") || ty.contains("svg") {
         return u32::MAX;
     }
@@ -75,7 +83,10 @@ fn icon_score(tag: &str, href: &str, is_touch: bool) -> u32 {
 /// `mask-icon` 是单色轮廓，不要。仅测试用：线上走 `icon_candidates`。
 #[cfg(test)]
 pub fn icon_links(html: &str, base: &Url) -> Vec<Url> {
-    scored_icon_links(html, base).into_iter().map(|(_, u)| u).collect()
+    scored_icon_links(html, base)
+        .into_iter()
+        .map(|(_, u)| u)
+        .collect()
 }
 
 fn scored_icon_links(html: &str, base: &Url) -> Vec<(u32, Url)> {
@@ -84,16 +95,22 @@ fn scored_icon_links(html: &str, base: &Url) -> Vec<(u32, Url)> {
     let mut from = 0;
     while let Some(off) = lower[from..].find("<link") {
         let start = from + off;
-        let Some(len) = lower[start..].find('>') else { break };
+        let Some(len) = lower[start..].find('>') else {
+            break;
+        };
         let tag = &html[start..start + len + 1];
         from = start + len + 1;
-        let Some(rel) = tag_attr(tag, "rel").map(|r| r.to_ascii_lowercase()) else { continue };
+        let Some(rel) = tag_attr(tag, "rel").map(|r| r.to_ascii_lowercase()) else {
+            continue;
+        };
         let rels: Vec<&str> = rel.split_whitespace().collect();
         let is_touch = rels.iter().any(|r| r.starts_with("apple-touch-icon"));
         if !is_touch && !rels.contains(&"icon") {
             continue;
         }
-        let Some(href) = tag_attr(tag, "href").filter(|h| !h.is_empty()) else { continue };
+        let Some(href) = tag_attr(tag, "href").filter(|h| !h.is_empty()) else {
+            continue;
+        };
         let Ok(url) = base.join(&href) else { continue };
         if !matches!(url.scheme(), "http" | "https" | "data") {
             continue;
@@ -110,7 +127,10 @@ const SHARP_PX: u32 = 64;
 /// 候选顺序：清晰的声明图标 → 约定路径 `/apple-touch-icon.png` → 低清声明图标 → `/favicon.ico`。
 pub fn icon_candidates(html: Option<&str>, page: &Url) -> Vec<Url> {
     let declared = html.map(|h| scored_icon_links(h, page)).unwrap_or_default();
-    let split = declared.iter().position(|(s, _)| *s < SHARP_PX).unwrap_or(declared.len());
+    let split = declared
+        .iter()
+        .position(|(s, _)| *s < SHARP_PX)
+        .unwrap_or(declared.len());
     let mut out: Vec<Url> = Vec::new();
     let mut push = |u: Url| {
         if !out.contains(&u) {
@@ -164,7 +184,17 @@ fn cache_key(page: &Url) -> Option<String> {
         Some(p) => format!("{host}_{p}"),
         None => host.to_string(),
     };
-    Some(key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect())
+    Some(
+        key.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect(),
+    )
 }
 
 fn cache_dir() -> Option<PathBuf> {
@@ -209,14 +239,20 @@ async fn discover(page: &Url) -> Option<String> {
     let html = fetch_bytes(&client, page, MAX_HTML_BYTES)
         .await
         .map(|b| String::from_utf8_lossy(&b).into_owned());
-    for url in icon_candidates(html.as_deref(), page).into_iter().take(MAX_CANDIDATES) {
+    for url in icon_candidates(html.as_deref(), page)
+        .into_iter()
+        .take(MAX_CANDIDATES)
+    {
         if url.scheme() == "data" {
             if url.as_str().starts_with("data:image/") {
                 return Some(url.to_string());
             }
             continue;
         }
-        if let Some(found) = fetch_bytes(&client, &url, MAX_ICON_BYTES).await.and_then(|b| data_url_of(&b)) {
+        if let Some(found) = fetch_bytes(&client, &url, MAX_ICON_BYTES)
+            .await
+            .and_then(|b| data_url_of(&b))
+        {
             return Some(found);
         }
     }
@@ -233,7 +269,12 @@ pub async fn fetch_site_icon(url: String) -> Result<Option<String>, String> {
     let dir = cache_dir();
     let key = cache_key(&page);
     // 文件名带版本：挑选规则变了（v2 起优先高清）就换前缀，旧缓存自然作废。
-    let paths = dir.zip(key).map(|(d, k)| (d.join(format!("{k}.v2.txt")), d.join(format!("{k}.v2.miss"))));
+    let paths = dir.zip(key).map(|(d, k)| {
+        (
+            d.join(format!("{k}.v2.txt")),
+            d.join(format!("{k}.v2.miss")),
+        )
+    });
     if let Some((hit, miss)) = &paths {
         if fresh(hit, HIT_TTL) {
             if let Ok(s) = fs::read_to_string(hit) {
@@ -276,7 +317,10 @@ mod tests {
             <link rel="stylesheet" href="/a.css">
             <link href="icons/32.png?v=1&amp;x=2" rel=icon sizes=32x32>
         </head>"#;
-        let links: Vec<String> = icon_links(html, &base()).into_iter().map(|u| u.to_string()).collect();
+        let links: Vec<String> = icon_links(html, &base())
+            .into_iter()
+            .map(|u| u.to_string())
+            .collect();
         assert_eq!(
             links,
             vec![
@@ -292,16 +336,33 @@ mod tests {
         let html = r#"<link rel="icon" href="/16.png" sizes="16x16">
             <link rel="icon" href="/192.png" sizes="32x32 192x192">
             <link rel="icon" type="image/svg+xml" href="/logo">"#;
-        let links: Vec<String> = icon_links(html, &base()).into_iter().map(|u| u.path().to_string()).collect();
+        let links: Vec<String> = icon_links(html, &base())
+            .into_iter()
+            .map(|u| u.path().to_string())
+            .collect();
         assert_eq!(links, vec!["/logo", "/192.png", "/16.png"]);
     }
 
     #[test]
     fn conventional_touch_icon_goes_before_blurry_declared_ones() {
         let html = r#"<link rel="icon" href="/big.png" sizes="128x128"><link rel="shortcut icon" href="/f.ico">"#;
-        let c: Vec<String> = icon_candidates(Some(html), &base()).into_iter().map(|u| u.path().to_string()).collect();
-        assert_eq!(c, vec!["/big.png", "/apple-touch-icon.png", "/f.ico", "/favicon.ico"]);
-        let none: Vec<String> = icon_candidates(None, &base()).into_iter().map(|u| u.path().to_string()).collect();
+        let c: Vec<String> = icon_candidates(Some(html), &base())
+            .into_iter()
+            .map(|u| u.path().to_string())
+            .collect();
+        assert_eq!(
+            c,
+            vec![
+                "/big.png",
+                "/apple-touch-icon.png",
+                "/f.ico",
+                "/favicon.ico"
+            ]
+        );
+        let none: Vec<String> = icon_candidates(None, &base())
+            .into_iter()
+            .map(|u| u.path().to_string())
+            .collect();
         assert_eq!(none, vec!["/apple-touch-icon.png", "/favicon.ico"]);
     }
 
@@ -315,9 +376,18 @@ mod tests {
     fn sniff_accepts_real_images_and_rejects_html() {
         assert_eq!(sniff_image_mime(&[0, 0, 1, 0, 1, 0]), Some("image/x-icon"));
         assert_eq!(sniff_image_mime(b"\x89PNG\r\n\x1a\n"), Some("image/png"));
-        assert_eq!(sniff_image_mime(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
-        assert_eq!(sniff_image_mime(b"\xEF\xBB\xBF <svg xmlns='x'/>".as_slice()), Some("image/svg+xml"));
-        assert_eq!(sniff_image_mime(b"<?xml version='1.0'?><svg/>"), Some("image/svg+xml"));
+        assert_eq!(
+            sniff_image_mime(b"RIFF\0\0\0\0WEBPVP8 "),
+            Some("image/webp")
+        );
+        assert_eq!(
+            sniff_image_mime(b"\xEF\xBB\xBF <svg xmlns='x'/>".as_slice()),
+            Some("image/svg+xml")
+        );
+        assert_eq!(
+            sniff_image_mime(b"<?xml version='1.0'?><svg/>"),
+            Some("image/svg+xml")
+        );
         assert_eq!(sniff_image_mime(b"<!DOCTYPE html><html>"), None);
     }
 
@@ -334,17 +404,30 @@ mod tests {
         ] {
             let found = discover(&Url::parse(site).unwrap()).await;
             let px = found.as_deref().and_then(|d| {
-                let b = base64::engine::general_purpose::STANDARD.decode(d.split(',').nth(1)?).ok()?;
+                let b = base64::engine::general_purpose::STANDARD
+                    .decode(d.split(',').nth(1)?)
+                    .ok()?;
                 if b.starts_with(&[0x89, b'P']) {
                     Some(u32::from_be_bytes(b[16..20].try_into().ok()?))
                 } else if b.starts_with(&[0, 0, 1, 0]) {
                     let n = u16::from_le_bytes([b[4], b[5]]) as usize;
-                    (0..n).map(|i| match b[6 + i * 16] { 0 => 256, w => w as u32 }).max()
+                    (0..n)
+                        .map(|i| match b[6 + i * 16] {
+                            0 => 256,
+                            w => w as u32,
+                        })
+                        .max()
                 } else {
                     None
                 }
             });
-            println!("{site} -> {} px={px:?}", found.as_deref().map(|d| &d[..d.len().min(30)]).unwrap_or("None"));
+            println!(
+                "{site} -> {} px={px:?}",
+                found
+                    .as_deref()
+                    .map(|d| &d[..d.len().min(30)])
+                    .unwrap_or("None")
+            );
         }
     }
 
@@ -352,6 +435,9 @@ mod tests {
     fn cache_key_is_filesystem_safe() {
         let u = Url::parse("http://localhost:8080/a?b").unwrap();
         assert_eq!(cache_key(&u).as_deref(), Some("localhost_8080"));
-        assert_eq!(cache_key(&base()).as_deref(), Some("devops.console.aliyun.com"));
+        assert_eq!(
+            cache_key(&base()).as_deref(),
+            Some("devops.console.aliyun.com")
+        );
     }
 }

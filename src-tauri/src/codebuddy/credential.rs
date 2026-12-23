@@ -53,11 +53,21 @@ impl ParsedCredential {
             }
             CredentialKind::Cookie => {
                 let token = token_in_cookie(&raw).unwrap_or_default();
-                let exp = if token.is_empty() { None } else { jwt_exp_unix(&token) };
+                let exp = if token.is_empty() {
+                    None
+                } else {
+                    jwt_exp_unix(&token)
+                };
                 (token, raw.clone(), exp)
             }
         };
-        Self { kind, raw, token, cookie, exp_unix }
+        Self {
+            kind,
+            raw,
+            token,
+            cookie,
+            exp_unix,
+        }
     }
 
     pub fn is_expired(&self, now_unix: i64) -> bool {
@@ -111,7 +121,8 @@ pub fn token_in_cookie(cookie: &str) -> Option<String> {
             continue;
         }
         let name_l = name.trim().to_ascii_lowercase();
-        let looks_named = name_l.contains("token") || name_l.contains("jwt") || name_l.contains("session");
+        let looks_named =
+            name_l.contains("token") || name_l.contains("jwt") || name_l.contains("session");
         if looks_named {
             if jwt_exp_unix(value).is_some() {
                 return Some(value.to_string());
@@ -190,12 +201,19 @@ mod tests {
 
     #[test]
     fn cookie_prefers_named_jwt_then_any_jwt_shaped_value() {
-        let cookie = format!("theme=dark; {} ; access_token={}", fake_jwt(42), fake_jwt(7));
+        let cookie = format!(
+            "theme=dark; {} ; access_token={}",
+            fake_jwt(42),
+            fake_jwt(7)
+        );
         let token = token_in_cookie(&cookie).unwrap();
         assert_eq!(jwt_exp_unix(&token), Some(7));
 
         let only_value_jwt = format!("sid= {}; x=1", fake_jwt(99));
-        assert_eq!(jwt_exp_unix(&token_in_cookie(&only_value_jwt).unwrap()), Some(99));
+        assert_eq!(
+            jwt_exp_unix(&token_in_cookie(&only_value_jwt).unwrap()),
+            Some(99)
+        );
 
         let no_jwt = "a=1; refreshToken=opaque-xyz";
         assert_eq!(token_in_cookie(no_jwt).as_deref(), Some("opaque-xyz"));

@@ -62,7 +62,10 @@ const STRUCTURED_REVIEW_RULES: &str = r#"执行本轮固定证据协议。读取
 最终仅返回一个 JSON 对象：{"verdict":"approved","checkedTopics":["原样使用已核对的 topic"],"issues":[]}。依据不足时用 unverified。存在实质错误或遗漏时用 blocked，并在 issues 填 [{"message":"描述问题和文档位置（缺失时指明应覆盖的范围）","evidence":[{"kind":"source","service":"来源标识","citation":"源码路径@完整SHA:L起始-L结束"},{"kind":"document","path":"doc/order.md","startLine":12,"endLine":18}]}]。issue 的每个 evidence 都必须与本轮 review_evidence 成功调用的参数完全一致，且每条问题至少引用一条固定源码。涉及已有文档时也附其快照证据。仅在全部核验完成且无实质问题时使用 approved。"#;
 
 pub(super) fn default_scene_prompt(kind: &str) -> &str {
-    SCENE_PROMPTS.iter().find(|(key, _)| *key == kind).map_or("", |(_, text)| *text)
+    SCENE_PROMPTS
+        .iter()
+        .find(|(key, _)| *key == kind)
+        .map_or("", |(_, text)| *text)
 }
 
 static DSH_JOB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -239,10 +242,18 @@ pub(crate) struct Writer {
 
 impl Writer {
     pub fn feedback(&self) -> String {
-        self.feedback.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.feedback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
-    pub fn new(run: &str, brief: &SceneBrief, checkpoint: Option<WriterCheckpoint>, recovering: bool) -> Self {
+    pub fn new(
+        run: &str,
+        brief: &SceneBrief,
+        checkpoint: Option<WriterCheckpoint>,
+        recovering: bool,
+    ) -> Self {
         let task = match brief.kind.as_str() {
             "baseline-atlas" => "概览基线",
             "baseline" => "完整基线",
@@ -250,15 +261,26 @@ impl Writer {
             _ => "增量更新",
         };
         Self {
-            run: run.into(), checkpoint, recovering, brokered: false,
+            run: run.into(),
+            checkpoint,
+            recovering,
+            brokered: false,
             version: {
                 use sha2::{Digest, Sha256};
-                let sources: Vec<_> = brief.sources.iter().map(|s| (&s.path, &s.branch, &s.sha, &s.base)).collect();
+                let sources: Vec<_> = brief
+                    .sources
+                    .iter()
+                    .map(|s| (&s.path, &s.branch, &s.sha, &s.base))
+                    .collect();
                 let key = serde_json::json!([brief.kind, brief.date, sources]);
                 format!("{:x}", Sha256::digest(key.to_string()))
             },
             feedback: Default::default(),
-            title: format!("{} · {task} {}", crate::reverse_doc_domain::source_leaf(&brief.workspace), brief.date),
+            title: format!(
+                "{} · {task} {}",
+                crate::reverse_doc_domain::source_leaf(&brief.workspace),
+                brief.date
+            ),
             history: Default::default(),
         }
     }
@@ -312,14 +334,22 @@ impl ModelSession {
             .get_or_try_init(|| async {
                 let waiting = DSH_JOB.lock();
                 tokio::pin!(waiting);
-                let lease = if self.reader { None } else { Some(loop {
-                    tokio::select! {
-                        lease = &mut waiting => break lease,
-                        _ = tokio::time::sleep(Duration::from_millis(200)) => cancelled(stop)?,
-                    }
-                }) };
+                let lease = if self.reader {
+                    None
+                } else {
+                    Some(loop {
+                        tokio::select! {
+                            lease = &mut waiting => break lease,
+                            _ = tokio::time::sleep(Duration::from_millis(200)) => cancelled(stop)?,
+                        }
+                    })
+                };
                 cancelled(stop)?;
-                let tag=if self.reader {format!("reverse-doc-reader-{:016x}",rand::random::<u64>())} else {"reverse-doc-workspace".to_string()};
+                let tag = if self.reader {
+                    format!("reverse-doc-reader-{:016x}", rand::random::<u64>())
+                } else {
+                    "reverse-doc-workspace".to_string()
+                };
                 let engine = crate::wecom_dsh::DshEngine::with_tag(&tag);
                 let tier = if readonly {
                     crate::wecom_dsh::Tier::Read
@@ -334,8 +364,19 @@ impl ModelSession {
                         settings.dsh_effort.clone(),
                     )
                     .await;
-                let servers = if settings.mcp_enabled { settings.mcp.clone() } else { Vec::new() };
-                engine.set_docgen_mcp_scoped(workspace, settings.git_tools, servers, self.research.clone()).await?;
+                let servers = if settings.mcp_enabled {
+                    settings.mcp.clone()
+                } else {
+                    Vec::new()
+                };
+                engine
+                    .set_docgen_mcp_scoped(
+                        workspace,
+                        settings.git_tools,
+                        servers,
+                        self.research.clone(),
+                    )
+                    .await?;
                 Ok::<_, String>(DshJobSession {
                     engine,
                     _lease: lease,
@@ -976,7 +1017,10 @@ fn add_history(
         .transpose()
 }
 
-fn resolve_batch_path(batch: &Batch, ledger_path: &str) -> Result<(SourceSnapshot, String), String> {
+fn resolve_batch_path(
+    batch: &Batch,
+    ledger_path: &str,
+) -> Result<(SourceSnapshot, String), String> {
     if batch.members.is_empty() {
         return Ok((batch.source.clone(), ledger_path.to_owned()));
     }
@@ -985,8 +1029,7 @@ fn resolve_batch_path(batch: &Batch, ledger_path: &str) -> Result<(SourceSnapsho
         .iter()
         .map(|member| crate::reverse_doc_domain::source_leaf(&member.source.path).to_owned())
         .collect();
-    let Some((leaf, rel)) =
-        crate::reverse_doc_domain::split_prefixed_path(ledger_path, &leaves)
+    let Some((leaf, rel)) = crate::reverse_doc_domain::split_prefixed_path(ledger_path, &leaves)
     else {
         return Err(format!("无法解析跨仓源码路径：{ledger_path}"));
     };
@@ -1037,9 +1080,15 @@ fn batch_prompt(
         .filter(|r| {
             r.project_id == settings.project_id
                 && (r.repo == batch.source.path
-                    || batch.members.iter().any(|member| member.source.path == r.repo))
+                    || batch
+                        .members
+                        .iter()
+                        .any(|member| member.source.path == r.repo))
                 && (batch.files.iter().any(|path| path == &r.source_path)
-                    || batch.files.iter().any(|path| path.ends_with(&format!("/{}", r.source_path))))
+                    || batch
+                        .files
+                        .iter()
+                        .any(|path| path.ends_with(&format!("/{}", r.source_path))))
         })
         .take(24)
         .map(|r| format!("{} → {}", r.source_path, r.doc_path))
@@ -1125,7 +1174,10 @@ fn business_notice_rules(guidance: &str) -> String {
 fn append_notice_request(prompt: &mut String, enabled: bool, guidance: &str) {
     if enabled {
         prompt.push_str("\n在最终回复末尾单列以下章节，修订后仍汇总本次任务的完整成果。\n");
-        prompt.push_str(&business_notice_rules(&prompt_template(guidance, DEFAULT_NOTICE_PROMPT)));
+        prompt.push_str(&business_notice_rules(&prompt_template(
+            guidance,
+            DEFAULT_NOTICE_PROMPT,
+        )));
     }
 }
 
@@ -1331,10 +1383,12 @@ pub(super) fn catalog_skill_section(
     crate::im_services::list_skills(workspace, Some(root))
         .into_iter()
         .find(|skill| skill.name == name && skill.enabled && !skill.body.trim().is_empty())
-        .map(|skill| format!(
-            "\n\n## 文档规范（技能：{} · {}）\n{}",
-            skill.name, skill.source, skill.body
-        ))
+        .map(|skill| {
+            format!(
+                "\n\n## 文档规范（技能：{} · {}）\n{}",
+                skill.name, skill.source, skill.body
+            )
+        })
         .unwrap_or_default()
 }
 
@@ -1371,8 +1425,22 @@ fn scene_system_prompt(settings: &ModelSettings, brief: &SceneBrief) -> String {
         &[
             ("doc_dir", &brief.doc_dir),
             ("date", &brief.date),
-            ("branch", brief.sources.first().map(|s| s.branch.as_str()).unwrap_or("")),
-            ("files", &if template.contains("{files}") { scene_files_index(brief) } else { String::new() }),
+            (
+                "branch",
+                brief
+                    .sources
+                    .first()
+                    .map(|s| s.branch.as_str())
+                    .unwrap_or(""),
+            ),
+            (
+                "files",
+                &if template.contains("{files}") {
+                    scene_files_index(brief)
+                } else {
+                    String::new()
+                },
+            ),
             ("file_count", &file_count.to_string()),
             ("range", brief.date.as_str()),
             ("mapping", ""),
@@ -1380,7 +1448,10 @@ fn scene_system_prompt(settings: &ModelSettings, brief: &SceneBrief) -> String {
             ("commits", "见场景说明与 git 工具"),
             ("diff", "见场景说明与 git 工具"),
             ("stat", ""),
-            ("updates_dir", &wecom_docgen::updates_dir_rel(&brief.doc_dir)),
+            (
+                "updates_dir",
+                &wecom_docgen::updates_dir_rel(&brief.doc_dir),
+            ),
         ],
     );
     filled
@@ -1389,10 +1460,16 @@ fn scene_system_prompt(settings: &ModelSettings, brief: &SceneBrief) -> String {
 fn scene_user_prompt(brief: &SceneBrief, policy: bool) -> String {
     let intent = match (policy, brief.kind.as_str()) {
         (true, kind) => kind,
-        (false, "baseline-atlas") => "概览基线，理解架构、业务域、服务职责和核心流程，建立文档导航。",
-        (false, "baseline") => "完整基线，深入理解实现，系统补齐业务、接口、数据、配置与跨服务协作细节。",
+        (false, "baseline-atlas") => {
+            "概览基线，理解架构、业务域、服务职责和核心流程，建立文档导航。"
+        }
+        (false, "baseline") => {
+            "完整基线，深入理解实现，系统补齐业务、接口、数据、配置与跨服务协作细节。"
+        }
         (false, "incremental") => "增量更新，追踪上次成功更新以来的变化和业务影响，维护相关文档。",
-        (false, "backfill") => "日期回填，理解区间内的功能演进与规则变化，结合当前实现补齐历史遗漏。",
+        (false, "backfill") => {
+            "日期回填，理解区间内的功能演进与规则变化，结合当前实现补齐历史遗漏。"
+        }
         (_, other) => other,
     };
     let project = crate::reverse_doc_domain::source_leaf(&brief.workspace);
@@ -1430,7 +1507,11 @@ async fn run_turn(
     cancelled(&stop)?;
     let workspace = crate::git_commands::strip_verbatim_prefix(workspace);
     let path = workspace.to_str().ok_or("隔离工作区不是 UTF-8 路径")?;
-    let native_readonly = readonly || session.writer.as_ref().is_some_and(|writer| writer.brokered);
+    let native_readonly = readonly
+        || session
+            .writer
+            .as_ref()
+            .is_some_and(|writer| writer.brokered);
     let mut system = system;
     if session.research.is_some() && evidence_dir.is_none() {
         system.push_str("\n未提交源码不属于本轮范围。用项目工具读取固定提交的源码和差异；工作树内容仅能帮助定位，不作为结论依据。");
@@ -1508,22 +1589,37 @@ async fn run_turn(
                     }
                 })
             });
-            let plan_listener = session.report.clone().filter(|_| !readonly && session.research.is_some()).map(|report| {
-                let id = request_id.clone();
-                app.listen("agent-plan", move |event| {
-                    let Ok(value) = serde_json::from_str::<serde_json::Value>(event.payload()) else { return; };
-                    if value["id"] != id { return; }
-                    if let Some(steps) = value["steps"].as_array() {
-                        let plan = steps.iter().filter_map(|s| {
-                            let state = match s["status"].as_str() {
-                                Some("done") => "✓", Some("in_progress") => "●", _ => "○",
-                            };
-                            Some(format!("{state} {}", s["title"].as_str()?))
-                        }).collect::<Vec<_>>().join("\n");
-                        report("plan", &plan);
-                    }
-                })
-            });
+            let plan_listener = session
+                .report
+                .clone()
+                .filter(|_| !readonly && session.research.is_some())
+                .map(|report| {
+                    let id = request_id.clone();
+                    app.listen("agent-plan", move |event| {
+                        let Ok(value) = serde_json::from_str::<serde_json::Value>(event.payload())
+                        else {
+                            return;
+                        };
+                        if value["id"] != id {
+                            return;
+                        }
+                        if let Some(steps) = value["steps"].as_array() {
+                            let plan = steps
+                                .iter()
+                                .filter_map(|s| {
+                                    let state = match s["status"].as_str() {
+                                        Some("done") => "✓",
+                                        Some("in_progress") => "●",
+                                        _ => "○",
+                                    };
+                                    Some(format!("{state} {}", s["title"].as_str()?))
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            report("plan", &plan);
+                        }
+                    })
+                });
             let mut mcp = if settings.mcp_enabled {
                 settings.mcp.clone()
             } else {
@@ -1535,15 +1631,23 @@ async fn run_turn(
             let mut prompt = user.to_owned();
             let action = if let Some(writer) = &session.writer {
                 let action = if messages.is_empty() {
-                    if writer.recovering { "checkpoint" } else { "new" }
+                    if writer.recovering {
+                        "checkpoint"
+                    } else {
+                        "new"
+                    }
                 } else {
                     prompt = writer.feedback();
                     "reuse"
                 };
                 messages.push(crate::agent_protocol::Message::text("user", &prompt));
                 action
-            } else { "new" };
-            if let Some(report) = &session.report { report("session", action); }
+            } else {
+                "new"
+            };
+            if let Some(report) = &session.report {
+                report("session", action);
+            }
             let req = crate::agent::AgentRunRequest {
                 config: agent.config.clone(),
                 fallback_config: agent.fallback_config.clone(),
@@ -1566,7 +1670,10 @@ async fn run_turn(
                 web_tier: agent.web_tier.clone(),
                 web_search_provider: agent.web_search_provider.clone(),
                 web_search_key: agent.web_search_key.clone(),
-                subagents: session.research.is_none() && settings.subagents && !readonly && evidence_dir.is_none(),
+                subagents: session.research.is_none()
+                    && settings.subagents
+                    && !readonly
+                    && evidence_dir.is_none(),
                 subagent_write: false,
                 mcp,
                 parallel_reads: agent.parallel_reads || settings.subagents,
@@ -1603,10 +1710,13 @@ async fn run_turn(
 
 pub(super) fn portal_requested(system: &str, scene: &str) -> bool {
     const LEGACY_REQUEST: &str = "子文档变更完成后，同步逆向更新全局产品文档 `index.html`：在文档头部增加版本号与变更日志，类似官方文档的更新记录，写明每一个版本对应的改动内容。";
-    [system, scene].into_iter().flat_map(str::lines).any(|line| {
-        let line = line.trim();
-        line == "@sync-portal index.html" || line == LEGACY_REQUEST
-    })
+    [system, scene]
+        .into_iter()
+        .flat_map(str::lines)
+        .any(|line| {
+            let line = line.trim();
+            line == "@sync-portal index.html" || line == LEGACY_REQUEST
+        })
 }
 
 /// One engine-driven scene run (no host evidence packing).
@@ -1627,10 +1737,18 @@ pub(crate) async fn generate_scene(
             notes.into()
         };
         // Both engines send only feedback when resuming the writer conversation.
-        append_notice_request(&mut feedback, settings.business_notice, &settings.notice_prompt);
+        append_notice_request(
+            &mut feedback,
+            settings.business_notice,
+            &settings.notice_prompt,
+        );
     }
     let mut system = scene_system_prompt(settings, brief);
-    if session.writer.as_ref().is_some_and(|writer| writer.brokered) {
+    if session
+        .writer
+        .as_ref()
+        .is_some_and(|writer| writer.brokered)
+    {
         if portal_requested(&settings.system_prompt, &settings.scene_prompt) {
             system.push_str("\n项目要求同步门户时：整理最新版本日志中的简短摘要并取检查点指纹，用 document_sync_portal 同步。不要对 HTML 调用 document_write。续跑保留其他已核实主题，按原 topic 登记同步回执并核对文档中旧的待同步说明；摘要改动后重新同步。");
         }
@@ -1638,9 +1756,14 @@ pub(crate) async fn generate_scene(
     }
     if settings.verify_dispositions {
         system.push_str("\n\n项目场景策略：\n");
-        system.push_str(&wecom_docgen::fill_docgen_template(&settings.scene_prompt, &[
-            ("doc_dir", &brief.doc_dir), ("date", &brief.date), ("kind", &brief.kind),
-        ]));
+        system.push_str(&wecom_docgen::fill_docgen_template(
+            &settings.scene_prompt,
+            &[
+                ("doc_dir", &brief.doc_dir),
+                ("date", &brief.date),
+                ("kind", &brief.kind),
+            ],
+        ));
     }
     if let Some(skill) = &settings.scene_skill {
         system.push_str(skill);
@@ -1650,7 +1773,11 @@ pub(crate) async fn generate_scene(
             let conn = state.conn.lock().map_err(|_| "能力目录数据库锁不可用")?;
             crate::im_workspace::load(&conn)?
         };
-        system.push_str(&catalog_skill_section(workspace.as_ref(), &brief.workspace, &settings.doc_skill));
+        system.push_str(&catalog_skill_section(
+            workspace.as_ref(),
+            &brief.workspace,
+            &settings.doc_skill,
+        ));
     }
     if settings.verify_dispositions {
         system.push_str("\n\n固定执行约定：\n");
@@ -1662,7 +1789,12 @@ pub(crate) async fn generate_scene(
     if settings.subagents {
         user.push_str("\n独立业务问题可用 research_delegate 并行研究，期间继续自己的分析。");
     }
-    if session.writer.as_ref().is_some_and(|writer| writer.recovering) || !notes.is_empty() {
+    if session
+        .writer
+        .as_ref()
+        .is_some_and(|writer| writer.recovering)
+        || !notes.is_empty()
+    {
         user.push_str("\n请从已有文档和 research_results 的 previous、findings 接续工作。");
     }
     if !notes.is_empty() {
@@ -1704,10 +1836,14 @@ fn review_request(
     if structured {
         request.push_str("请按固定证据协议读取证据并输出结构化 JSON 结论。");
     } else {
-        request.push_str("实质错误用 [阻断] 附文档位置和源码依据，通过请单独写一行 未发现过时或矛盾。");
+        request.push_str(
+            "实质错误用 [阻断] 附文档位置和源码依据，通过请单独写一行 未发现过时或矛盾。",
+        );
     }
     if !previous.is_empty() {
-        let blockers = quality_lines(previous).filter(|line| is_blocker(line)).collect::<Vec<_>>();
+        let blockers = quality_lines(previous)
+            .filter(|line| is_blocker(line))
+            .collect::<Vec<_>>();
         request.push_str("\n优先复核下列问题及修订影响，详见 section=review。\n");
         request.push_str(&cap(&blockers.join("\n"), 1800));
     }
@@ -1748,7 +1884,11 @@ fn review_system(
     } else {
         String::new()
     };
-    let paths = if template.contains("{files}") { files.join("\n") } else { String::new() };
+    let paths = if template.contains("{files}") {
+        files.join("\n")
+    } else {
+        String::new()
+    };
     Ok(wecom_docgen::fill_docgen_template(
         template,
         &[
@@ -1785,7 +1925,14 @@ pub(crate) async fn quality_scene(
     } else {
         &template
     };
-    let mut system = review_system(rendered_template, &brief.doc_dir, summary, coverage, files, handoff.is_some())?;
+    let mut system = review_system(
+        rendered_template,
+        &brief.doc_dir,
+        summary,
+        coverage,
+        files,
+        handoff.is_some(),
+    )?;
     let user = review_request(&template, files, summary, previous, handoff, structured);
     if structured {
         system.push_str("\n\n");
@@ -1801,7 +1948,11 @@ pub(crate) async fn quality_scene(
         &brief.doc_dir,
         None,
         true,
-        format!("质检 · {} · {}\n{system}", crate::reverse_doc_domain::source_leaf(&brief.workspace), brief.date),
+        format!(
+            "质检 · {} · {}\n{system}",
+            crate::reverse_doc_domain::source_leaf(&brief.workspace),
+            brief.date
+        ),
         &user,
         stop,
         services,
@@ -1831,7 +1982,16 @@ pub(crate) async fn analyze_sources(
     reader.report = Some(report);
     reader.research = Some(research);
     let system = "你是工程文档研究员。只读研究业务问题，核实上下游关系，返回结论、工作区相对路径@完整SHA:L行号、关联文档和未确认事项。".to_owned();
-    let system = format!("研究 · {} · {}\n{system}", crate::reverse_doc_domain::source_leaf(&brief.workspace), goal.lines().next().unwrap_or_default().chars().take(48).collect::<String>());
+    let system = format!(
+        "研究 · {} · {}\n{system}",
+        crate::reverse_doc_domain::source_leaf(&brief.workspace),
+        goal.lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(48)
+            .collect::<String>()
+    );
     let user = format!("{}，{}。研究目标：{goal}", brief.kind, brief.date);
     let result = run_turn(
         app,
@@ -1874,7 +2034,11 @@ pub(crate) async fn generate(
         cancelled(&read_stop)?;
         let units: Vec<(SourceSnapshot, Vec<String>, Option<String>)> = if input.members.is_empty()
         {
-            vec![(input.source.clone(), input.files.clone(), input.base.clone())]
+            vec![(
+                input.source.clone(),
+                input.files.clone(),
+                input.base.clone(),
+            )]
         } else {
             input
                 .members
@@ -1897,11 +2061,8 @@ pub(crate) async fn generate(
         for (snapshot, paths, member_base) in &units {
             cancelled(&read_stop)?;
             let leaf = crate::reverse_doc_domain::source_leaf(&snapshot.path).to_owned();
-            let sources = reverse_doc_git::source_files(
-                snapshot,
-                paths,
-                &vec![source_budget; paths.len()],
-            )?;
+            let sources =
+                reverse_doc_git::source_files(snapshot, paths, &vec![source_budget; paths.len()])?;
             let limits = source_budgets(
                 &sources
                     .iter()
@@ -2044,9 +2205,10 @@ pub(crate) fn quality_blocks(raw: &str) -> bool {
 }
 
 pub(crate) fn quality_passed(raw: &str) -> bool {
-    !quality_blocks(raw) && quality_lines(raw).any(|line| {
-        line.trim_end_matches([' ', '*', '_', '`', '。', '.', '！', '!']) == "未发现过时或矛盾"
-    })
+    !quality_blocks(raw)
+        && quality_lines(raw).any(|line| {
+            line.trim_end_matches([' ', '*', '_', '`', '。', '.', '！', '!']) == "未发现过时或矛盾"
+        })
 }
 
 fn quality_verdict(
@@ -2106,10 +2268,7 @@ pub(crate) async fn quality(
             } else {
                 batch.members.iter().any(|member| member.source.sha == sha)
             };
-            if !sha_ok
-                || !batch.files.iter().any(|p| p == path)
-                || !in_batch.insert((path, doc))
-            {
+            if !sha_ok || !batch.files.iter().any(|p| p == path) || !in_batch.insert((path, doc)) {
                 continue;
             }
             let count = sample_counts.entry(&batch.source.path).or_insert(0);
@@ -2251,18 +2410,23 @@ pub(crate) fn persist_references(
     // scene source without requiring a host file whitelist.
     if batches.is_empty() && !sources.is_empty() {
         for summary in summaries {
-            for (section, row) in sections(summary).filter(|(section, _)| *section == "代码引用") {
+            for (section, row) in sections(summary).filter(|(section, _)| *section == "代码引用")
+            {
                 let Some((source, doc)) = arrow(row) else {
                     continue;
                 };
                 let Some((path, sha, from, end)) = citation(source) else {
                     continue;
                 };
-                let Some((scene, repo_rel)) = scene_citation_path(engine_root, path, sha, sources) else {
+                let Some((scene, repo_rel)) = scene_citation_path(engine_root, path, sha, sources)
+                else {
                     continue;
                 };
-                let prefix = workspace.strip_prefix(engine_root).ok()
-                    .map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+                let prefix = workspace
+                    .strip_prefix(engine_root)
+                    .ok()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
                 let doc = doc.strip_prefix(&format!("{prefix}/")).unwrap_or(doc);
                 let text = docs.entry(doc).or_insert_with(|| {
                     document_target(workspace, doc_dir, doc)
@@ -2301,12 +2465,23 @@ fn scene_citation_path<'a>(
     let matches = sources.iter().filter(|source| source.sha == sha);
     let mut candidates = matches.clone();
     let first = candidates.next()?;
-    let explicit = matches.filter_map(|source| {
-        let prefix = Path::new(&source.path).strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
-        let rel = path.strip_prefix(&format!("{prefix}/"))?;
-        Some((source, rel.to_owned()))
-    }).max_by_key(|(source, _)| source.path.len());
-    explicit.or_else(|| candidates.next().is_none().then(|| (first, path.to_owned())))
+    let explicit = matches
+        .filter_map(|source| {
+            let prefix = Path::new(&source.path)
+                .strip_prefix(root)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let rel = path.strip_prefix(&format!("{prefix}/"))?;
+            Some((source, rel.to_owned()))
+        })
+        .max_by_key(|(source, _)| source.path.len());
+    explicit.or_else(|| {
+        candidates
+            .next()
+            .is_none()
+            .then(|| (first, path.to_owned()))
+    })
 }
 
 #[cfg(test)]
@@ -2318,7 +2493,14 @@ mod tests {
         let files = vec!["doc/订单.md".to_owned(); 500];
         let summary = "已修订订单规则".repeat(2000);
         let previous = "## [阻断] 调用顺序错误\n[建议] 排版";
-        let request = review_request(DEFAULT_QUALITY_PROMPT, &files, &summary, previous, None, false);
+        let request = review_request(
+            DEFAULT_QUALITY_PROMPT,
+            &files,
+            &summary,
+            previous,
+            None,
+            false,
+        );
         assert!(request.contains("调用顺序错误") && request.contains("section=review"));
         assert!(request.contains("doc/订单.md") && request.contains("已修订订单规则"));
         assert!(!request.contains("排版") && request.len() < 5000);
@@ -2326,9 +2508,24 @@ mod tests {
         assert!(!custom.contains("订单") && !custom.contains("section=review"));
 
         let handoff = "最新检查点线索";
-        let guided = review_request(DEFAULT_QUALITY_PROMPT, &files, &summary, previous, Some(handoff), false);
+        let guided = review_request(
+            DEFAULT_QUALITY_PROMPT,
+            &files,
+            &summary,
+            previous,
+            Some(handoff),
+            false,
+        );
         assert!(guided.find("调用顺序错误").unwrap() < guided.find(handoff).unwrap());
-        for required in ["list_services", "list_changes", "findings", "coverage", "previous", "files/diff", "工具不可用"] {
+        for required in [
+            "list_services",
+            "list_changes",
+            "findings",
+            "coverage",
+            "previous",
+            "files/diff",
+            "工具不可用",
+        ] {
             assert!(guided.contains(required));
         }
         assert!(!guided.contains("订单") && !guided.contains("排版"));
@@ -2342,11 +2539,28 @@ mod tests {
         let template = "{doc_dir}|{index}|{files}|{summary}|{coverage}";
         let expected = format!("repo/doc|repo/doc/|doc/a.md\ndoc/b.md|{summary}|[\"核验记录\"]");
         for guided in [false, true] {
-            let system = review_system(template, "repo/doc", &summary, &coverage, &files, guided).unwrap();
+            let system =
+                review_system(template, "repo/doc", &summary, &coverage, &files, guided).unwrap();
             assert_eq!(system, expected);
         }
-        let old = review_system(DEFAULT_QUALITY_PROMPT, "repo/doc", &summary, &coverage, &files, false).unwrap();
-        let new = review_system(DEFAULT_QUALITY_PROMPT, "repo/doc", &summary, &coverage, &files, true).unwrap();
+        let old = review_system(
+            DEFAULT_QUALITY_PROMPT,
+            "repo/doc",
+            &summary,
+            &coverage,
+            &files,
+            false,
+        )
+        .unwrap();
+        let new = review_system(
+            DEFAULT_QUALITY_PROMPT,
+            "repo/doc",
+            &summary,
+            &coverage,
+            &files,
+            true,
+        )
+        .unwrap();
         assert!(old.contains("与本轮摘要") && !new.contains("与本轮摘要"));
         assert!(new.contains("检查点与固定提交") && !new.contains("作者长摘要"));
     }
@@ -2371,7 +2585,13 @@ mod tests {
 
     #[test]
     fn only_configured_writers_request_the_full_business_list() {
-        let initial = scene_user_prompt(&SceneBrief { kind: "backfill".into(), ..Default::default() }, true);
+        let initial = scene_user_prompt(
+            &SceneBrief {
+                kind: "backfill".into(),
+                ..Default::default()
+            },
+            true,
+        );
         assert!(initial.contains("任务：backfill") && !initial.contains("/skill:"));
         // Initial generation and continuation use the same notification instructions.
         for base in [&*initial, "继续修订已有文档"] {
@@ -2387,7 +2607,9 @@ mod tests {
                 "文档回退后重新生成时，按本次取证范围内的提交列出已写入或补回文档的变化",
                 "日期回填（backfill）：只列区间内有证据的历史变化，结合当前源码核实现状",
                 "类型用新增、优化、规则调整、修复或下线",
-                "固定输出约定：", "最多10条", "单写「无」",
+                "固定输出约定：",
+                "最多10条",
+                "单写「无」",
             ] {
                 assert_eq!(prompt.matches(rule).count(), 1, "{rule}");
             }
@@ -2403,10 +2625,7 @@ mod tests {
     fn classify_change_kind_separates_build_and_code_paths() {
         assert_eq!(classify_change_kind(&[]), "none");
         assert_eq!(classify_change_kind(&["pom.xml".into()]), "build");
-        assert_eq!(
-            classify_change_kind(&["src/Service.java".into()]),
-            "code"
-        );
+        assert_eq!(classify_change_kind(&["src/Service.java".into()]), "code");
         assert_eq!(
             classify_change_kind(&["pom.xml".into(), "src/Service.java".into()]),
             "mixed"
@@ -2416,17 +2635,37 @@ mod tests {
     #[test]
     fn scene_prompt_is_constant_size_with_28_services() {
         let brief = SceneBrief {
-            workspace: "prod".into(), doc_dir:"parent/doc".into(), kind:"backfill".into(),
-            date:"2026-12-10 ~ 2026-12-16".into(),
-            sources: (0..28).map(|n| SceneSource {
-                path: format!("prod/{n}/orders-service"), sha:format!("{n:040x}"), branch:"release".into(),
-                commit_subjects:vec!["feat: 上线发票导出".into();8], ..Default::default()
-            }).collect(), ..Default::default()
+            workspace: "prod".into(),
+            doc_dir: "parent/doc".into(),
+            kind: "backfill".into(),
+            date: "2026-12-10 ~ 2026-12-16".into(),
+            sources: (0..28)
+                .map(|n| SceneSource {
+                    path: format!("prod/{n}/orders-service"),
+                    sha: format!("{n:040x}"),
+                    branch: "release".into(),
+                    commit_subjects: vec!["feat: 上线发票导出".into(); 8],
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
         };
         let prompt = scene_user_prompt(&brief, false);
-        assert!(prompt.contains("28 个") && prompt.contains("parent/doc/") && prompt.contains("2026-12-16"));
-        assert!(!prompt.contains("orders-service") && !prompt.contains("feat:") && !prompt.contains(&brief.sources[0].sha));
-        let size = prompt.chars().count() + DEFAULT_SYSTEM_PROMPT.chars().count() + catalog_skill_section(None, "", "reverse-doc").chars().count();
+        assert!(
+            prompt.contains("28 个")
+                && prompt.contains("parent/doc/")
+                && prompt.contains("2026-12-16")
+        );
+        assert!(
+            !prompt.contains("orders-service")
+                && !prompt.contains("feat:")
+                && !prompt.contains(&brief.sources[0].sha)
+        );
+        let size = prompt.chars().count()
+            + DEFAULT_SYSTEM_PROMPT.chars().count()
+            + catalog_skill_section(None, "", "reverse-doc")
+                .chars()
+                .count();
         let index = scene_files_index(&brief).chars().count();
         println!("28 services: default scene {size} chars, legacy index alone {index} chars");
         assert!(size * 10 < index * 3);
@@ -3031,7 +3270,10 @@ mod tests {
         let found = wecom_docgen::load_references()
             .into_iter()
             .any(|item| item.project_id == project_id && item.source_path == "src/Service.java");
-        assert!(found, "engine citations should upsert without batch file lists");
+        assert!(
+            found,
+            "engine citations should upsert without batch file lists"
+        );
         let mut retained = wecom_docgen::load_references();
         retained.retain(|item| item.project_id != project_id);
         if let Some(path) = std::env::var_os("APPDATA").map(|base| {

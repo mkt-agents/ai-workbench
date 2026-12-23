@@ -1,8 +1,8 @@
+use chrono::Local;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use chrono::Local;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -24,7 +24,9 @@ fn hosts_path() -> PathBuf {
 fn backups_dir() -> Result<PathBuf, String> {
     let appdata = std::env::var("APPDATA")
         .map_err(|_| "Failed to resolve APPDATA environment variable".to_string())?;
-    let dir = Path::new(&appdata).join("com.ai-workbench.app").join("hosts-backups");
+    let dir = Path::new(&appdata)
+        .join("com.ai-workbench.app")
+        .join("hosts-backups");
     fs::create_dir_all(&dir).map_err(|e| format!("Failed to create backups dir: {}", e))?;
     Ok(dir)
 }
@@ -197,8 +199,7 @@ pub struct HostBackup {
 pub fn list_host_backups() -> Result<Vec<HostBackup>, String> {
     let dir = backups_dir()?;
     let mut result = Vec::new();
-    let entries =
-        fs::read_dir(&dir).map_err(|e| format!("Failed to read backups dir: {}", e))?;
+    let entries = fs::read_dir(&dir).map_err(|e| format!("Failed to read backups dir: {}", e))?;
     for entry in entries.flatten() {
         let p = entry.path();
         if p.extension().map(|e| e == "bak").unwrap_or(false) {
@@ -225,8 +226,7 @@ pub async fn restore_host_backup(path: String) -> Result<String, String> {
 fn restore_host_backup_sync(path: String) -> Result<String, String> {
     let p = Path::new(&path);
     path_under_backups(p)?;
-    let content =
-        fs::read_to_string(p).map_err(|e| format!("Failed to read backup: {}", e))?;
+    let content = fs::read_to_string(p).map_err(|e| format!("Failed to read backup: {}", e))?;
     let _ = backup_hosts();
     fs::write(hosts_path(), content).map_err(|e| format!("Failed to restore hosts: {}", e))?;
     flush_dns();
@@ -259,7 +259,10 @@ fn ps_quote(s: &str) -> String {
 /// unquoted `-ArgumentList` joining.
 fn ps_encode(script: &str) -> String {
     use base64::Engine;
-    let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
@@ -324,8 +327,13 @@ mod tests {
             .nth(1)
             .and_then(|s| s.split('\'').next())
             .unwrap();
-        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
-        let units: Vec<u16> = bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        let units: Vec<u16> = bytes
+            .chunks(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
         let inner = String::from_utf16(&units).unwrap();
         assert!(inner.starts_with("Start-Sleep"));
         assert!(inner.ends_with(r"'C:\Apps\AI Workbench\ai-workbench.exe'"));

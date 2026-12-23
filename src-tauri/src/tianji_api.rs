@@ -306,7 +306,7 @@ async fn handle_conn(app: AppHandle, mut stream: TcpStream) {
         let _ = respond_json(&mut stream, 200, &body).await;
     } else if req.method == "POST" && path.ends_with("/chat/completions") {
         handle_chat(&state, &app, &mut stream, &req.body).await;
-    } else if req.method == "GET" && (path == "/v1" || path == "" ) {
+    } else if req.method == "GET" && (path == "/v1" || path == "") {
         let _ = respond_json(
             &mut stream,
             200,
@@ -379,7 +379,9 @@ async fn map_messages(messages: &[OaiMessage]) -> Result<(String, Vec<Message>),
                                 "text" => {
                                     if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
                                         if !t.trim().is_empty() {
-                                            blocks.push(Block::Text { text: t.to_string() });
+                                            blocks.push(Block::Text {
+                                                text: t.to_string(),
+                                            });
                                         }
                                     }
                                 }
@@ -392,15 +394,19 @@ async fn map_messages(messages: &[OaiMessage]) -> Result<(String, Vec<Message>),
                                     if url.starts_with("data:") {
                                         // data:<mime>;base64,<data>
                                         if let Some((mime, data)) = parse_data_url(url) {
-                                            blocks.push(Block::Image { media_type: mime, data });
+                                            blocks.push(Block::Image {
+                                                media_type: mime,
+                                                data,
+                                            });
                                         }
                                     } else if url.starts_with("http://")
                                         || url.starts_with("https://")
                                     {
                                         match fetch_base64(url).await {
-                                            Ok((mime, data)) => {
-                                                blocks.push(Block::Image { media_type: mime, data })
-                                            }
+                                            Ok((mime, data)) => blocks.push(Block::Image {
+                                                media_type: mime,
+                                                data,
+                                            }),
                                             Err(e) => blocks.push(Block::Text {
                                                 text: format!("[图片获取失败：{e}]"),
                                             }),
@@ -665,7 +671,12 @@ async fn handle_stream(
         return Err("端点未启用".into());
     };
     let Some(agent) = cfg.agent else {
-        let _ = respond_json(stream, 500, &err_json("未绑定模型：请在设置里保存一次天玑配置")).await;
+        let _ = respond_json(
+            stream,
+            500,
+            &err_json("未绑定模型：请在设置里保存一次天玑配置"),
+        )
+        .await;
         return Err("未绑定模型".into());
     };
     let seq = state.seq.fetch_add(1, Ordering::SeqCst);
@@ -757,7 +768,13 @@ async fn handle_stream(
         Err(e) => {
             // 已开始流式就无法改状态码：把错误作为文本收尾
             let _ = stream
-                .write_all(sse(serde_json::json!({"content": format!("\n\n（出错：{e}）")}), None).as_bytes())
+                .write_all(
+                    sse(
+                        serde_json::json!({"content": format!("\n\n（出错：{e}）")}),
+                        None,
+                    )
+                    .as_bytes(),
+                )
                 .await;
             let _ = stream
                 .write_all(sse(serde_json::json!({}), Some("stop")).as_bytes())
@@ -773,7 +790,11 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-async fn respond_json(stream: &mut TcpStream, code: u16, body: &serde_json::Value) -> std::io::Result<()> {
+async fn respond_json(
+    stream: &mut TcpStream,
+    code: u16,
+    body: &serde_json::Value,
+) -> std::io::Result<()> {
     let reason = match code {
         200 => "OK",
         400 => "Bad Request",
@@ -806,8 +827,14 @@ mod tests {
     #[tokio::test]
     async fn maps_plain_messages() {
         let msgs = vec![
-            OaiMessage { role: "system".into(), content: serde_json::json!("be nice") },
-            OaiMessage { role: "user".into(), content: serde_json::json!("hi") },
+            OaiMessage {
+                role: "system".into(),
+                content: serde_json::json!("be nice"),
+            },
+            OaiMessage {
+                role: "user".into(),
+                content: serde_json::json!("hi"),
+            },
         ];
         let (sys, out) = map_messages(&msgs).await.unwrap();
         assert_eq!(sys, "be nice");

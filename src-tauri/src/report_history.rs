@@ -67,7 +67,11 @@ pub struct HistoryEntry {
 
 /// Insert one answer and drop the oldest rows past `MAX_ENTRIES`, so the table
 /// cannot grow without bound. Returns the new row id.
-pub fn insert_entry(conn: &Connection, input: &HistoryInput, created_at: i64) -> Result<i64, String> {
+pub fn insert_entry(
+    conn: &Connection,
+    input: &HistoryInput,
+    created_at: i64,
+) -> Result<i64, String> {
     conn.execute(
         "INSERT INTO report_ai_history
             (target_kind, target_label, baseline, model, requirement, markdown, created_at)
@@ -119,7 +123,8 @@ pub fn list_entries(conn: &Connection) -> Result<Vec<HistoryEntry>, String> {
             })
         })
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 pub fn delete_entry(conn: &Connection, id: i64) -> Result<(), String> {
@@ -155,7 +160,9 @@ pub async fn save_report_ai_history(
 }
 
 #[tauri::command]
-pub async fn list_report_ai_history(state: tauri::State<'_, DbState>) -> Result<Vec<HistoryEntry>, String> {
+pub async fn list_report_ai_history(
+    state: tauri::State<'_, DbState>,
+) -> Result<Vec<HistoryEntry>, String> {
     let conn = std::sync::Arc::clone(&state.conn);
     tokio::task::spawn_blocking(move || {
         let guard = conn.lock().map_err(|e| e.to_string())?;
@@ -166,7 +173,10 @@ pub async fn list_report_ai_history(state: tauri::State<'_, DbState>) -> Result<
 }
 
 #[tauri::command]
-pub async fn delete_report_ai_history(state: tauri::State<'_, DbState>, id: i64) -> Result<(), String> {
+pub async fn delete_report_ai_history(
+    state: tauri::State<'_, DbState>,
+    id: i64,
+) -> Result<(), String> {
     let conn = std::sync::Arc::clone(&state.conn);
     tokio::task::spawn_blocking(move || {
         let guard = conn.lock().map_err(|e| e.to_string())?;
@@ -207,7 +217,12 @@ mod tests {
     #[test]
     fn round_trips_an_entry_with_its_context() {
         let conn = mem_conn();
-        let id = insert_entry(&conn, &input("p1", "## 必测场景\n- [P0] 退款"), 1_700_000_000_000).unwrap();
+        let id = insert_entry(
+            &conn,
+            &input("p1", "## 必测场景\n- [P0] 退款"),
+            1_700_000_000_000,
+        )
+        .unwrap();
         let entries = list_entries(&conn).unwrap();
         assert_eq!(entries.len(), 1);
         let entry = &entries[0];
@@ -225,7 +240,11 @@ mod tests {
         let conn = mem_conn();
         insert_entry(&conn, &input("old", "a"), 1_000).unwrap();
         insert_entry(&conn, &input("new", "b"), 2_000).unwrap();
-        let labels: Vec<String> = list_entries(&conn).unwrap().into_iter().map(|e| e.target_label).collect();
+        let labels: Vec<String> = list_entries(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.target_label)
+            .collect();
         assert_eq!(labels, vec!["new".to_string(), "old".to_string()]);
     }
 
@@ -233,7 +252,12 @@ mod tests {
     fn keeps_only_the_newest_entries() {
         let conn = mem_conn();
         for index in 0..(MAX_ENTRIES + 5) {
-            insert_entry(&conn, &input(&format!("repo-{}", index), "x"), 1_000 + index).unwrap();
+            insert_entry(
+                &conn,
+                &input(&format!("repo-{}", index), "x"),
+                1_000 + index,
+            )
+            .unwrap();
         }
         let entries = list_entries(&conn).unwrap();
         assert_eq!(entries.len(), MAX_ENTRIES as usize);

@@ -80,8 +80,7 @@ fn hidden_cmd(program: &str) -> Command {
 }
 
 fn app_data_dir() -> Result<PathBuf, String> {
-    let appdata =
-        std::env::var("APPDATA").map_err(|_| "Failed to resolve APPDATA".to_string())?;
+    let appdata = std::env::var("APPDATA").map_err(|_| "Failed to resolve APPDATA".to_string())?;
     let dir = Path::new(&appdata).join("com.ai-workbench.app");
     fs::create_dir_all(&dir).map_err(|e| format!("Failed to create app data dir: {}", e))?;
     Ok(dir)
@@ -346,8 +345,8 @@ fn reg_sz(
     path: &str,
     value_name: Option<&str>,
 ) -> Option<String> {
-    use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
     use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
 
     let path_w: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     let name_w: Vec<u16> = value_name
@@ -412,16 +411,16 @@ fn default_browser_command(url: &str) -> Option<(String, Vec<String>)> {
         return None;
     }
     let rel = format!(r"Software\Classes\{prog_id}\shell\open\command");
-    let template = reg_sz(HKEY_CURRENT_USER, &rel, None)
-        .or_else(|| reg_sz(HKEY_LOCAL_MACHINE, &rel, None))?;
+    let template =
+        reg_sz(HKEY_CURRENT_USER, &rel, None).or_else(|| reg_sz(HKEY_LOCAL_MACHINE, &rel, None))?;
     browser_command_args(&template, url)
 }
 
 pub(crate) fn open_url(url: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let (exe, args) = default_browser_command(url)
-            .ok_or_else(|| "没有读到系统默认浏览器".to_string())?;
+        let (exe, args) =
+            default_browser_command(url).ok_or_else(|| "没有读到系统默认浏览器".to_string())?;
         let mut cmd = Command::new(exe);
         cmd.creation_flags(CREATE_NO_WINDOW);
         cmd.args(args)
@@ -474,9 +473,8 @@ fn is_local_file_url(url: &str) -> bool {
 pub fn open_in_browser(url: String) -> Result<(), String> {
     let trimmed = url.trim();
     let lower = trimmed.to_lowercase();
-    let ok = lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || is_local_file_url(trimmed);
+    let ok =
+        lower.starts_with("http://") || lower.starts_with("https://") || is_local_file_url(trimmed);
     if !ok {
         return Err("仅支持打开 http(s) 或本地 file:// 链接".to_string());
     }
@@ -909,7 +907,9 @@ fn explain_cloudflared_line(line: &str) -> Option<String> {
             "[cloudflared] Tunnel Token 无效或已过期：到 Cloudflare Zero Trust 重新复制 token 并更新绑定".into(),
         );
     }
-    if lower.contains("credentials file") && (lower.contains("not found") || lower.contains("no such file")) {
+    if lower.contains("credentials file")
+        && (lower.contains("not found") || lower.contains("no such file"))
+    {
         return Some(
             "[cloudflared] 找不到隧道凭据文件：检查 config.yml 里 credentials-file 指向的 <隧道ID>.json 是否存在".into(),
         );
@@ -1001,7 +1001,15 @@ fn spawn_log_readers(
         false,
         registered.clone(),
     );
-    spawn_one(app, stderr, session_id, log_tag, parse_trycloudflare, true, registered);
+    spawn_one(
+        app,
+        stderr,
+        session_id,
+        log_tag,
+        parse_trycloudflare,
+        true,
+        registered,
+    );
 }
 
 #[tauri::command]
@@ -1020,10 +1028,7 @@ pub fn cloudflared_tunnel_status(state: State<'_, CloudflaredState>) -> Vec<Tunn
 /// edge-protocol negotiation. HTTP2 is the escape hatch when QUIC (UDP 7844)
 /// is throttled or blocked — a common cause of tunnels that never register.
 fn push_protocol(cmd: &mut std::process::Command, protocol: Option<&str>) {
-    let p = protocol
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
+    let p = protocol.unwrap_or("").trim().to_ascii_lowercase();
     if p == "http2" || p == "quic" {
         cmd.args(["--protocol", &p]);
     }
@@ -1059,10 +1064,7 @@ fn cloudflared_start_quick_tunnel_sync(
             .next()
             .unwrap_or("quick")
             .trim_matches(|c: char| !c.is_ascii_digit());
-        format!(
-            "quick:{}",
-            if port.is_empty() { "url" } else { port }
-        )
+        format!("quick:{}", if port.is_empty() { "url" } else { port })
     };
 
     {
@@ -1772,10 +1774,10 @@ fn cloudflared_setup_new_domain_sync(
     }
 
     // 1. 读取并解析 config.yml
-    let content = fs::read_to_string(&cfg_path)
-        .map_err(|e| format!("读取 config.yml 失败: {}", e))?;
-    let mut config: serde_yaml::Value = serde_yaml::from_str(&content)
-        .map_err(|e| format!("解析 config.yml 失败: {}", e))?;
+    let content =
+        fs::read_to_string(&cfg_path).map_err(|e| format!("读取 config.yml 失败: {}", e))?;
+    let mut config: serde_yaml::Value =
+        serde_yaml::from_str(&content).map_err(|e| format!("解析 config.yml 失败: {}", e))?;
 
     // 2. 获取隧道名称
     let tunnel_name = config
@@ -1821,9 +1823,9 @@ fn cloudflared_setup_new_domain_sync(
         .map_err(|e| format!("构造 ingress 规则失败: {}", e))?;
 
         // 找到 catch-all 的位置（最后一个只有 service 没有 hostname 的条目）
-        let catch_all_idx = ingress.iter().rposition(|item| {
-            item.get("hostname").is_none() && item.get("service").is_some()
-        });
+        let catch_all_idx = ingress
+            .iter()
+            .rposition(|item| item.get("hostname").is_none() && item.get("service").is_some());
 
         match catch_all_idx {
             Some(idx) => ingress.insert(idx, new_rule),
@@ -1853,8 +1855,9 @@ fn cloudflared_setup_new_domain_sync(
 
     let updated = match patch_ingress_text(&content, &host, &service) {
         Ok(text) => text,
-        Err(_) => serde_yaml::to_string(&config)
-            .map_err(|e| format!("序列化 config.yml 失败: {}", e))?,
+        Err(_) => {
+            serde_yaml::to_string(&config).map_err(|e| format!("序列化 config.yml 失败: {}", e))?
+        }
     };
     write_config_replacing(&cfg_path, updated.as_bytes())?;
 
@@ -1959,10 +1962,12 @@ fn patch_ingress_text(content: &str, host: &str, service: &str) -> Result<String
         let item = lines[item_start..item_end].join("\n");
         let item_host = yaml_field_in_item(&item, "hostname");
         if item_host.as_deref() == Some(host) {
-            if let Some(rel) = lines[item_start..item_end]
-                .iter()
-                .position(|line| line.trim().trim_start_matches("- ").trim().starts_with("service:"))
-            {
+            if let Some(rel) = lines[item_start..item_end].iter().position(|line| {
+                line.trim()
+                    .trim_start_matches("- ")
+                    .trim()
+                    .starts_with("service:")
+            }) {
                 let abs = item_start + rel;
                 let indent = leading_ws(&lines[abs]).to_string();
                 lines[abs] = format!("{indent}service: {service}");
@@ -2196,7 +2201,10 @@ ingress:
             "",
             "failed to create CNAME: record already exists"
         ));
-        assert!(route_dns_target_exists("CNAME record already configured", ""));
+        assert!(route_dns_target_exists(
+            "CNAME record already configured",
+            ""
+        ));
         assert!(!route_dns_target_exists(
             "",
             "failed to fetch credentials: authentication error"
@@ -2233,8 +2241,9 @@ ingress:
 
     #[test]
     fn explains_quick_tunnel_invalid_id() {
-        let hint = explain_cloudflared_line("failed to parse quick Tunnel ID: invalid UUID length: 0")
-            .expect("quick tunnel provisioning hint expected");
+        let hint =
+            explain_cloudflared_line("failed to parse quick Tunnel ID: invalid UUID length: 0")
+                .expect("quick tunnel provisioning hint expected");
         assert!(hint.contains("隧道 ID"));
     }
 

@@ -121,7 +121,8 @@ fn seed_score(path: &str) -> i32 {
     if file == "pom.xml" || file == "package.json" || file == "cargo.toml" {
         score += 110;
     }
-    if file.contains("application") && (file.ends_with(".yml") || file.ends_with(".yaml") || file.ends_with(".properties"))
+    if file.contains("application")
+        && (file.ends_with(".yml") || file.ends_with(".yaml") || file.ends_with(".properties"))
     {
         score += 100;
     }
@@ -157,7 +158,8 @@ pub(crate) fn select_seeds(files: &[String], limit: usize) -> Vec<String> {
     if limit == 0 || files.is_empty() {
         return Vec::new();
     }
-    let mut ranked: Vec<(i32, &String)> = files.iter().map(|path| (seed_score(path), path)).collect();
+    let mut ranked: Vec<(i32, &String)> =
+        files.iter().map(|path| (seed_score(path), path)).collect();
     ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
     let mut out = Vec::new();
     let mut seen_dirs = 0_usize;
@@ -206,10 +208,12 @@ pub(crate) fn plan_atlas_batches(
     for (snapshot, files, commits) in repos {
         total_eligible += files.len();
         let id = domain_from_repo_path(&snapshot.path);
-        let entry = by_domain.entry(id.key.clone()).or_insert_with(|| DomainBucket {
-            id: id.clone(),
-            members: Vec::new(),
-        });
+        let entry = by_domain
+            .entry(id.key.clone())
+            .or_insert_with(|| DomainBucket {
+                id: id.clone(),
+                members: Vec::new(),
+            });
         entry.members.push((snapshot, files, commits));
     }
 
@@ -301,12 +305,7 @@ pub(crate) fn plan_atlas_batches(
 }
 
 /// One source repo's change evidence for incremental / backfill domain packing.
-pub(crate) type ChangeRepo = (
-    SourceSnapshot,
-    Vec<String>,
-    Vec<String>,
-    Option<String>,
-);
+pub(crate) type ChangeRepo = (SourceSnapshot, Vec<String>, Vec<String>, Option<String>);
 
 /// Merge incremental / backfill changes by business domain (no seed sampling).
 /// Oversized domains are sliced by file count / byte budget; each slice keeps the same domain_* .
@@ -347,7 +346,12 @@ pub(crate) fn plan_change_batches(
             .collect();
         sized.push((snapshot, sized_files, commits, base));
     }
-    Ok(plan_change_batches_sized(sized, date, byte_budget, file_cap))
+    Ok(plan_change_batches_sized(
+        sized,
+        date,
+        byte_budget,
+        file_cap,
+    ))
 }
 
 /// Pure packing for change batches (sizes already resolved). Used by tests without Git.
@@ -377,10 +381,12 @@ pub(crate) fn plan_change_batches_sized(
             continue;
         }
         let id = domain_from_repo_path(&snapshot.path);
-        let entry = by_domain.entry(id.key.clone()).or_insert_with(|| ChangeBucket {
-            id: id.clone(),
-            members: Vec::new(),
-        });
+        let entry = by_domain
+            .entry(id.key.clone())
+            .or_insert_with(|| ChangeBucket {
+                id: id.clone(),
+                members: Vec::new(),
+            });
         entry.members.push((snapshot, files, commits, base));
     }
 
@@ -395,9 +401,7 @@ pub(crate) fn plan_change_batches_sized(
         entries.sort_by(|a, b| {
             let leaf_a = source_leaf(&bucket.members[a.0].0.path);
             let leaf_b = source_leaf(&bucket.members[b.0].0.path);
-            leaf_a
-                .cmp(leaf_b)
-                .then_with(|| a.1.cmp(&b.1))
+            leaf_a.cmp(leaf_b).then_with(|| a.1.cmp(&b.1))
         });
 
         let mut domain_commits = Vec::new();
@@ -428,9 +432,7 @@ pub(crate) fn plan_change_batches_sized(
                 continue;
             }
             let primary = members[0].source.clone();
-            let batch_base = members
-                .iter()
-                .find_map(|member| member.base.clone());
+            let batch_base = members.iter().find_map(|member| member.base.clone());
             let flat_files: Vec<String> = members
                 .iter()
                 .flat_map(|member| {
@@ -587,7 +589,10 @@ mod tests {
         assert_eq!(batch.domain_key.as_deref(), Some("account"));
         assert_eq!(batch.members.len(), 2);
         assert!(plan.total_eligible >= 5);
-        assert!(plan.host_skipped + batch.members.iter().map(|m| m.files.len()).sum::<usize>() == plan.total_eligible);
+        assert!(
+            plan.host_skipped + batch.members.iter().map(|m| m.files.len()).sum::<usize>()
+                == plan.total_eligible
+        );
     }
 
     #[test]
@@ -630,8 +635,14 @@ mod tests {
         assert_eq!(batch.domain_label.as_deref(), Some("账户"));
         assert_eq!(batch.members.len(), 2);
         assert_eq!(batch.seed_file_count(), 3);
-        assert!(batch.files.iter().any(|p| p.starts_with("pmys.saas.account.sdk/")));
-        assert!(batch.files.iter().any(|p| p.starts_with("pmys.saas.account.service/")));
+        assert!(batch
+            .files
+            .iter()
+            .any(|p| p.starts_with("pmys.saas.account.sdk/")));
+        assert!(batch
+            .files
+            .iter()
+            .any(|p| p.starts_with("pmys.saas.account.service/")));
         assert!(batch.host_skips.is_empty());
         assert_eq!(batch.commits, vec!["c1".to_owned(), "c2".to_owned()]);
         assert!(batch.is_atlas_domain());

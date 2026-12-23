@@ -10,8 +10,7 @@ use crate::codex_quota::{http_client, now_unix, REAUTH_MESSAGE};
 use crate::quota_accounts::{token_for, Provider};
 use crate::DbState;
 
-const USAGE_URL: &str =
-    "https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus";
+const USAGE_URL: &str = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,7 +93,9 @@ pub fn parse_sand_usage_status(body: &str) -> Option<SandUsage> {
     let uses_pooled = root
         .get("usesPooledEnterpriseAllowance")
         .and_then(|v| v.as_bool());
-    let has_nonzero = root.get("hasNonZeroIncludedLimit").and_then(|v| v.as_bool());
+    let has_nonzero = root
+        .get("hasNonZeroIncludedLimit")
+        .and_then(|v| v.as_bool());
     let included_zero = root.get("includedLimitZero").and_then(|v| v.as_bool());
     // 用量 / 重置 / 额度门控字段至少要有一个，否则当响应不对。
     if usage_percent.is_none()
@@ -126,7 +127,10 @@ pub fn parse_sand_usage_status(body: &str) -> Option<SandUsage> {
 }
 
 #[tauri::command]
-pub async fn grok_bot_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Result<GrokQuotaDto, String> {
+pub async fn grok_bot_quota_fetch(
+    state: tauri::State<'_, DbState>,
+    id: i64,
+) -> Result<GrokQuotaDto, String> {
     let stored = match token_for(Arc::clone(&state.conn), id, Provider::Grok).await {
         Ok(t) => t,
         Err(message) => return Ok(GrokQuotaDto::err(id, None, message)),

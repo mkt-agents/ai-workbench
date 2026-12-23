@@ -55,8 +55,13 @@ pub fn parse_log_z(raw: &str) -> (Vec<CommitBrief>, BTreeMap<String, Vec<String>
     let mut briefs = Vec::new();
     let mut by_file: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for record in raw.split('\u{2}') {
-        let Some((fields, names)) = record.split_once('\u{1}') else { continue };
-        let cols: Vec<&str> = fields.splitn(6, '\0').map(|c| c.trim_matches('\n')).collect();
+        let Some((fields, names)) = record.split_once('\u{1}') else {
+            continue;
+        };
+        let cols: Vec<&str> = fields
+            .splitn(6, '\0')
+            .map(|c| c.trim_matches('\n'))
+            .collect();
         if cols.len() < 6 || cols[0].is_empty() {
             continue;
         }
@@ -149,7 +154,11 @@ pub fn parse_name_status_z(raw: &str) -> Vec<(String, Option<String>, String)> {
         let status = fields[i].trim_start_matches(['\n', '\r', ' ']).to_string();
         let code: String = status.chars().take(1).collect();
         if matches!(code.as_str(), "R" | "C") && i + 2 < fields.len() {
-            out.push((code, Some(fields[i + 1].to_string()), fields[i + 2].to_string()));
+            out.push((
+                code,
+                Some(fields[i + 1].to_string()),
+                fields[i + 2].to_string(),
+            ));
             i += 3;
         } else if i + 1 < fields.len() {
             out.push((code, None, fields[i + 1].to_string()));
@@ -174,7 +183,11 @@ pub fn parse_numstat_z(raw: &str) -> Vec<(u32, u32, Option<String>, String)> {
             continue;
         }
         let mut parts = head.splitn(3, '\t');
-        let (adds_raw, dels_raw, path_raw) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        let (adds_raw, dels_raw, path_raw) = (
+            parts.next().unwrap_or(""),
+            parts.next().unwrap_or(""),
+            parts.next().unwrap_or(""),
+        );
         let adds = adds_raw.trim().parse().unwrap_or(0);
         let dels = dels_raw.trim().parse().unwrap_or(0);
         if !path_raw.trim().is_empty() {
@@ -198,13 +211,30 @@ pub fn parse_numstat_z(raw: &str) -> Vec<(u32, u32, Option<String>, String)> {
 fn is_code(path: &str) -> bool {
     !matches!(
         extension(path).as_str(),
-        "md" | "txt" | "adoc" | "png" | "jpg" | "jpeg" | "gif" | "ico" | "svg" | "woff" | "woff2" | "ttf"
-            | "jar" | "zip" | "gz" | "pdf" | "xls" | "xlsx"
+        "md" | "txt"
+            | "adoc"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "ico"
+            | "svg"
+            | "woff"
+            | "woff2"
+            | "ttf"
+            | "jar"
+            | "zip"
+            | "gz"
+            | "pdf"
+            | "xls"
+            | "xlsx"
     )
 }
 
 fn extension(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path)
+    path.rsplit('/')
+        .next()
+        .unwrap_or(path)
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_lowercase())
         .unwrap_or_default()
@@ -239,15 +269,30 @@ pub fn is_noise(path: &str) -> bool {
         "generated-sources",
     ];
     const NOISE_SUFFIX: &[&str] = &[
-        ".iml", ".user", ".suo", ".ds_store", ".orig", ".rej", ".log", ".patch", ".class", ".jar",
+        ".iml",
+        ".user",
+        ".suo",
+        ".ds_store",
+        ".orig",
+        ".rej",
+        ".log",
+        ".patch",
+        ".class",
+        ".jar",
     ];
     let lower = path.to_lowercase();
     if NOISE_SUFFIX.iter().any(|suffix| lower.ends_with(suffix)) {
         return true;
     }
     let segments: Vec<&str> = lower.split('/').collect();
-    let dirs = if segments.is_empty() { 0 } else { segments.len() - 1 };
-    segments[..dirs].iter().any(|segment| NOISE_DIRS.contains(segment))
+    let dirs = if segments.is_empty() {
+        0
+    } else {
+        segments.len() - 1
+    };
+    segments[..dirs]
+        .iter()
+        .any(|segment| NOISE_DIRS.contains(segment))
 }
 
 /// Everything before the first `src` segment is the module: maven multi-module repos
@@ -304,7 +349,14 @@ pub fn layer_of(path: &str) -> &'static str {
     }
     if matches!(
         name.as_str(),
-        "pom.xml" | "package.json" | "package-lock.json" | "Cargo.toml" | "go.mod" | "build.gradle" | "yarn.lock" | "pnpm-lock.yaml"
+        "pom.xml"
+            | "package.json"
+            | "package-lock.json"
+            | "Cargo.toml"
+            | "go.mod"
+            | "build.gradle"
+            | "yarn.lock"
+            | "pnpm-lock.yaml"
     ) || name.ends_with(".gradle")
     {
         return "build";
@@ -315,8 +367,10 @@ pub fn layer_of(path: &str) -> &'static str {
     if lower.contains("/resources/") && matches!(ext.as_str(), "yml" | "yaml" | "properties") {
         return "config";
     }
-    if matches!(ext.as_str(), "yml" | "yaml" | "properties" | "toml" | "ini" | "env")
-        || lower.contains("/config/")
+    if matches!(
+        ext.as_str(),
+        "yml" | "yaml" | "properties" | "toml" | "ini" | "env"
+    ) || lower.contains("/config/")
         || name.starts_with('.') && ext.is_empty()
     {
         return "config";
@@ -328,20 +382,36 @@ pub fn layer_of(path: &str) -> &'static str {
         return "style";
     }
     if matches!(ext.as_str(), "java" | "kt" | "kts" | "scala") {
-        if lower.contains("/controller/") || lower.contains("/web/") || lower.contains("/rest/") || lower.contains("/api/")
+        if lower.contains("/controller/")
+            || lower.contains("/web/")
+            || lower.contains("/rest/")
+            || lower.contains("/api/")
             || name.ends_with("Controller.java")
             || name.ends_with("Resource.java")
             || name.ends_with("Controller.kt")
         {
             return "api";
         }
-        if lower.contains("/service/") || name.ends_with("Service.java") || name.ends_with("ServiceImpl.java") || name.ends_with("Manager.java") {
+        if lower.contains("/service/")
+            || name.ends_with("Service.java")
+            || name.ends_with("ServiceImpl.java")
+            || name.ends_with("Manager.java")
+        {
             return "service";
         }
-        if lower.contains("/mapper/") || lower.contains("/repository/") || lower.contains("/dao/") || name.ends_with("Mapper.java") {
+        if lower.contains("/mapper/")
+            || lower.contains("/repository/")
+            || lower.contains("/dao/")
+            || name.ends_with("Mapper.java")
+        {
             return "persistence";
         }
-        if lower.contains("/dto/") || lower.contains("/vo/") || lower.contains("/entity/") || lower.contains("/model/") || lower.contains("/domain/") {
+        if lower.contains("/dto/")
+            || lower.contains("/vo/")
+            || lower.contains("/entity/")
+            || lower.contains("/model/")
+            || lower.contains("/domain/")
+        {
             return "model";
         }
         return "logic";
@@ -356,7 +426,11 @@ pub fn layer_of(path: &str) -> &'static str {
         return "view";
     }
     if matches!(ext.as_str(), "ts" | "js") {
-        if lower.contains("/api/") || lower.contains("/http/") || lower.contains("/request") || name.contains("api") {
+        if lower.contains("/api/")
+            || lower.contains("/http/")
+            || lower.contains("/request")
+            || name.contains("api")
+        {
             return "api";
         }
         if lower.contains("/store") || lower.contains("/stores/") || lower.contains("/hooks/") {
@@ -392,8 +466,22 @@ pub fn layer_of(path: &str) -> &'static str {
 /// security/money surface. Substring-only matches (a file named `tokenizer.ts`)
 /// are demoted to hints — the old substring rule produced so many false
 /// positives that testers stopped trusting the badge.
-const SEC_WORDS: &[&str] = &["security", "auth", "login", "password", "passwd", "credential", "credentials", "token", "secret", "apikey"];
-const MONEY_WORDS: &[&str] = &["pay", "payment", "payments", "price", "amount", "billing", "money", "cash", "fund", "order", "invoice", "checkout"];
+const SEC_WORDS: &[&str] = &[
+    "security",
+    "auth",
+    "login",
+    "password",
+    "passwd",
+    "credential",
+    "credentials",
+    "token",
+    "secret",
+    "apikey",
+];
+const MONEY_WORDS: &[&str] = &[
+    "pay", "payment", "payments", "price", "amount", "billing", "money", "cash", "fund", "order",
+    "invoice", "checkout",
+];
 /// Weak, substring-level — demoted to hints when nothing stronger fires.
 const SEC_SUBSTR: &[&str] = &["security", "auth", "login", "password", "token"];
 const MONEY_SUBSTR: &[&str] = &["pay", "price", "amount", "order", "bill"];
@@ -413,7 +501,10 @@ pub fn path_words(path: &str) -> Vec<String> {
             if ch.is_uppercase() && !word.is_empty() {
                 let prev = chars[i - 1];
                 let next_lower = chars.get(i + 1).map(|c| c.is_lowercase()).unwrap_or(false);
-                if prev.is_lowercase() || prev.is_numeric() || (next_lower && word.chars().count() > 1) {
+                if prev.is_lowercase()
+                    || prev.is_numeric()
+                    || (next_lower && word.chars().count() > 1)
+                {
                     out.push(word.to_lowercase());
                     word = String::new();
                 }
@@ -441,7 +532,12 @@ pub fn patch_content_signals(patch: &str) -> BTreeMap<String, FileSignals> {
     let mut current = String::new();
     for line in patch.lines() {
         if let Some(path) = line.strip_prefix("+++ b/") {
-            current = path.split('\t').next().unwrap_or(path).trim().to_lowercase();
+            current = path
+                .split('\t')
+                .next()
+                .unwrap_or(path)
+                .trim()
+                .to_lowercase();
             continue;
         }
         if current.is_empty() || !line.starts_with('+') || line.starts_with("+++") {
@@ -450,11 +546,20 @@ pub fn patch_content_signals(patch: &str) -> BTreeMap<String, FileSignals> {
         let words = path_words(&line[1..]);
         let has = |set: &[&str]| words.iter().any(|w| set.contains(&w.as_str()));
         let entry = out.entry(current.clone()).or_default();
-        if has(SEC_WORDS) || (words.iter().any(|w| w == "api") && words.iter().any(|w| w == "key")) {
+        if has(SEC_WORDS) || (words.iter().any(|w| w == "api") && words.iter().any(|w| w == "key"))
+        {
             entry.security = true;
         }
         if has(MONEY_WORDS)
-            || has(&["balance", "payable", "currency", "decimal", "refund", "settle", "settlement"])
+            || has(&[
+                "balance",
+                "payable",
+                "currency",
+                "decimal",
+                "refund",
+                "settle",
+                "settlement",
+            ])
         {
             entry.money = true;
         }
@@ -514,19 +619,27 @@ pub fn test_candidates(path: &str) -> Vec<String> {
     let mut out = Vec::new();
 
     if matches!(ext.as_str(), "java" | "kt" | "kts" | "scala") {
-        let Some(index) = path.find("/src/main/") else { return out };
+        let Some(index) = path.find("/src/main/") else {
+            return out;
+        };
         let prefix = &path[..index];
         // "java/com/x/web/AccountController.java" after `/src/main/`.
         let rest = &path[index + "/src/main/".len()..];
         let stem = name.strip_suffix(&format!(".{}", ext)).unwrap_or(&name);
         let dir = rest.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
-        let Some((source_root, package_dir)) = dir.split_once('/').or(Some((dir, ""))) else { return out };
+        let Some((source_root, package_dir)) = dir.split_once('/').or(Some((dir, ""))) else {
+            return out;
+        };
         if source_root.is_empty() {
             return out;
         }
         let base = format!(
             "{}src/test/{}/{}/",
-            if prefix.is_empty() { String::new() } else { format!("{}/", prefix) },
+            if prefix.is_empty() {
+                String::new()
+            } else {
+                format!("{}/", prefix)
+            },
             source_root,
             package_dir
         );
@@ -607,7 +720,9 @@ fn matched_test(candidates: &[String], known: &HashSet<String>) -> Option<String
 }
 
 fn normalize_key(path: &str) -> String {
-    path.replace('\\', "/").trim_start_matches("./").to_lowercase()
+    path.replace('\\', "/")
+        .trim_start_matches("./")
+        .to_lowercase()
 }
 
 /// Signature-level changes pulled out of the patch: only what a caller can act on
@@ -645,14 +760,22 @@ pub fn api_surface_changes(patch: &str) -> Vec<ApiChange> {
         if line.starts_with("+++") || line.starts_with("---") {
             continue;
         }
-        let Some((name, full, display, ret)) = signature_of(&file, &line[1..]) else { continue };
+        let Some((name, full, display, ret)) = signature_of(&file, &line[1..]) else {
+            continue;
+        };
         if name.is_empty() || file.is_empty() {
             continue;
         }
         if line.starts_with('+') {
-            added.entry(name).or_default().push((full, display, ret, file.clone()));
+            added
+                .entry(name)
+                .or_default()
+                .push((full, display, ret, file.clone()));
         } else {
-            removed.entry(name).or_default().push((full, display, ret, file.clone()));
+            removed
+                .entry(name)
+                .or_default()
+                .push((full, display, ret, file.clone()));
         }
     }
 
@@ -662,8 +785,16 @@ pub fn api_surface_changes(patch: &str) -> Vec<ApiChange> {
         let adds = added.get(&name).cloned().unwrap_or_default();
         let dels = removed.get(&name).cloned().unwrap_or_default();
         // The same signature on both sides is a moved line, not a changed contract.
-        let fresh_adds: Vec<(String, String, String, String)> = adds.iter().filter(|entry| !dels.contains(entry)).cloned().collect();
-        let fresh_dels: Vec<(String, String, String, String)> = dels.iter().filter(|entry| !adds.contains(entry)).cloned().collect();
+        let fresh_adds: Vec<(String, String, String, String)> = adds
+            .iter()
+            .filter(|entry| !dels.contains(entry))
+            .cloned()
+            .collect();
+        let fresh_dels: Vec<(String, String, String, String)> = dels
+            .iter()
+            .filter(|entry| !adds.contains(entry))
+            .cloned()
+            .collect();
         let (kind, label) = match (fresh_dels.first(), fresh_adds.first()) {
             (Some(old), Some(new)) => (
                 "changed",
@@ -691,7 +822,11 @@ pub fn api_surface_changes(patch: &str) -> Vec<ApiChange> {
             (Some(old), None) => old.3.clone(),
             (None, None) => continue,
         };
-        out.push(ApiChange { kind: kind.to_string(), name: label, path });
+        out.push(ApiChange {
+            kind: kind.to_string(),
+            name: label,
+            path,
+        });
     }
     out.sort_by(|a, b| a.path.cmp(&b.path).then(a.name.cmp(&b.name)));
     out
@@ -709,7 +844,18 @@ fn signature_of(path: &str, body: &str) -> Option<(String, String, String, Strin
         "java" | "kt" | "kts" | "scala" => {
             let mut rest = trimmed;
             let mut visibility = String::new();
-            for modifier in ["public", "protected", "private", "static", "final", "synchronized", "abstract", "default", "open", "override"] {
+            for modifier in [
+                "public",
+                "protected",
+                "private",
+                "static",
+                "final",
+                "synchronized",
+                "abstract",
+                "default",
+                "open",
+                "override",
+            ] {
                 if let Some(after) = rest.strip_prefix(&format!("{} ", modifier)) {
                     if matches!(modifier, "public" | "protected" | "private") {
                         visibility = modifier.to_string();
@@ -728,7 +874,14 @@ fn signature_of(path: &str, body: &str) -> Option<(String, String, String, Strin
                 .strip_prefix("pub(crate) fn ")
                 .or_else(|| trimmed.strip_prefix("pub fn "))
                 .or_else(|| trimmed.strip_prefix("fn "))?;
-            (if is_pub { "pub".to_string() } else { String::new() }, format!("fn {}", rest))
+            (
+                if is_pub {
+                    "pub".to_string()
+                } else {
+                    String::new()
+                },
+                format!("fn {}", rest),
+            )
         }
         "go" => {
             let after = trimmed.strip_prefix("func ")?;
@@ -768,7 +921,11 @@ fn signature_of(path: &str, body: &str) -> Option<(String, String, String, Strin
         without_generics.split_whitespace().last()?.to_string()
     };
     if name.is_empty()
-        || !name.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false)
+        || !name
+            .chars()
+            .next()
+            .map(|c| c.is_alphabetic() || c == '_')
+            .unwrap_or(false)
     {
         return None; // `const foo = (…)` yields a stray `=` as "name"
     }
@@ -796,7 +953,10 @@ fn signature_of(path: &str, body: &str) -> Option<(String, String, String, Strin
             // `) error {`, `) (int, error) {`, `) {`
             let piece = split_top(after, &['{']);
             let upto = piece[0].trim();
-            upto.trim_start_matches('(').trim_end_matches(')').trim().to_string()
+            upto.trim_start_matches('(')
+                .trim_end_matches(')')
+                .trim()
+                .to_string()
         }
         "java" => {
             // java declares the return type *before* the name: `String f(...)`,
@@ -806,8 +966,14 @@ fn signature_of(path: &str, body: &str) -> Option<(String, String, String, Strin
                 // `head` may end in whitespace (`int 商品 (…)` — a space before the
                 // paren), which would push the cut point inside the name's bytes.
                 let head = head.trim_end();
-                let name_len = head.split_whitespace().next_back().map(str::len).unwrap_or(0);
-                head[..head.len().saturating_sub(name_len)].trim_end().to_string()
+                let name_len = head
+                    .split_whitespace()
+                    .next_back()
+                    .map(str::len)
+                    .unwrap_or(0);
+                head[..head.len().saturating_sub(name_len)]
+                    .trim_end()
+                    .to_string()
             };
             let chars: Vec<char> = without_name.chars().collect();
             let mut depth = 0i32;
@@ -849,7 +1015,13 @@ fn signature_of(path: &str, body: &str) -> Option<(String, String, String, Strin
     // `full` decides equivalence (a visibility, generics or return flip is a
     // contract change); the tester-facing label stays readable: parameter types,
     // and the return type only when *only* the return changed.
-    let full = format!("{}<{}>|({})|{}", visibility, generics, params.join(","), ret);
+    let full = format!(
+        "{}<{}>|({})|{}",
+        visibility,
+        generics,
+        params.join(","),
+        ret
+    );
     let display = params.join(", ");
     Some((name, full, display, ret))
 }
@@ -945,7 +1117,11 @@ fn split_top(s: &str, stops: &[char]) -> Vec<String> {
 }
 
 /// The static answer to "这次改动要回归到哪一层".
-pub fn suggested_scope(layers: &BTreeSet<String>, risks: &BTreeSet<String>, api_changes: &[ApiChange]) -> Vec<String> {
+pub fn suggested_scope(
+    layers: &BTreeSet<String>,
+    risks: &BTreeSet<String>,
+    api_changes: &[ApiChange],
+) -> Vec<String> {
     let mut scope = Vec::new();
     let has = |name: &str| layers.iter().any(|l| l == name);
     let has_risk = |name: &str| risks.iter().any(|r| r == name);
@@ -975,7 +1151,11 @@ pub fn suggested_scope(layers: &BTreeSet<String>, risks: &BTreeSet<String>, api_
         scope.push("smoke".to_string());
     }
     if scope.is_empty() {
-        scope.push(if has("docs") || has("style") { "none".to_string() } else { "smoke".to_string() });
+        scope.push(if has("docs") || has("style") {
+            "none".to_string()
+        } else {
+            "smoke".to_string()
+        });
     }
     scope
 }
@@ -1009,7 +1189,10 @@ pub fn plan_ai_chunks(report: &ChangeReport, max_files: usize, max_api: usize) -
     let max_files = max_files.max(1);
     let mut chunks: Vec<AiChunk> = Vec::new();
     for file in &report.files {
-        match chunks.iter_mut().find(|chunk| chunk.files.len() < max_files) {
+        match chunks
+            .iter_mut()
+            .find(|chunk| chunk.files.len() < max_files)
+        {
             Some(chunk) => {
                 chunk.files.push(file.clone());
                 if !chunk.modules.iter().any(|name| name == &file.module) {
@@ -1025,10 +1208,9 @@ pub fn plan_ai_chunks(report: &ChangeReport, max_files: usize, max_api: usize) -
     }
     for change in &report.api_changes {
         let module = module_of(&normalize_key(&change.path));
-        match chunks
-            .iter_mut()
-            .find(|chunk| chunk.api.len() < max_api && chunk.modules.iter().any(|name| name == &module))
-        {
+        match chunks.iter_mut().find(|chunk| {
+            chunk.api.len() < max_api && chunk.modules.iter().any(|name| name == &module)
+        }) {
             Some(chunk) => chunk.api.push(change.clone()),
             None => chunks.push(AiChunk {
                 modules: vec![module],
@@ -1104,7 +1286,16 @@ pub fn verify_ai_against_report(ai: &str, report: &ChangeReport) -> Vec<String> 
 fn is_testable_layer(layer: &str) -> bool {
     matches!(
         layer,
-        "api" | "service" | "persistence" | "logic" | "model" | "page" | "component" | "view" | "state" | "frontend"
+        "api"
+            | "service"
+            | "persistence"
+            | "logic"
+            | "model"
+            | "page"
+            | "component"
+            | "view"
+            | "state"
+            | "frontend"
     )
 }
 
@@ -1136,7 +1327,11 @@ fn classify(
     // report is filed under the new one; check both.
     let mut commits = file_commits.get(&key).cloned().unwrap_or_default();
     if let Some(old) = &old_path {
-        for sha in file_commits.get(&normalize_key(old)).cloned().unwrap_or_default() {
+        for sha in file_commits
+            .get(&normalize_key(old))
+            .cloned()
+            .unwrap_or_default()
+        {
             if !commits.contains(&sha) {
                 commits.push(sha);
             }
@@ -1217,10 +1412,25 @@ pub fn build_report(inputs: &ReportInputs) -> ChangeReport {
             continue;
         }
         let (adds, dels) = counts.get(&key).copied().unwrap_or((0, 0));
-        files.push(classify(&path, &status, adds, dels, old, false, known_test_paths, inline_test_files, &signals, file_commits));
+        files.push(classify(
+            &path,
+            &status,
+            adds,
+            dels,
+            old,
+            false,
+            known_test_paths,
+            inline_test_files,
+            &signals,
+            file_commits,
+        ));
     }
 
-    for path in untracked.split('\0').map(str::trim).filter(|l| !l.is_empty()) {
+    for path in untracked
+        .split('\0')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
         let key = normalize_key(path);
         if is_noise(&key) {
             ignored += 1;
@@ -1229,23 +1439,35 @@ pub fn build_report(inputs: &ReportInputs) -> ChangeReport {
         if !seen.insert(key.clone()) {
             continue;
         }
-        files.push(classify(path, "A", 0, 0, None, true, known_test_paths, inline_test_files, &signals, file_commits));
+        files.push(classify(
+            path,
+            "A",
+            0,
+            0,
+            None,
+            true,
+            known_test_paths,
+            inline_test_files,
+            &signals,
+            file_commits,
+        ));
     }
-
 
     files.sort_by(|a, b| a.module.cmp(&b.module).then(a.path.cmp(&b.path)));
 
     let mut grouped: BTreeMap<String, ModuleGroup> = BTreeMap::new();
     for file in &files {
-        let group = grouped.entry(file.module.clone()).or_insert_with(|| ModuleGroup {
-            name: file.module.clone(),
-            files: 0,
-            adds: 0,
-            dels: 0,
-            layers: Vec::new(),
-            risks: Vec::new(),
-            untested: Vec::new(),
-        });
+        let group = grouped
+            .entry(file.module.clone())
+            .or_insert_with(|| ModuleGroup {
+                name: file.module.clone(),
+                files: 0,
+                adds: 0,
+                dels: 0,
+                layers: Vec::new(),
+                risks: Vec::new(),
+                untested: Vec::new(),
+            });
         group.files += 1;
         group.adds += file.adds;
         group.dels += file.dels;
@@ -1265,8 +1487,14 @@ pub fn build_report(inputs: &ReportInputs) -> ChangeReport {
     let layers: BTreeSet<String> = files.iter().map(|f| f.layer.clone()).collect();
     let risks: BTreeSet<String> = files.iter().flat_map(|f| f.risks.clone()).collect();
     let api_changes = api_surface_changes(patch);
-    let code_files = files.iter().filter(|f| f.layer != "test" && f.layer != "docs" && is_code(&f.path)).count() as u32;
-    let untested = files.iter().filter(|f| f.risks.iter().any(|r| r == "untested")).count() as u32;
+    let code_files = files
+        .iter()
+        .filter(|f| f.layer != "test" && f.layer != "docs" && is_code(&f.path))
+        .count() as u32;
+    let untested = files
+        .iter()
+        .filter(|f| f.risks.iter().any(|r| r == "untested"))
+        .count() as u32;
 
     let scope = suggested_scope(&layers, &risks, &api_changes);
     ChangeReport {
@@ -1297,15 +1525,17 @@ pub fn build_report(inputs: &ReportInputs) -> ChangeReport {
 pub fn groups_of(files: &[FileChange]) -> Vec<ModuleGroup> {
     let mut grouped: BTreeMap<String, ModuleGroup> = BTreeMap::new();
     for file in files {
-        let group = grouped.entry(file.module.clone()).or_insert_with(|| ModuleGroup {
-            name: file.module.clone(),
-            files: 0,
-            adds: 0,
-            dels: 0,
-            layers: Vec::new(),
-            risks: Vec::new(),
-            untested: Vec::new(),
-        });
+        let group = grouped
+            .entry(file.module.clone())
+            .or_insert_with(|| ModuleGroup {
+                name: file.module.clone(),
+                files: 0,
+                adds: 0,
+                dels: 0,
+                layers: Vec::new(),
+                risks: Vec::new(),
+                untested: Vec::new(),
+            });
         group.files += 1;
         group.adds += file.adds;
         group.dels += file.dels;
@@ -1344,7 +1574,11 @@ pub fn merge_folder_report(repos: &[(&str, &ChangeReport)]) -> ChangeReport {
             let mut file = file.clone();
             file.path = format!("{}:{}", repo, file.path);
             file.module = format!("{} · {}", repo, file.module);
-            file.commits = file.commits.iter().map(|sha| format!("{}@{}", repo, sha)).collect();
+            file.commits = file
+                .commits
+                .iter()
+                .map(|sha| format!("{}@{}", repo, sha))
+                .collect();
             layers.insert(file.layer.clone());
             for risk in &file.risks {
                 risks.insert(risk.clone());
@@ -1370,11 +1604,20 @@ pub fn merge_folder_report(repos: &[(&str, &ChangeReport)]) -> ChangeReport {
     files.sort_by(|a, b| a.module.cmp(&b.module).then(a.path.cmp(&b.path)));
     let groups = groups_of(&files);
     let scope = suggested_scope(&layers, &risks, &api_changes);
-    let code_files = files.iter().filter(|f| f.layer != "test" && f.layer != "docs" && is_code(&f.path)).count() as u32;
-    let untested = files.iter().filter(|f| f.risks.iter().any(|r| r == "untested")).count() as u32;
+    let code_files = files
+        .iter()
+        .filter(|f| f.layer != "test" && f.layer != "docs" && is_code(&f.path))
+        .count() as u32;
+    let untested = files
+        .iter()
+        .filter(|f| f.risks.iter().any(|r| r == "untested"))
+        .count() as u32;
 
     ChangeReport {
-        base: repos.first().map(|(_, r)| r.base.clone()).unwrap_or_default(),
+        base: repos
+            .first()
+            .map(|(_, r)| r.base.clone())
+            .unwrap_or_default(),
         source: "folder".to_string(),
         commits: subjects,
         commit_details,
@@ -1423,11 +1666,17 @@ mod tests {
 
     #[test]
     fn layers_separate_sql_config_build_and_tests() {
-        assert_eq!(layer_of("app/src/main/resources/mapper/UserMapper.xml"), "sql");
+        assert_eq!(
+            layer_of("app/src/main/resources/mapper/UserMapper.xml"),
+            "sql"
+        );
         assert_eq!(layer_of("app/src/main/resources/application.yml"), "config");
         assert_eq!(layer_of("app/pom.xml"), "build");
         assert_eq!(layer_of("db/migration/V2__add_column.sql"), "migration");
-        assert_eq!(layer_of("app/src/test/java/com/x/UserServiceTest.java"), "test");
+        assert_eq!(
+            layer_of("app/src/test/java/com/x/UserServiceTest.java"),
+            "test"
+        );
         assert_eq!(layer_of("src/pages/user/List.vue"), "page");
         assert_eq!(layer_of("src/components/Filter.vue"), "component");
         assert_eq!(layer_of("src/api/user.ts"), "api");
@@ -1445,11 +1694,20 @@ mod tests {
         let numstat = "0\t0\t\0src/main/java/com/x/Big.java\0src/main/java/com/x/Renamed.java\0";
         assert_eq!(
             parse_name_status_z(name_status),
-            vec![("R".to_string(), Some("src/main/java/com/x/Big.java".to_string()), "src/main/java/com/x/Renamed.java".to_string())]
+            vec![(
+                "R".to_string(),
+                Some("src/main/java/com/x/Big.java".to_string()),
+                "src/main/java/com/x/Renamed.java".to_string()
+            )]
         );
         assert_eq!(
             parse_numstat_z(numstat),
-            vec![(0, 0, Some("src/main/java/com/x/Big.java".to_string()), "src/main/java/com/x/Renamed.java".to_string())]
+            vec![(
+                0,
+                0,
+                Some("src/main/java/com/x/Big.java".to_string()),
+                "src/main/java/com/x/Renamed.java".to_string()
+            )]
         );
         // A path containing a space and CJK characters stays one field.
         assert_eq!(
@@ -1471,19 +1729,41 @@ mod tests {
             known_test_paths: known.clone(),
             ..Default::default()
         });
-        assert_eq!(report.stats.files, 4, "three tracked files plus one untracked");
-        assert_eq!(report.stats.modules, 3, "two modules plus (root) for the doc");
+        assert_eq!(
+            report.stats.files, 4,
+            "three tracked files plus one untracked"
+        );
+        assert_eq!(
+            report.stats.modules, 3,
+            "two modules plus (root) for the doc"
+        );
         assert_eq!(report.stats.test_files, 1);
 
-        let a = report.files.iter().find(|f| f.path.ends_with("AController.java")).unwrap();
-        assert!(a.has_test && a.risks.is_empty(), "the paired test exists: {:?}", a.risks);
+        let a = report
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("AController.java"))
+            .unwrap();
+        assert!(
+            a.has_test && a.risks.is_empty(),
+            "the paired test exists: {:?}",
+            a.risks
+        );
         assert_eq!(a.adds, 1);
 
-        let b = report.files.iter().find(|f| f.path.ends_with("B.java")).unwrap();
+        let b = report
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("B.java"))
+            .unwrap();
         assert!(b.risks.contains(&"untested".to_string()));
         assert!(b.risks.contains(&"newFile".to_string()));
 
-        let doc = report.files.iter().find(|f| f.path == "docs/note.md").unwrap();
+        let doc = report
+            .files
+            .iter()
+            .find(|f| f.path == "docs/note.md")
+            .unwrap();
         assert!(doc.untracked);
         assert!(
             !doc.risks.iter().any(|r| r == "untested"),
@@ -1491,8 +1771,16 @@ mod tests {
             doc.risks
         );
 
-        let group = report.groups.iter().find(|g| g.name == "b-service").unwrap();
-        assert_eq!(group.untested, Vec::<String>::new(), "the changed test file is not a gap");
+        let group = report
+            .groups
+            .iter()
+            .find(|g| g.name == "b-service")
+            .unwrap();
+        assert_eq!(
+            group.untested,
+            Vec::<String>::new(),
+            "the changed test file is not a gap"
+        );
     }
 
     #[test]
@@ -1505,10 +1793,20 @@ mod tests {
         assert_eq!(scope, vec!["dataMigration", "dataAccess", "apiContract"]);
 
         let only_docs: BTreeSet<String> = ["docs".to_string()].into_iter().collect();
-        assert_eq!(suggested_scope(&only_docs, &BTreeSet::new(), &[]), vec!["none"]);
+        assert_eq!(
+            suggested_scope(&only_docs, &BTreeSet::new(), &[]),
+            vec!["none"]
+        );
 
-        let removed = vec![ApiChange { kind: "removed".to_string(), name: "get(Long)".to_string(), path: "a/Api.java".to_string() }];
-        assert!(suggested_scope(&BTreeSet::new(), &BTreeSet::new(), &removed).contains(&"apiContract".to_string()));
+        let removed = vec![ApiChange {
+            kind: "removed".to_string(),
+            name: "get(Long)".to_string(),
+            path: "a/Api.java".to_string(),
+        }];
+        assert!(
+            suggested_scope(&BTreeSet::new(), &BTreeSet::new(), &removed)
+                .contains(&"apiContract".to_string())
+        );
     }
 
     #[test]
@@ -1518,10 +1816,21 @@ mod tests {
             name_status_z: name_status,
             ..Default::default()
         });
-        assert_eq!(report.stats.files, 2, "only the source file and the stylesheet survive");
+        assert_eq!(
+            report.stats.files, 2,
+            "only the source file and the stylesheet survive"
+        );
         assert_eq!(report.stats.ignored, 2);
-        let css = report.files.iter().find(|f| f.path == "src/styles.css").unwrap();
-        assert!(!css.risks.iter().any(|r| r == "untested"), "styles are not a test gap: {:?}", css.risks);
+        let css = report
+            .files
+            .iter()
+            .find(|f| f.path == "src/styles.css")
+            .unwrap();
+        assert!(
+            !css.risks.iter().any(|r| r == "untested"),
+            "styles are not a test gap: {:?}",
+            css.risks
+        );
         // `src/bin` in Rust and a module named `target-service` are real code.
         assert!(!is_noise("src-tauri/src/bin/ai_workbench.rs"));
         assert!(!is_noise("target-service/src/main/java/X.java"));
@@ -1537,9 +1846,21 @@ mod tests {
             inline_test_files: inline.clone(),
             ..Default::default()
         });
-        let paired = report.files.iter().find(|f| f.path == "src-tauri/src/lib.rs").unwrap();
-        assert!(paired.has_test && paired.test_path.is_none(), "inline module tests, no sibling file: {:?}", paired);
-        let missing = report.files.iter().find(|f| f.path.ends_with("tool_commands.rs")).unwrap();
+        let paired = report
+            .files
+            .iter()
+            .find(|f| f.path == "src-tauri/src/lib.rs")
+            .unwrap();
+        assert!(
+            paired.has_test && paired.test_path.is_none(),
+            "inline module tests, no sibling file: {:?}",
+            paired
+        );
+        let missing = report
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("tool_commands.rs"))
+            .unwrap();
         assert!(missing.risks.contains(&"untested".to_string()));
     }
 
@@ -1547,22 +1868,37 @@ mod tests {
     fn api_surface_distinguishes_added_removed_and_mere_moves() {
         let patch = "--- a/src/main/java/com/x/web/AController.java\n+++ b/src/main/java/com/x/web/AController.java\n@@\n-public String findUser(Long id) {\n+public String findUser(Long id) {\n+public void deleteUser(Long id) {\n@@\n";
         let changes = api_surface_changes(patch);
-        assert_eq!(changes.len(), 1, "a line that moved is not an API change: {:?}", changes);
+        assert_eq!(
+            changes.len(),
+            1,
+            "a line that moved is not an API change: {:?}",
+            changes
+        );
         assert_eq!(changes[0].kind, "added");
         assert_eq!(changes[0].name, "deleteUser(Long)");
 
-        let go = api_surface_changes("--- a/x.go\n+++ b/x.go\n@@\n-func LoadDB(ctx context.Context, dsn string) error {\n");
+        let go = api_surface_changes(
+            "--- a/x.go\n+++ b/x.go\n@@\n-func LoadDB(ctx context.Context, dsn string) error {\n",
+        );
         assert_eq!(go[0].kind, "removed");
         assert_eq!(go[0].name, "LoadDB(context.Context, string)");
         assert_eq!(go[0].path, "x.go");
 
-        let unexported = api_surface_changes("--- a/x.go\n+++ b/x.go\n@@\n-func loadDB(ctx context.Context) error {\n");
-        assert!(unexported.is_empty(), "unexported go helpers are not a public surface");
+        let unexported = api_surface_changes(
+            "--- a/x.go\n+++ b/x.go\n@@\n-func loadDB(ctx context.Context) error {\n",
+        );
+        assert!(
+            unexported.is_empty(),
+            "unexported go helpers are not a public surface"
+        );
 
         let receiver = api_surface_changes("--- a/svc.go\n+++ b/svc.go\n@@\n-func (s *Svc) Exported(ctx context.Context) error {\n+func (s *Svc) Exported(ctx context.Context, extra string) error {\n");
         assert_eq!(receiver.len(), 1);
         assert_eq!(receiver[0].kind, "changed");
-        assert_eq!(receiver[0].name, "Exported(context.Context ⇒ context.Context, string)");
+        assert_eq!(
+            receiver[0].name,
+            "Exported(context.Context ⇒ context.Context, string)"
+        );
     }
 
     #[test]
@@ -1581,7 +1917,12 @@ mod tests {
         let changes = api_surface_changes(
             "--- a/S.java\n+++ b/S.java\n@@\n-public String f(Long a) {\n+public int f(Long a) {\n",
         );
-        assert_eq!(changes.len(), 1, "same params, moved return type: {:?}", changes);
+        assert_eq!(
+            changes.len(),
+            1,
+            "same params, moved return type: {:?}",
+            changes
+        );
         assert_eq!(changes[0].name, "f(Long) 返回 String ⇒ int");
 
         let to_unit = api_surface_changes(
@@ -1601,11 +1942,17 @@ mod tests {
     #[test]
     fn security_and_money_tokens_need_word_or_content_evidence() {
         // Word match: strong, no matter what the lines say.
-        let (risks, hints) = risk_tokens_with("src/auth/session.ts", "M", "logic", FileSignals::default());
+        let (risks, hints) =
+            risk_tokens_with("src/auth/session.ts", "M", "logic", FileSignals::default());
         assert!(risks.iter().any(|r| r == "security"));
         assert!(hints.is_empty());
         // Substring-only: demoted to a hint — "tokenizer" is not an auth surface.
-        let (risks, hints) = risk_tokens_with("src/utils/tokenizer.ts", "M", "logic", FileSignals::default());
+        let (risks, hints) = risk_tokens_with(
+            "src/utils/tokenizer.ts",
+            "M",
+            "logic",
+            FileSignals::default(),
+        );
         assert!(!risks.iter().any(|r| r == "security"), "got {:?}", risks);
         assert_eq!(hints, vec!["security".to_string()]);
         // Added-line content promotes even a neutrally named file.
@@ -1613,11 +1960,19 @@ mod tests {
             "src/core/settings.ts",
             "M",
             "logic",
-            FileSignals { security: true, money: false },
+            FileSignals {
+                security: true,
+                money: false,
+            },
         );
         assert!(risks.iter().any(|r| r == "security"));
         // "ordered-list.css": substring "order" only ever earns a hint.
-        let (risks, hints) = risk_tokens_with("src/styles/ordered-list.css", "M", "style", FileSignals::default());
+        let (risks, hints) = risk_tokens_with(
+            "src/styles/ordered-list.css",
+            "M",
+            "style",
+            FileSignals::default(),
+        );
         assert!(!risks.iter().any(|r| r == "money"), "got {:?}", risks);
         assert_eq!(hints, vec!["money".to_string()]);
     }
@@ -1626,8 +1981,15 @@ mod tests {
     fn patch_lines_detect_secret_and_money_content() {
         let patch = "--- a/x.ts\n+++ b/x.ts\n@@\n+const apiKey = \"sk-live-9f3k\";\n+let balance = account.balance;\n";
         let signals = patch_content_signals(patch);
-        let s = signals.get("x.ts").copied().expect("keyed by the b/ path, lowercased");
-        assert!(s.security, "api key line: {:?}", signals.keys().collect::<Vec<_>>());
+        let s = signals
+            .get("x.ts")
+            .copied()
+            .expect("keyed by the b/ path, lowercased");
+        assert!(
+            s.security,
+            "api key line: {:?}",
+            signals.keys().collect::<Vec<_>>()
+        );
         assert!(s.money, "balance line");
     }
 
@@ -1647,12 +2009,9 @@ mod tests {
     #[test]
     fn commit_attribution_lands_on_report_files() {
         let name_status = "M\0app/src/Pay.ts\0";
-        let file_commits = [(
-            "app/src/pay.ts".to_string(),
-            vec!["abc123d".to_string()],
-        )]
-        .into_iter()
-        .collect();
+        let file_commits = [("app/src/pay.ts".to_string(), vec!["abc123d".to_string()])]
+            .into_iter()
+            .collect();
         let report = build_report(&ReportInputs {
             name_status_z: name_status,
             file_commits,
@@ -1670,9 +2029,23 @@ mod tests {
         });
         let ai = "改动了 `PayController.java`，新增 `refundOrder`；但 `GhostService.kt` 与 `totallyMadeUpFn` 并不存在。";
         let suspects = verify_ai_against_report(ai, &report);
-        assert!(suspects.contains(&"ghostservice.kt".to_string()), "got {:?}", suspects);
-        assert!(suspects.contains(&"totallymadeupfn".to_string()), "got {:?}", suspects);
-        assert!(!suspects.iter().any(|s| s.contains("paycontroller") || s.contains("refundorder")), "real names must not be flagged: {:?}", suspects);
+        assert!(
+            suspects.contains(&"ghostservice.kt".to_string()),
+            "got {:?}",
+            suspects
+        );
+        assert!(
+            suspects.contains(&"totallymadeupfn".to_string()),
+            "got {:?}",
+            suspects
+        );
+        assert!(
+            !suspects
+                .iter()
+                .any(|s| s.contains("paycontroller") || s.contains("refundorder")),
+            "real names must not be flagged: {:?}",
+            suspects
+        );
     }
 
     #[test]
@@ -1686,7 +2059,11 @@ mod tests {
             name_status_z: &name_status,
             ..Default::default()
         });
-        report.api_changes = vec![ApiChange { kind: "added".to_string(), name: "f()".to_string(), path: "svc/src/main/java/A1.java".to_string() }];
+        report.api_changes = vec![ApiChange {
+            kind: "added".to_string(),
+            name: "f()".to_string(),
+            path: "svc/src/main/java/A1.java".to_string(),
+        }];
 
         let chunks = plan_ai_chunks(&report, 20, 3);
         // 26 files split 20 + 6. The tail of `svc` shares the second chunk with
@@ -1695,7 +2072,10 @@ mod tests {
         assert_eq!(chunks.len(), 2, "26 files pack into 20 + 6");
         assert_eq!(chunks[0].files.len(), 20);
         assert_eq!(chunks[1].files.len(), 6);
-        assert!(chunks[1].modules.iter().any(|m| m == "web"), "small modules share a chunk");
+        assert!(
+            chunks[1].modules.iter().any(|m| m == "web"),
+            "small modules share a chunk"
+        );
         // The api change lands in the chunk holding its module's files.
         assert_eq!(chunks[0].api.len(), 1);
         let packed: usize = chunks.iter().map(|c| c.files.len()).sum();
@@ -1722,8 +2102,16 @@ mod tests {
         assert_eq!(report.files.len(), 30);
 
         let chunks = plan_ai_chunks(&report, 60, 10);
-        assert_eq!(chunks.len(), 1, "30 files across 10 modules must stay one call");
-        assert_eq!(chunks[0].modules.len(), 10, "the chunk names every module it covers");
+        assert_eq!(
+            chunks.len(),
+            1,
+            "30 files across 10 modules must stay one call"
+        );
+        assert_eq!(
+            chunks[0].modules.len(),
+            10,
+            "the chunk names every module it covers"
+        );
     }
 
     #[test]
@@ -1734,7 +2122,14 @@ mod tests {
         assert_eq!(changes[0].path, "src/main/java/com/x/Gone.java");
     }
 
-    fn mk_file(path: &str, module: &str, layer: &str, adds: u32, dels: u32, risks: &[&str]) -> FileChange {
+    fn mk_file(
+        path: &str,
+        module: &str,
+        layer: &str,
+        adds: u32,
+        dels: u32,
+        risks: &[&str],
+    ) -> FileChange {
         FileChange {
             path: path.into(),
             old_path: None,
@@ -1765,7 +2160,10 @@ mod tests {
                 dels: files.iter().map(|f| f.dels).sum(),
                 modules: groups.len() as u32,
                 code_files: 0,
-                untested: files.iter().filter(|f| f.risks.iter().any(|r| r == "untested")).count() as u32,
+                untested: files
+                    .iter()
+                    .filter(|f| f.risks.iter().any(|r| r == "untested"))
+                    .count() as u32,
                 test_files: 0,
                 ignored: 0,
             },
@@ -1782,7 +2180,14 @@ mod tests {
         let mut pay = mk_file("src/svc/pay.ts", "svc", "logic", 10, 2, &["money"]);
         pay.commits = vec!["aaaa111".into()];
         let a = mk_repo(vec![pay]);
-        let b = mk_repo(vec![mk_file("src/svc/pay.ts", "svc", "logic", 3, 1, &["untested"])]);
+        let b = mk_repo(vec![mk_file(
+            "src/svc/pay.ts",
+            "svc",
+            "logic",
+            3,
+            1,
+            &["untested"],
+        )]);
         let merged = merge_folder_report(&[("alpha", &a), ("beta", &b)]);
         assert_eq!(merged.stats.files, 2);
         assert_eq!(merged.stats.adds, 13);
@@ -1814,9 +2219,18 @@ mod tests {
             body: String::new(),
         }];
         let merged = merge_folder_report(&[("alpha", &alpha), ("beta", &mk_repo(vec![fb]))]);
-        assert!(merged.files.iter().any(|f| f.commits.contains(&"alpha@deadbeef".to_string())));
-        assert!(merged.files.iter().any(|f| f.commits.contains(&"beta@deadbeef".to_string())));
-        assert!(merged.commit_details.iter().any(|c| c.short_sha == "alpha@deadbeef"));
+        assert!(merged
+            .files
+            .iter()
+            .any(|f| f.commits.contains(&"alpha@deadbeef".to_string())));
+        assert!(merged
+            .files
+            .iter()
+            .any(|f| f.commits.contains(&"beta@deadbeef".to_string())));
+        assert!(merged
+            .commit_details
+            .iter()
+            .any(|c| c.short_sha == "alpha@deadbeef"));
     }
 
     #[test]
@@ -1825,8 +2239,17 @@ mod tests {
         // to land inside the 3-byte '商' and panic. Regression guard.
         let patch = "diff --git a/A.java b/A.java\n--- a/A.java\n+++ b/A.java\n@@\n+public int 商品 (int a) {\n";
         let changes = api_surface_changes(patch);
-        assert_eq!(changes.len(), 1, "expected one added signature, got {:?}", changes);
+        assert_eq!(
+            changes.len(),
+            1,
+            "expected one added signature, got {:?}",
+            changes
+        );
         assert_eq!(changes[0].kind, "added");
-        assert!(changes[0].name.starts_with("商品"), "name={}", changes[0].name);
+        assert!(
+            changes[0].name.starts_with("商品"),
+            "name={}",
+            changes[0].name
+        );
     }
 }

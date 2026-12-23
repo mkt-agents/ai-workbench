@@ -20,9 +20,16 @@ pub(crate) fn resolve_git_dir(repo: &Path) -> Option<PathBuf> {
         return Some(dot);
     }
     let text = std::fs::read_to_string(&dot).ok()?;
-    let target = text.lines().find_map(|l| l.trim().strip_prefix("gitdir:"))?.trim();
+    let target = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("gitdir:"))?
+        .trim();
     let path = PathBuf::from(target);
-    Some(if path.is_absolute() { path } else { repo.join(path) })
+    Some(if path.is_absolute() {
+        path
+    } else {
+        repo.join(path)
+    })
 }
 
 /// The operation git is in the middle of, read from its marker files.
@@ -125,7 +132,9 @@ pub(crate) fn blocked_reason(state: &ConflictState, action: &str) -> Option<Stri
 pub(crate) fn ensure_repo_clear(repo_path: &str, action: &str) -> Result<(), String> {
     let state = conflict_state(repo_path);
     match blocked_reason(&state, action) {
-        Some(reason) if state.operation.is_some() => Err(code_err(ErrorCode::GitOperationInProgress, reason)),
+        Some(reason) if state.operation.is_some() => {
+            Err(code_err(ErrorCode::GitOperationInProgress, reason))
+        }
         Some(reason) => Err(code_err(ErrorCode::GitConflict, reason)),
         None => Ok(()),
     }
@@ -167,7 +176,11 @@ pub(crate) fn has_conflict_markers(text: &str) -> bool {
 pub enum MergeSegment {
     /// Text git merged by itself (identical on both sides, or changed on one side only).
     Same { text: String },
-    Conflict { ours: String, base: String, theirs: String },
+    Conflict {
+        ours: String,
+        base: String,
+        theirs: String,
+    },
 }
 
 /// Split `git merge-file -p --diff3` output into merged text and conflict chunks.
@@ -181,14 +194,17 @@ pub(crate) fn parse_merge_segments(text: &str) -> Vec<MergeSegment> {
         Theirs,
     }
     let mut out = Vec::new();
-    let (mut same, mut ours, mut base, mut theirs) = (String::new(), String::new(), String::new(), String::new());
+    let (mut same, mut ours, mut base, mut theirs) =
+        (String::new(), String::new(), String::new(), String::new());
     let mut at = At::Same;
     for line in text.split_inclusive('\n') {
         let bare = line.trim_end_matches(['\n', '\r']);
         match at {
             At::Same if bare == "<<<<<<<" || bare.starts_with("<<<<<<< ") => {
                 if !same.is_empty() {
-                    out.push(MergeSegment::Same { text: std::mem::take(&mut same) });
+                    out.push(MergeSegment::Same {
+                        text: std::mem::take(&mut same),
+                    });
                 }
                 at = At::Ours;
             }
@@ -225,7 +241,11 @@ fn stages_of(repo_path: &str, file: &str) -> [bool; 3] {
         let Some((meta, _)) = record.split_once('\t') else {
             continue;
         };
-        if let Some(stage) = meta.split_whitespace().nth(2).and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(stage) = meta
+            .split_whitespace()
+            .nth(2)
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             if (1..=3).contains(&stage) {
                 has[stage - 1] = true;
             }
@@ -289,7 +309,11 @@ pub struct GitMergeState {
 pub(crate) fn git_merge_state_sync(repo_path: String) -> Result<GitMergeState, String> {
     ensure_git_repo(&repo_path)?;
     let state = conflict_state(&repo_path);
-    let raw_msg = if state.operation == Some("merge") { merge_msg(&repo_path) } else { String::new() };
+    let raw_msg = if state.operation == Some("merge") {
+        merge_msg(&repo_path)
+    } else {
+        String::new()
+    };
     Ok(GitMergeState {
         operation: state.operation.map(str::to_string),
         conflicted: state.conflicted,
@@ -324,7 +348,12 @@ fn conflict_kind(has: [bool; 3]) -> &'static str {
 }
 
 /// Run `git merge-file -p --diff3` on temp copies of the three versions.
-fn merge_file_segments(repo_path: &str, ours: &str, base: &str, theirs: &str) -> Result<Vec<MergeSegment>, String> {
+fn merge_file_segments(
+    repo_path: &str,
+    ours: &str,
+    base: &str,
+    theirs: &str,
+) -> Result<Vec<MergeSegment>, String> {
     let dir = std::env::temp_dir().join(format!(
         "aw-merge-{}-{}",
         std::process::id(),
@@ -340,22 +369,47 @@ fn merge_file_segments(repo_path: &str, ours: &str, base: &str, theirs: &str) ->
         Ok(p.to_string_lossy().into_owned())
     };
     let result = (|| {
-        let (o, b, t) = (write("ours", ours)?, write("base", base)?, write("theirs", theirs)?);
+        let (o, b, t) = (
+            write("ours", ours)?,
+            write("base", base)?,
+            write("theirs", theirs)?,
+        );
         let out = git_output(
             repo_path,
-            &["merge-file", "-p", "--diff3", "-L", "ours", "-L", "base", "-L", "theirs", &o, &b, &t],
+            &[
+                "merge-file",
+                "-p",
+                "--diff3",
+                "-L",
+                "ours",
+                "-L",
+                "base",
+                "-L",
+                "theirs",
+                &o,
+                &b,
+                &t,
+            ],
         )?;
         // Exit code is the number of conflicts; only a negative/abnormal code is an error.
         match out.status.code() {
-            Some(c) if (0..127).contains(&c) => Ok(parse_merge_segments(&String::from_utf8_lossy(&out.stdout))),
-            _ => Err(format!("git merge-file 失败: {}", String::from_utf8_lossy(&out.stderr).trim())),
+            Some(c) if (0..127).contains(&c) => {
+                Ok(parse_merge_segments(&String::from_utf8_lossy(&out.stdout)))
+            }
+            _ => Err(format!(
+                "git merge-file 失败: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
         }
     })();
     let _ = std::fs::remove_dir_all(&dir);
     result
 }
 
-pub(crate) fn git_conflict_file_sync(repo_path: String, file: String) -> Result<GitConflictFile, String> {
+pub(crate) fn git_conflict_file_sync(
+    repo_path: String,
+    file: String,
+) -> Result<GitConflictFile, String> {
     ensure_git_repo(&repo_path)?;
     validate_repo_rel_path(&file)?;
     let has = stages_of(&repo_path, &file);
@@ -363,7 +417,11 @@ pub(crate) fn git_conflict_file_sync(repo_path: String, file: String) -> Result<
         return Err("这个文件已经没有冲突了，请刷新列表。".into());
     }
     let read = |stage: u8, present: bool| -> Result<Option<Vec<u8>>, String> {
-        if present { read_stage(&repo_path, stage, &file).map(Some) } else { Ok(None) }
+        if present {
+            read_stage(&repo_path, stage, &file).map(Some)
+        } else {
+            Ok(None)
+        }
     };
     let (base_b, ours_b, theirs_b) = (read(1, has[0])?, read(2, has[1])?, read(3, has[2])?);
     let texts: Vec<Option<Option<String>>> = [&base_b, &ours_b, &theirs_b]
@@ -372,7 +430,11 @@ pub(crate) fn git_conflict_file_sync(repo_path: String, file: String) -> Result<
         .collect();
     let textual = texts.iter().all(|t| !matches!(t, Some(None)));
     let take = |i: usize| texts[i].clone().flatten();
-    let (base, ours, theirs) = if textual { (take(0), take(1), take(2)) } else { (None, None, None) };
+    let (base, ours, theirs) = if textual {
+        (take(0), take(1), take(2))
+    } else {
+        (None, None, None)
+    };
     let kind = conflict_kind(has);
     let segments = if textual && kind == "content" {
         merge_file_segments(
@@ -403,13 +465,19 @@ fn run_git(repo_path: &str, args: &[&str], what: &str) -> Result<(), String> {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    Err(if stderr.is_empty() { format!("{what}失败") } else { format!("{what}失败：{stderr}") })
+    Err(if stderr.is_empty() {
+        format!("{what}失败")
+    } else {
+        format!("{what}失败：{stderr}")
+    })
 }
 
 /// Keep the working file's line endings: the stage blobs are LF, a Windows
 /// checkout with autocrlf is CRLF.
 fn match_line_endings(content: &str, existing: Option<&[u8]>) -> String {
-    let crlf = existing.map(|b| b.windows(2).any(|w| w == b"\r\n")).unwrap_or(false);
+    let crlf = existing
+        .map(|b| b.windows(2).any(|w| w == b"\r\n"))
+        .unwrap_or(false);
     if crlf && !content.contains("\r\n") {
         content.replace('\n', "\r\n")
     } else {
@@ -435,7 +503,9 @@ pub(crate) fn git_resolve_conflict_sync(
     match (content, take.as_deref()) {
         (Some(text), None) => {
             if has_conflict_markers(&text) {
-                return Err("结果里还有冲突标记（<<<<<<< / >>>>>>>），请处理完再标记已解决。".into());
+                return Err(
+                    "结果里还有冲突标记（<<<<<<< / >>>>>>>），请处理完再标记已解决。".into(),
+                );
             }
             let existing = std::fs::read(&full).ok();
             let text = match_line_endings(&text, existing.as_deref());
@@ -513,24 +583,37 @@ mod tests {
 
     #[test]
     fn diff3_output_splits_into_same_and_conflict() {
-        let text = "a\n<<<<<<< ours\nmine\n||||||| base\nold\n=======\nyours\n>>>>>>> theirs\nz\r\n";
+        let text =
+            "a\n<<<<<<< ours\nmine\n||||||| base\nold\n=======\nyours\n>>>>>>> theirs\nz\r\n";
         assert_eq!(
             parse_merge_segments(text),
             vec![
                 MergeSegment::Same { text: "a\n".into() },
-                MergeSegment::Conflict { ours: "mine\n".into(), base: "old\n".into(), theirs: "yours\n".into() },
-                MergeSegment::Same { text: "z\r\n".into() },
+                MergeSegment::Conflict {
+                    ours: "mine\n".into(),
+                    base: "old\n".into(),
+                    theirs: "yours\n".into()
+                },
+                MergeSegment::Same {
+                    text: "z\r\n".into()
+                },
             ]
         );
         // A heading underline is not a marker outside a conflict.
         let doc = "Title\n=======\n";
-        assert_eq!(parse_merge_segments(doc), vec![MergeSegment::Same { text: doc.into() }]);
+        assert_eq!(
+            parse_merge_segments(doc),
+            vec![MergeSegment::Same { text: doc.into() }]
+        );
     }
 
     #[test]
     fn unmerged_paths_dedupe_stages_and_keep_spaces() {
         let raw = "100644 aaa 1\ta.txt\x00100644 bbb 2\ta.txt\x00100644 ccc 3\ta.txt\x00100644 ddd 2\tb c.txt\x00";
-        assert_eq!(parse_unmerged_paths(raw), vec!["a.txt".to_string(), "b c.txt".to_string()]);
+        assert_eq!(
+            parse_unmerged_paths(raw),
+            vec!["a.txt".to_string(), "b c.txt".to_string()]
+        );
         assert!(parse_unmerged_paths("").is_empty());
     }
 
@@ -542,7 +625,10 @@ mod tests {
         let msg = "Merge branch 'other'\n\n# Conflicts:\n#\ta.txt\n";
         assert_eq!(strip_merge_msg(msg), "Merge branch 'other'");
         assert_eq!(merge_source_label(msg), "other");
-        assert_eq!(merge_source_label("Merge remote-tracking branch 'origin/main'"), "origin/main");
+        assert_eq!(
+            merge_source_label("Merge remote-tracking branch 'origin/main'"),
+            "origin/main"
+        );
         assert_eq!(conflict_kind([true, true, false]), "deletedByThem");
         assert_eq!(conflict_kind([false, true, true]), "content");
     }
@@ -561,16 +647,27 @@ mod tests {
 
         let clear = ConflictState::default();
         assert!(blocked_reason(&clear, "推送").is_none());
-        let merging = ConflictState { operation: Some("merge"), conflicted: vec!["a.txt".into()] };
+        let merging = ConflictState {
+            operation: Some("merge"),
+            conflicted: vec!["a.txt".into()],
+        };
         let reason = blocked_reason(&merging, "推送").unwrap();
         assert!(reason.contains("合并中") && reason.contains("a.txt") && reason.contains("推送"));
-        let stash = ConflictState { operation: None, conflicted: vec!["b".into()] };
-        assert!(blocked_reason(&stash, "提交").unwrap().contains("1 个冲突文件"));
+        let stash = ConflictState {
+            operation: None,
+            conflicted: vec!["b".into()],
+        };
+        assert!(blocked_reason(&stash, "提交")
+            .unwrap()
+            .contains("1 个冲突文件"));
     }
 
     #[test]
     fn line_endings_follow_the_working_file() {
-        assert_eq!(match_line_endings("a\nb\n", Some(b"x\r\ny\r\n")), "a\r\nb\r\n");
+        assert_eq!(
+            match_line_endings("a\nb\n", Some(b"x\r\ny\r\n")),
+            "a\r\nb\r\n"
+        );
         assert_eq!(match_line_endings("a\nb\n", Some(b"x\ny\n")), "a\nb\n");
         assert_eq!(match_line_endings("a\nb\n", None), "a\nb\n");
     }

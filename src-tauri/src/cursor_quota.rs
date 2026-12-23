@@ -159,13 +159,13 @@ pub fn parse_current_period_usage(body: &str) -> Option<PeriodUsage> {
     let remaining = plan.get("remaining").and_then(as_f64);
     // 个人 Pro 账期初（无用量记录）上游不返回 totalSpend/includedSpend（实测 2026-10-16：
     // planUsage 只有 remaining/limit/百分比），套餐内已用按 limit - remaining 推导。
-    let included_spend = plan
-        .get("includedSpend")
-        .and_then(as_f64)
-        .or_else(|| match (limit, remaining) {
-            (Some(l), Some(r)) => Some((l - r).max(0.0)),
-            _ => None,
-        });
+    let included_spend =
+        plan.get("includedSpend")
+            .and_then(as_f64)
+            .or_else(|| match (limit, remaining) {
+                (Some(l), Some(r)) => Some((l - r).max(0.0)),
+                _ => None,
+            });
     Some(PeriodUsage {
         cycle_start_ms: root.get("billingCycleStart").and_then(as_ms),
         cycle_end_ms: root.get("billingCycleEnd").and_then(as_ms),
@@ -193,7 +193,10 @@ pub fn parse_current_period_usage(body: &str) -> Option<PeriodUsage> {
 }
 
 #[tauri::command]
-pub async fn cursor_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Result<CursorQuotaDto, String> {
+pub async fn cursor_quota_fetch(
+    state: tauri::State<'_, DbState>,
+    id: i64,
+) -> Result<CursorQuotaDto, String> {
     let stored = match token_for(Arc::clone(&state.conn), id, Provider::Cursor).await {
         Ok(t) => t,
         Err(message) => return Ok(CursorQuotaDto::err(id, None, message)),

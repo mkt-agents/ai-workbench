@@ -111,8 +111,7 @@ impl Queries {
                         git::backfill_commits(&snapshot, start, end)
                     }
                     "incremental"
-                        if self.brief.regen_start.is_some()
-                            && self.brief.regen_end.is_some() =>
+                        if self.brief.regen_start.is_some() && self.brief.regen_end.is_some() =>
                     {
                         let start = self.brief.regen_start.as_deref().unwrap_or_default();
                         let end = self.brief.regen_end.as_deref().unwrap_or_default();
@@ -135,8 +134,12 @@ impl Queries {
 
     pub(super) fn has_backfill_commits(&self, stop: &AtomicBool) -> Result<bool, String> {
         for index in 0..self.brief.sources.len() {
-            if stop.load(Ordering::Acquire) { return Err("任务已取消".into()); }
-            if !self.commits(index)?.is_empty() { return Ok(true); }
+            if stop.load(Ordering::Acquire) {
+                return Err("任务已取消".into());
+            }
+            if !self.commits(index)?.is_empty() {
+                return Ok(true);
+            }
         }
         Ok(false)
     }
@@ -356,7 +359,18 @@ mod tests {
             let status = std::process::Command::new("git")
                 .current_dir(&dir)
                 .env("GIT_COMMITTER_DATE", date)
-                .args(["-c", "user.name=Doc", "-c", "user.email=doc@example.test", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "fixture"])
+                .args([
+                    "-c",
+                    "user.name=Doc",
+                    "-c",
+                    "user.email=doc@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "fixture",
+                ])
                 .output()
                 .unwrap();
             assert!(status.status.success(), "{:?}", status);
@@ -370,7 +384,11 @@ mod tests {
             kind: "backfill".into(),
             date: "2021-06-09 ~ 2021-06-11".into(),
             workspace: workspace.clone(),
-            sources: vec![SceneSource { path: workspace, sha: sha.clone(), ..Default::default() }],
+            sources: vec![SceneSource {
+                path: workspace,
+                sha: sha.clone(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let stop = AtomicBool::new(false);
@@ -448,7 +466,17 @@ mod tests {
         let commit = |value: u32| {
             std::fs::write(&file, format!("export const minimumItems = {value};\n")).unwrap();
             git(&["add", "orders.ts"]);
-            git(&["-c", "user.name=Doc", "-c", "user.email=doc@example.test", "-c", "commit.gpgsign=false", "commit", "-m", "fixture"]);
+            git(&[
+                "-c",
+                "user.name=Doc",
+                "-c",
+                "user.email=doc@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "fixture",
+            ]);
             git(&["rev-parse", "HEAD"])
         };
         let base = commit(1);
@@ -472,22 +500,38 @@ mod tests {
         };
         let queries = Queries::new(&brief, &config);
         assert_eq!(tools().len(), 6);
-        assert_eq!(queries.call("project_overview", &json!({})).unwrap()["nativeGit"], false);
+        assert_eq!(
+            queries.call("project_overview", &json!({})).unwrap()["nativeGit"],
+            false
+        );
         let read = |name: &str, sha: Option<&str>| {
             let mut args = json!({"service":".","path":"orders.ts"});
-            if let Some(sha) = sha { args["sha"] = json!(sha); }
+            if let Some(sha) = sha {
+                args["sha"] = json!(sha);
+            }
             queries.call(name, &args)
         };
         let result = read("service_file", None).unwrap();
         assert_eq!(result["sha"], pinned);
         assert_eq!(result["items"][0], "1: export const minimumItems = 2;");
-        assert_eq!(read("service_file", Some(&base)).unwrap()["items"][0], "1: export const minimumItems = 1;");
+        assert_eq!(
+            read("service_file", Some(&base)).unwrap()["items"][0],
+            "1: export const minimumItems = 1;"
+        );
         assert!(read("service_file", Some(&later)).is_err());
         assert!(read("service_diff", Some(&later)).is_err());
         let diff = read("service_diff", None).unwrap().to_string();
-        assert!(diff.contains("-export const minimumItems = 1;") && diff.contains("+export const minimumItems = 2;"));
+        assert!(
+            diff.contains("-export const minimumItems = 1;")
+                && diff.contains("+export const minimumItems = 2;")
+        );
         assert!(!diff.contains("minimumItems = 3;") && !diff.contains("minimumItems = 4;"));
-        assert_eq!(queries.call("service_history", &json!({"service":"."})).unwrap()["total"], 1);
+        assert_eq!(
+            queries
+                .call("service_history", &json!({"service":"."}))
+                .unwrap()["total"],
+            1
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -510,7 +554,18 @@ mod tests {
             let status = std::process::Command::new("git")
                 .current_dir(&dir)
                 .env("GIT_COMMITTER_DATE", date)
-                .args(["-c", "user.name=Doc", "-c", "user.email=doc@example.test", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "fixture"])
+                .args([
+                    "-c",
+                    "user.name=Doc",
+                    "-c",
+                    "user.email=doc@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "fixture",
+                ])
                 .output()
                 .unwrap();
             assert!(status.status.success(), "{:?}", status);
@@ -538,7 +593,10 @@ mod tests {
         let queries = Queries::new(&brief, &cfg);
         let stop = AtomicBool::new(false);
         assert!(queries.has_backfill_commits(&stop).unwrap());
-        assert_eq!(queries.materialize().unwrap().sources[0].commits, vec![recent]);
+        assert_eq!(
+            queries.materialize().unwrap().sources[0].commits,
+            vec![recent]
+        );
         assert_ne!(older, queries.brief.sources[0].sha);
         std::fs::remove_dir_all(&dir).unwrap();
     }

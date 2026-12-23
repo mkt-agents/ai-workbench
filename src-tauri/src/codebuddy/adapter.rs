@@ -120,11 +120,21 @@ mod tests {
     use super::*;
 
     fn cx<'a>(credential: &'a str, token: &'a str, cookie: &'a str) -> RenderContext<'a> {
-        RenderContext { credential, token, cookie, model: "deepseek-chat" }
+        RenderContext {
+            credential,
+            token,
+            cookie,
+            model: "deepseek-chat",
+        }
     }
 
     fn ep(url: &str) -> Endpoint {
-        Endpoint { method: "post".into(), url: url.into(), headers: vec![], body: None }
+        Endpoint {
+            method: "post".into(),
+            url: url.into(),
+            headers: vec![],
+            body: None,
+        }
     }
 
     #[test]
@@ -162,7 +172,10 @@ mod tests {
     #[test]
     fn empty_method_is_rejected_not_panicking() {
         let endpoint = ep("https://x");
-        let bad = Endpoint { method: "   ".into(), ..endpoint };
+        let bad = Endpoint {
+            method: "   ".into(),
+            ..endpoint
+        };
         assert!(build_request(&bad, &cx("C", "T", "K")).is_none());
     }
 
@@ -185,7 +198,11 @@ mod tests {
         assert_eq!(probe.method.to_uppercase(), "GET");
         assert!(probe.url.contains("/plan/v3/models"), "{}", probe.url);
         assert!(profile.checkin.is_none());
-        assert!(profile.chat.unwrap().url.contains("/plan/v3/chat/completions"));
+        assert!(profile
+            .chat
+            .unwrap()
+            .url
+            .contains("/plan/v3/chat/completions"));
         assert!(!json.contains("copilot.tencent.com/api/"));
         // 端点没把握就整段删掉：可选字段必须能缺省，否则编辑器逼用户填猜测值。
         let sparse = UpstreamProfile::from_json(r#"{ "loginUrl": "https://x/login" }"#).unwrap();

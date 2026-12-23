@@ -263,7 +263,12 @@ pub fn upsert_account(conn: &Connection, tokens: &TokenSet, now: i64) -> Result<
 }
 
 /// 续期后写回；端点没返回的字段保持原值。
-pub fn update_tokens(conn: &Connection, id: i64, tokens: &TokenSet, now: i64) -> Result<(), String> {
+pub fn update_tokens(
+    conn: &Connection,
+    id: i64,
+    tokens: &TokenSet,
+    now: i64,
+) -> Result<(), String> {
     conn.execute(
         "UPDATE codex_accounts
             SET access_token = ?2,
@@ -271,7 +276,13 @@ pub fn update_tokens(conn: &Connection, id: i64, tokens: &TokenSet, now: i64) ->
                 id_token = COALESCE(?4, id_token),
                 updated_at = ?5
           WHERE id = ?1",
-        params![id, tokens.access_token, tokens.refresh_token, tokens.id_token, now],
+        params![
+            id,
+            tokens.access_token,
+            tokens.refresh_token,
+            tokens.id_token,
+            now
+        ],
     )
     .map_err(|e| e.to_string())?;
     if let Some(id_token) = &tokens.id_token {
@@ -304,7 +315,8 @@ pub fn list_accounts(conn: &Connection) -> Result<Vec<CodexAccountDto>, String> 
             })
         })
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 pub fn set_account_tag(conn: &Connection, id: i64, tag: Option<String>) -> Result<(), String> {
@@ -397,7 +409,10 @@ pub fn authorize_url(challenge: &str, state: &str) -> String {
 pub enum Callback {
     /// 不是回调路径（favicon 等），回 404 继续等。
     Other,
-    Code { code: String, state: String },
+    Code {
+        code: String,
+        state: String,
+    },
     Error(String),
 }
 
@@ -417,7 +432,11 @@ pub fn parse_callback(request_line: &str) -> Callback {
     };
     if let Some(err) = get("error") {
         let desc = get("error_description").unwrap_or_default();
-        return Callback::Error(if desc.is_empty() { err } else { format!("{err}: {desc}") });
+        return Callback::Error(if desc.is_empty() {
+            err
+        } else {
+            format!("{err}: {desc}")
+        });
     }
     match (get("code"), get("state")) {
         (Some(code), Some(state)) if !code.is_empty() => Callback::Code { code, state },
@@ -427,7 +446,10 @@ pub fn parse_callback(request_line: &str) -> Callback {
 
 fn callback_page(ok: bool, detail: &str) -> String {
     let (title, text) = if ok {
-        ("授权成功", "Codex 账号已添加到 AI Workbench，可以关闭此页面。")
+        (
+            "授权成功",
+            "Codex 账号已添加到 AI Workbench，可以关闭此页面。",
+        )
     } else {
         ("授权失败", detail)
     };
@@ -464,7 +486,10 @@ impl CallbackListeners {
     }
 }
 
-async fn wait_for_code(listener: CallbackListeners, expected_state: &str) -> Result<String, String> {
+async fn wait_for_code(
+    listener: CallbackListeners,
+    expected_state: &str,
+) -> Result<String, String> {
     loop {
         let mut sock = listener.accept().await.map_err(|e| e.to_string())?;
         let mut buf = vec![0u8; 8192];
@@ -499,7 +524,11 @@ pub(crate) fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-async fn exchange_code(client: &reqwest::Client, code: &str, verifier: &str) -> Result<TokenSet, String> {
+async fn exchange_code(
+    client: &reqwest::Client,
+    code: &str,
+    verifier: &str,
+) -> Result<TokenSet, String> {
     let body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "authorization_code")
         .append_pair("code", code)
@@ -567,7 +596,9 @@ async fn bind_callback() -> Result<CallbackListeners, String> {
 }
 
 #[tauri::command]
-pub async fn codex_oauth_start(state: tauri::State<'_, DbState>) -> Result<CodexAccountDto, String> {
+pub async fn codex_oauth_start(
+    state: tauri::State<'_, DbState>,
+) -> Result<CodexAccountDto, String> {
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
     if let Ok(mut slot) = LOGIN_CANCEL.lock() {
         if let Some(old) = slot.replace(cancel_tx) {
@@ -609,7 +640,9 @@ pub fn codex_oauth_cancel() {
 }
 
 #[tauri::command]
-pub async fn codex_list_accounts(state: tauri::State<'_, DbState>) -> Result<Vec<CodexAccountDto>, String> {
+pub async fn codex_list_accounts(
+    state: tauri::State<'_, DbState>,
+) -> Result<Vec<CodexAccountDto>, String> {
     with_db(Arc::clone(&state.conn), list_accounts).await
 }
 
@@ -624,7 +657,10 @@ pub async fn codex_set_account_tag(
     id: i64,
     tag: Option<String>,
 ) -> Result<(), String> {
-    with_db(Arc::clone(&state.conn), move |c| set_account_tag(c, id, tag)).await
+    with_db(Arc::clone(&state.conn), move |c| {
+        set_account_tag(c, id, tag)
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -704,7 +740,11 @@ enum UsageError {
     Other(String),
 }
 
-async fn request_usage(client: &reqwest::Client, access_token: &str, account_id: &str) -> Result<CodexUsage, UsageError> {
+async fn request_usage(
+    client: &reqwest::Client,
+    access_token: &str,
+    account_id: &str,
+) -> Result<CodexUsage, UsageError> {
     let mut req = client
         .get(USAGE_URL)
         .header("Authorization", format!("Bearer {access_token}"))
@@ -729,7 +769,10 @@ async fn request_usage(client: &reqwest::Client, access_token: &str, account_id:
 }
 
 #[tauri::command]
-pub async fn codex_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Result<CodexQuotaDto, String> {
+pub async fn codex_quota_fetch(
+    state: tauri::State<'_, DbState>,
+    id: i64,
+) -> Result<CodexQuotaDto, String> {
     let conn = Arc::clone(&state.conn);
     let account = match with_db(Arc::clone(&conn), move |c| load_account(c, id)).await {
         Ok(a) => a,
@@ -748,12 +791,16 @@ pub async fn codex_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Res
             }
             let tokens = refresh_tokens(&client, &refresh_token).await?;
             let saved = tokens.clone();
-            with_db(conn, move |c| update_tokens(c, account.id, &saved, now_unix())).await?;
+            with_db(conn, move |c| {
+                update_tokens(c, account.id, &saved, now_unix())
+            })
+            .await?;
             Ok::<TokenSet, String>(tokens)
         }
     };
 
-    let expiring = token_exp(&access_token).is_some_and(|exp| exp - now_unix() < REFRESH_LEEWAY_SECS);
+    let expiring =
+        token_exp(&access_token).is_some_and(|exp| exp - now_unix() < REFRESH_LEEWAY_SECS);
     if expiring {
         match renew(account.refresh_token.clone()).await {
             Ok(t) => {
@@ -773,15 +820,11 @@ pub async fn codex_quota_fetch(state: tauri::State<'_, DbState>, id: i64) -> Res
             };
             match request_usage(&client, &t.access_token, &account.account_id).await {
                 Ok(u) => u,
-                Err(UsageError::Unauthorized) => {
-                    return Ok(CodexQuotaDto::err(id, REAUTH_MESSAGE))
-                }
+                Err(UsageError::Unauthorized) => return Ok(CodexQuotaDto::err(id, REAUTH_MESSAGE)),
                 Err(UsageError::Other(m)) => return Ok(CodexQuotaDto::err(id, m)),
             }
         }
-        Err(UsageError::Unauthorized) => {
-            return Ok(CodexQuotaDto::err(id, REAUTH_MESSAGE))
-        }
+        Err(UsageError::Unauthorized) => return Ok(CodexQuotaDto::err(id, REAUTH_MESSAGE)),
         Err(UsageError::Other(m)) => return Ok(CodexQuotaDto::err(id, m)),
     };
 
@@ -834,7 +877,10 @@ mod tests {
     fn authorize_url_carries_pkce_and_fixed_redirect() {
         let u = url::Url::parse(&authorize_url("chal", "st")).unwrap();
         let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
-        assert_eq!(u.as_str().split('?').next(), Some("https://auth.openai.com/oauth/authorize"));
+        assert_eq!(
+            u.as_str().split('?').next(),
+            Some("https://auth.openai.com/oauth/authorize")
+        );
         assert_eq!(q["redirect_uri"], REDIRECT_URI);
         assert_eq!(q["code_challenge"], "chal");
         assert_eq!(q["code_challenge_method"], "S256");
@@ -846,14 +892,22 @@ mod tests {
     fn parse_callback_distinguishes_paths_and_errors() {
         assert_eq!(
             parse_callback("GET /auth/callback?code=abc&state=xyz HTTP/1.1"),
-            Callback::Code { code: "abc".into(), state: "xyz".into() }
+            Callback::Code {
+                code: "abc".into(),
+                state: "xyz".into()
+            }
         );
         assert_eq!(parse_callback("GET /favicon.ico HTTP/1.1"), Callback::Other);
         assert_eq!(
-            parse_callback("GET /auth/callback?error=access_denied&error_description=nope HTTP/1.1"),
+            parse_callback(
+                "GET /auth/callback?error=access_denied&error_description=nope HTTP/1.1"
+            ),
             Callback::Error("access_denied: nope".into())
         );
-        assert!(matches!(parse_callback("GET /auth/callback?state=x HTTP/1.1"), Callback::Error(_)));
+        assert!(matches!(
+            parse_callback("GET /auth/callback?state=x HTTP/1.1"),
+            Callback::Error(_)
+        ));
     }
 
     #[test]
@@ -874,14 +928,24 @@ mod tests {
             id_token: Some(id_token("acc-1", "a@b.com", "plus")),
         };
         let id = upsert_account(&c, &first, 1).unwrap();
-        let again = TokenSet { access_token: "at2".into(), ..first.clone() };
+        let again = TokenSet {
+            access_token: "at2".into(),
+            ..first.clone()
+        };
         assert_eq!(upsert_account(&c, &again, 2).unwrap(), id);
-        let other = TokenSet { id_token: Some(id_token("acc-2", "c@d.com", "pro")), ..first };
+        let other = TokenSet {
+            id_token: Some(id_token("acc-2", "c@d.com", "pro")),
+            ..first
+        };
         assert_ne!(upsert_account(&c, &other, 3).unwrap(), id);
         assert_eq!(list_accounts(&c).unwrap().len(), 2);
 
         // 续期响应只带 access_token：refresh_token 与身份保持原值。
-        let renewed = TokenSet { access_token: "at3".into(), refresh_token: None, id_token: None };
+        let renewed = TokenSet {
+            access_token: "at3".into(),
+            refresh_token: None,
+            id_token: None,
+        };
         update_tokens(&c, id, &renewed, 4).unwrap();
         let a = load_account(&c, id).unwrap();
         assert_eq!(a.access_token, "at3");
@@ -915,7 +979,8 @@ mod tests {
 
     #[test]
     fn parse_token_response_requires_access_token() {
-        let t = parse_token_response(r#"{"access_token":"a","refresh_token":"r","id_token":"i"}"#).unwrap();
+        let t = parse_token_response(r#"{"access_token":"a","refresh_token":"r","id_token":"i"}"#)
+            .unwrap();
         assert_eq!(t.refresh_token.as_deref(), Some("r"));
         assert!(parse_token_response(r#"{"refresh_token":"r"}"#).is_none());
         assert!(parse_token_response("nope").is_none());
