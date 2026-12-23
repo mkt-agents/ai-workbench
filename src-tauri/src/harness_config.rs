@@ -17,9 +17,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 注入上限：上下文与记忆都只取前这么多字符，避免一份大文件把预算吃光。
+/// 上下文注入上限；记忆文件的读取上限用 `agent_memory::MAX_BYTES`，注入时再按
+/// `MEMORY_INJECT_CAP` 做相关性挑选，避免只把文件头部的旧条目喂给模型。
 pub(crate) const CONTEXT_CAP: usize = 8_000;
-pub(crate) const MEMORY_CAP: usize = 4_000;
+pub(crate) const MEMORY_INJECT_CAP: usize = 4_000;
 /// 技能正文注入上限（按需命中时使用）。
 pub(crate) const SKILL_CAP: usize = 8_000;
 
@@ -79,7 +80,8 @@ pub(crate) struct HarnessConfig {
     pub project_dir: Option<String>,
     pub global_dir: Option<String>,
     pub context: Option<LoadedText>,
-    pub memory: Option<LoadedText>,
+    /// 项目与全局两层记忆（各自完整读到记忆文件上限）；注入哪些条目由 `agent_memory` 挑选。
+    pub memories: Vec<LoadedText>,
     pub skills: Vec<SkillEntry>,
     pub hooks: Vec<HookEntry>,
 }
@@ -122,8 +124,8 @@ fn read_layer(dir: &Path, scope: &str, config: &mut HarnessConfig, override_laye
     if config.context.is_none() {
         config.context = read_text(dir, "context.md", scope, CONTEXT_CAP);
     }
-    if config.memory.is_none() {
-        config.memory = read_text(dir, "memory.md", scope, MEMORY_CAP);
+    if let Some(memory) = read_text(dir, "memory.md", scope, crate::agent_memory::MAX_BYTES) {
+        config.memories.push(memory);
     }
     for skill in read_skills(dir, scope) {
         if let Some(existing) = config.skills.iter_mut().find(|s| s.name == skill.name) {
@@ -461,10 +463,40 @@ mod tests {
     #[test]
     fn caps_truncate_instead_of_dropping() {
         let dir = temp_dir("caps");
-        std::fs::write(dir.join("memory.md"), "x".repeat(MEMORY_CAP + 50)).unwrap();
-        let text = read_text(&dir, "memory.md", "project", MEMORY_CAP).unwrap();
+        std::fs::write(dir.join("context.md"), "x".repeat(CONTEXT_CAP + 50)).unwrap();
+        let text = read_text(&dir, "context.md", "project", CONTEXT_CAP).unwrap();
         assert!(text.truncated);
-        assert_eq!(text.text.chars().count(), MEMORY_CAP);
+        assert_eq!(text.text.chars().count(), CONTEXT_CAP);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_and_global_memories_are_both_kept() {
+        let project = temp_dir("memory-project");
+        let global = temp_dir("memory-global");
+        std::fs::write(project.join("memory.md"), "- 2026-12-01：项目规则\n").unwrap();
+        std::fs::write(global.join("memory.md"), "- 2026-12-02：全局偏好\n").unwrap();
+        let mut config = HarnessConfig::default();
+        read_layer(&project, "project", &mut config, true);
+        read_layer(&global, "global", &mut config, false);
+        assert_eq!(config.memories.len(), 2);
+        assert_eq!(config.memories[0].scope, "project");
+        assert_eq!(config.memories[1].scope, "global");
+        let _ = std::fs::remove_dir_all(&project);
+        let _ = std::fs::remove_dir_all(&global);
+    }
+
+    #[test]
+    fn memory_is_read_past_the_injection_cap() {
+        let dir = temp_dir("memory-long");
+        let body = format!("{}\n- 2026-12-20：最新事实\n", "- 2026-01-01：旧条目".repeat(400));
+        assert!(body.chars().count() > MEMORY_INJECT_CAP);
+        std::fs::write(dir.join("memory.md"), body).unwrap();
+        let mut config = HarnessConfig::default();
+        read_layer(&dir, "project", &mut config, true);
+        let memory = &config.memories[0];
+        assert!(!memory.truncated);
+        assert!(memory.text.contains("最新事实"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

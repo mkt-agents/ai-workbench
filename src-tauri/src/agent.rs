@@ -86,7 +86,8 @@ pub struct AgentRunRequest {
     /// The model accepts images; with 完全权限 this unlocks operating the computer.
     #[serde(default)]
     pub vision: bool,
-    /// 思考强度：`low` / `medium` / `high`；空 = provider 默认。
+    /// 思考强度：`off` / `auto` / `low` / `medium` / `high`；空 = 旧行为（不开）。
+    /// `auto` 由 `agent_thinking::resolve` 按任务模式、计划/审查锁定与验证修复阶段选择档位。
     /// 只有 Anthropic（`thinking.budget_tokens`）与 OpenAI o 系 / gpt-5（`reasoning_effort`）认，
     /// 其余线路静默忽略，见 `model_capability::thinking_kind`。
     #[serde(default)]
@@ -2649,10 +2650,10 @@ async fn dispatch_tool_result(
     args: &Value,
     prefetched: Option<Result<ToolOutput, String>>,
 ) -> Result<ToolOutput, String> {
+    let verification = name == "run_command"
+        && args.get("verification").and_then(Value::as_bool) == Some(true);
     let entry = if let Some(task) = ctx.checkpoint {
         task.check()?;
-        let verification = name == "run_command"
-            && args.get("verification").and_then(Value::as_bool) == Some(true);
         let readonly_command = name == "run_command"
             && !verification
             && command_is_readonly(&arg_str(args, "command"));
@@ -2694,7 +2695,14 @@ async fn dispatch_tool_result(
             .as_ref()
             .ok()
             .map(|_| code.map_or(true, |code| code == 0));
-        let detail = result.as_ref().err().map(|e| clip(e, DETAIL_CAP));
+        // 失败验证的输出是后续修复的唯一依据：退出码非零时结果本身是 Ok，必须显式保留摘要。
+        let detail = match &result {
+            Err(error) => Some(clip(error, DETAIL_CAP)),
+            Ok(out) if verification && code.is_some_and(|value| value != 0) => {
+                Some(clip(&out.text, DETAIL_CAP))
+            }
+            _ => None,
+        };
         task.result(entry, success, code, detail.as_deref())?;
     }
     finalize_tool_result(ctx, permission, name, result).await
@@ -5080,6 +5088,8 @@ async fn agent_run_inner(
     let mut final_text = String::new();
     let mut rounds = 0usize;
     let mut action_steps = 0usize;
+    // 验证闸门已经提醒/要求修复的次数；同时作为自适应思考的升级信号。
+    let mut verification_nudges: u8 = 0;
     let mut notes: Vec<String> = Vec::new();
     // 「本轮同类都允许」记下的类别（见 agent_policy::action_kind），只对 Ask 档生效
     let mut granted: HashSet<String> = HashSet::new();
@@ -5134,13 +5144,22 @@ async fn agent_run_inner(
         } else {
             crate::agent_budget::estimate_tokens(&serde_json::to_string(&tools).unwrap_or_default())
         };
+        // 每轮重新求值：计划闸门解锁、备用模型切换与验证修复都会改变档位或模型能力。
+        let requested_thinking = crate::agent_thinking::resolve(
+            req.thinking.as_deref(),
+            req.tools,
+            &req.mode,
+            plan_locked,
+            review_locked,
+            verification_nudges,
+        );
         let desktop_budget = (conversation.is_some() || document_dir.is_some())
             .then(|| {
                 desktop_request_budget(
                     &config,
                     req.context_tokens,
                     schema_tokens,
-                    req.thinking.as_deref(),
+                    requested_thinking,
                     overflow_retry_from,
                 )
             })
@@ -5163,7 +5182,7 @@ async fn agent_run_inner(
         }) {
             None
         } else {
-            req.thinking.as_deref()
+            requested_thinking
         };
         let (projected_messages, submitted_tokens) = if let Some(history) = &mut conversation {
             let resolved = &desktop_budget
@@ -5388,6 +5407,78 @@ async fn agent_run_inner(
                 let msg = "这个模型没有返回文本，也没有调用工具。";
                 emit_err(&app, &request_id, msg);
                 return Err(msg.into());
+            }
+            // 验证闸门：Code 任务改过工作区时，结束前必须有与当前状态一致的验证证据。
+            // 提醒仍由模型通过正常 run_command 发起，权限、审批与任务日志完全复用。
+            if let Some(task) = checkpoint {
+                let evidence = task.verification_state()?;
+                match crate::agent_verify::decide(
+                    evidence.mutated,
+                    &evidence.status,
+                    verification_nudges,
+                ) {
+                    crate::agent_verify::GateDecision::Pass => {}
+                    crate::agent_verify::GateDecision::GiveUp => {
+                        let failed = evidence.status == "failed";
+                        if failed {
+                            task.set_stop_reason("verification_failed");
+                        }
+                        let detail = evidence
+                            .command
+                            .as_deref()
+                            .map(|command| clip(command, 200))
+                            .unwrap_or_default();
+                        emit_step(
+                            &app,
+                            &request_id,
+                            "notice",
+                            "info",
+                            if failed {
+                                "验证仍未通过，任务按未完成收尾，可继续修复"
+                            } else {
+                                "改动尚未验证，按当前证据如实收尾"
+                            },
+                            &detail,
+                        );
+                    }
+                    crate::agent_verify::GateDecision::Nudge { repair } => {
+                        // 先把这次「提前收尾」的文本作为 assistant 轮保留，再追加一条 user 角色的验证要求。
+                        if anthropic {
+                            messages.push(json!({ "role": "assistant", "content": turn.assistant }));
+                        } else {
+                            messages.push(turn.assistant.clone());
+                        }
+                        let nudge = crate::agent_verify::nudge_message(
+                            repair,
+                            evidence.command.as_deref(),
+                            evidence.exit_code,
+                            evidence.detail.as_deref(),
+                        );
+                        messages.push(json!({ "role": "user", "content": nudge }));
+                        verification_nudges = verification_nudges.saturating_add(1);
+                        emit_step(
+                            &app,
+                            &request_id,
+                            "notice",
+                            "info",
+                            if repair {
+                                "验证未通过，已把失败摘要交给模型修复并重跑"
+                            } else {
+                                "工作区已改动，结束前需要验证"
+                            },
+                            &format!(
+                                "第 {} 次验证检查{}",
+                                verification_nudges,
+                                evidence
+                                    .command
+                                    .as_deref()
+                                    .map(|command| format!(" · {}", clip(command, 120)))
+                                    .unwrap_or_default()
+                            ),
+                        );
+                        continue;
+                    }
+                }
             }
             if let Some(history) = document_history {
                 history.save(remembered, &final_text);

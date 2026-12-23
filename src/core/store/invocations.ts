@@ -46,7 +46,7 @@ export interface HarnessConfigView {
   projectDir?: string;
   globalDir?: string;
   context?: HarnessText;
-  memory?: HarnessText;
+  memories?: HarnessText[];
   skills: HarnessSkillView[];
   hooks: HarnessHookView[];
 }

@@ -505,6 +505,15 @@ pub(crate) struct TaskRun {
     stop_reason: std::sync::Mutex<Option<&'static str>>,
 }
 
+/// 验证闸门需要的只读投影：工作区是否被改过、当前证据状态，以及最近一次失败验证。
+pub(crate) struct VerificationState {
+    pub mutated: bool,
+    pub status: String,
+    pub command: Option<String>,
+    pub exit_code: Option<i32>,
+    pub detail: Option<String>,
+}
+
 fn with_db<T>(app: &AppHandle, f: impl FnOnce(&Connection) -> DbResult<T>) -> Result<T, String> {
     let state = app.state::<crate::DbState>();
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
@@ -660,6 +669,47 @@ impl TaskRun {
 
     pub(crate) fn approve_review(&self) -> Result<(), String> {
         self.update(|conn| approve_review(conn, &self.task_id, &self.request_id))
+    }
+
+    /// 读取当前任务是否需要验证、证据状态与最近一次失败验证的摘要。
+    /// 只读查询，不改变任务状态，也不触发前端事件。
+    pub(crate) fn verification_state(&self) -> Result<VerificationState, String> {
+        self.check()?;
+        with_db(&self.app, |conn| {
+            let evidence = current_verification(conn, &self.task_id)?;
+            let mutated: bool = conn.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM agent_task_actions
+                    WHERE task_id = ?1 AND verification = 0
+                      AND name IN ('write_file','edit_file','delete_path','move_path','run_command','start_process','stop_process')
+                )",
+                [&self.task_id],
+                |row| row.get(0),
+            )?;
+            let failed: Option<(String, Option<i32>, Option<String>)> = conn
+                .query_row(
+                    "SELECT summary, exit_code, detail FROM agent_task_actions
+                     WHERE task_id = ?1 AND verification = 1 AND status = 'failed'
+                     ORDER BY id DESC LIMIT 1",
+                    [&self.task_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            let (command, exit_code, detail) = match failed {
+                Some((command, exit_code, detail)) => {
+                    (Some(command), exit_code, detail)
+                }
+                None => (evidence.command, evidence.exit_code, None),
+            };
+            Ok(VerificationState {
+                mutated,
+                status: evidence.status,
+                command,
+                exit_code,
+                detail,
+            })
+        })
+        .map_err(|error| format!("TASK_STORAGE: {error}"))
     }
 
     pub(crate) fn plan(&self, steps: &[Value]) -> Result<(), String> {

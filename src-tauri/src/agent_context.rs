@@ -51,7 +51,7 @@ struct Section {
 pub(crate) fn collect(config: &HarnessConfig, root: Option<&Path>, ask: &str) -> ContextBundle {
     let mut sections: Vec<Section> = Vec::new();
     push_project_doc(config, root, &mut sections);
-    push_memory(config, &mut sections);
+    push_memory(config, ask, &mut sections);
     push_skills(config, &mut sections);
     push_skill_bodies(config, ask, &mut sections);
 
@@ -131,15 +131,36 @@ fn push_project_doc(config: &HarnessConfig, root: Option<&Path>, out: &mut Vec<S
     });
 }
 
-fn push_memory(config: &HarnessConfig, out: &mut Vec<Section>) {
-    let Some(memory) = &config.memory else { return };
+fn push_memory(config: &HarnessConfig, ask: &str, out: &mut Vec<Section>) {
+    if config.memories.is_empty() {
+        return;
+    }
+    let entries = crate::agent_memory::select_memories(
+        &config.memories,
+        ask,
+        harness_config::MEMORY_INJECT_CAP,
+    );
+    if entries.is_empty() {
+        return;
+    }
+    let body = crate::agent_memory::render_memories(&entries);
+    let mut scopes: Vec<&str> = Vec::new();
+    let mut paths: Vec<&str> = Vec::new();
+    for memory in &config.memories {
+        if !scopes.contains(&memory.scope.as_str()) {
+            scopes.push(&memory.scope);
+        }
+        if !memory.path.is_empty() {
+            paths.push(&memory.path);
+        }
+    }
     out.push(Section {
-        id: "memory",
+        id: "memory".into(),
         label: "长期记忆（可能过时）".into(),
-        path: memory.path.clone(),
-        scope: memory.scope.clone(),
-        body: memory.text.clone(),
-        truncated: memory.truncated,
+        path: paths.join("、"),
+        scope: scopes.join(" + "),
+        body,
+        truncated: config.memories.iter().any(|memory| memory.truncated),
     });
 }
 
@@ -334,5 +355,35 @@ mod tests {
         let bundle = collect(&config, None, "");
         assert!(bundle.sources[0].truncated);
         assert!(bundle.text.chars().count() < BUNDLE_CAP + 200);
+    }
+
+    #[test]
+    fn project_and_global_memories_are_injected_by_relevance() {
+        let config = HarnessConfig {
+            memories: vec![
+                harness_config::LoadedText {
+                    path: "project/memory.md".into(),
+                    scope: "project".into(),
+                    text: "- 2026-12-20：发布前运行 npm run build\n- 2026-12-01：无关旧规则\n".into(),
+                    truncated: false,
+                },
+                harness_config::LoadedText {
+                    path: "global/memory.md".into(),
+                    scope: "global".into(),
+                    text: "- 2026-12-21：回答保持简洁\n".into(),
+                    truncated: false,
+                },
+            ],
+            ..HarnessConfig::default()
+        };
+        let bundle = collect(&config, None, "发布前要做什么检查");
+        let memory = bundle.sources.iter().find(|s| s.id == "memory").unwrap();
+        assert!(memory.scope.contains("project") && memory.scope.contains("global"));
+        assert!(bundle.text.contains("npm run build"));
+        assert!(bundle.text.contains("[全局]"));
+        // 相关条目排在无关旧规则之前。
+        let build = bundle.text.find("npm run build").unwrap();
+        let unrelated = bundle.text.find("无关旧规则");
+        assert!(unrelated.map_or(true, |index| build < index));
     }
 }

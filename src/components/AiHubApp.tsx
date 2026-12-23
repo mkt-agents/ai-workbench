@@ -369,6 +369,7 @@ function AiHubApp() {
       retries: settings.agentRetries !== false,
       grepIgnore: settings.agentGrepIgnore !== false,
       planFirst: settings.agentPlanFirst === true,
+      thinkingMode: settings.agentThinkingMode || "auto",
       contextTokens: settings.agentContextTokens,
       resultCap: settings.agentResultCap,
       anthropicStream: settings.agentAnthropicStream !== false,

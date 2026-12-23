@@ -185,6 +185,7 @@
       "tools_unavailable": "模型工具调用已降级",
       "action_limit": "达到动作轮次上限",
       "round_limit": "达到模型轮次上限",
+      "verification_failed": "验证未通过，可继续修复",
       "emergency_stop": "紧急停止"
     },
     "action": {

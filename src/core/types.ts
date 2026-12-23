@@ -268,6 +268,8 @@ export interface AppSettings {
   agentGrepIgnore?: boolean;
   /** 长任务先让天玑用 update_plan 列步骤（默认关）。 */
   agentPlanFirst?: boolean;
+  /** 思考强度（auto / off / low / medium / high）；缺省 auto，仅部分模型线路生效。 */
+  agentThinkingMode?: "auto" | "off" | "low" | "medium" | "high";
   /** 每轮上下文预算（token，默认 48000；越大多带历史，也越贵）。 */
   agentContextTokens?: number;
   /** 单条工具结果回灌上限（字符，默认 12000）。 */

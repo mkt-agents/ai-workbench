@@ -167,6 +167,15 @@ export default function TianjiAssistantPage({ active }: { active: boolean }) {
           {profiles.map((profile) => <option key={profile.id} value={profile.id}>{tHub(profile.nameKey || "", { defaultValue: profile.name })}</option>)}
         </Select><button type="button" className="tianji-text-button" onClick={() => setProfileOpen(true)}>{t("aiHub.profileManage")}<ArrowUpRight size={12} /></button></>}
       </TianjiSettingRow>
+      <TianjiSettingRow label={t("aiHub.thinkingMode")} hint={t("tianjiLayout.hints.thinkingMode")} detail={t("aiHub.thinkingModeHint")}>
+        {({ labelId, hintId }) => <Select className="input-field" aria-labelledby={labelId} aria-describedby={hintId} value={settings.agentThinkingMode || "auto"} onValueChange={(value) => setSettings({ agentThinkingMode: value as "auto" | "off" | "low" | "medium" | "high" })}>
+          <option value="auto">{t("aiHub.thinkingAuto")}</option>
+          <option value="off">{t("aiHub.thinkingOff")}</option>
+          <option value="low">{t("aiHub.thinkingLow")}</option>
+          <option value="medium">{t("aiHub.thinkingMedium")}</option>
+          <option value="high">{t("aiHub.thinkingHigh")}</option>
+        </Select>}
+      </TianjiSettingRow>
       {toggleRow("planFirst", settings.agentPlanFirst === true, (value) => ({ agentPlanFirst: value }))}
       {toggleRow("suggest", settings.aiHubSuggest !== false, (value) => ({ aiHubSuggest: value }))}
     </> },

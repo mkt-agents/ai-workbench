@@ -185,6 +185,7 @@
       "tools_unavailable": "Model tool calls were disabled",
       "action_limit": "Action round limit reached",
       "round_limit": "Model round limit reached",
+      "verification_failed": "Checks failed; resume to repair",
       "emergency_stop": "Emergency stop"
     },
     "action": {

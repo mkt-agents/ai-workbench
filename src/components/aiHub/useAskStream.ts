@@ -146,6 +146,8 @@ export type AgentRunOptions = {
   grepIgnore: boolean;
   /** 长任务先 update_plan（设置项，默认关）。 */
   planFirst: boolean;
+  /** 思考强度：auto 按任务自适应；off / low / medium / high 显式指定。 */
+  thinkingMode?: "auto" | "off" | "low" | "medium" | "high";
   /** 每轮上下文预算（token，设置项；缺省由后端用 48000）。 */
   contextTokens?: number;
   /** 单条工具结果回灌上限（字符，设置项；缺省由后端用 12000）。 */
@@ -916,6 +918,7 @@ export function useAskStream(opts: AskStreamOptions) {
           retries: agent.retries,
           grepIgnore: agent.grepIgnore,
           planFirst: agent.planFirst,
+          thinking: agent.thinkingMode || "auto",
           contextTokens: agent.contextTokens,
           resultCap: agent.resultCap,
           anthropicStream: agent.anthropicStream,
