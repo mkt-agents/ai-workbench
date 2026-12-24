@@ -384,6 +384,7 @@ interface StoreState extends GlobalState, Invocations {
   _dshStatusPromise: Promise<void | null> | null;
   loadDshStatus: () => Promise<void>;
   refreshDshStatus: () => Promise<void>;
+  checkDshLatestVersion: () => Promise<{ latestVersion: string; hasUpdate: boolean }>;
 
   setCurrentGitRepo: (path: string | undefined) => void;
 
@@ -1511,18 +1512,7 @@ export const useGlobalStore = create<StoreState>()(
           // Update badge is fire-and-forget: keep it off this promise so a
           // hung registry cannot block refresh / remount callers.
           void get()
-            .invokeGetDshLatestVersion()
-            .then((latest) => {
-              const latestVersion = latest || "";
-              const hasUpdate =
-                version && latestVersion
-                  ? isOlderVersion(version, latestVersion)
-                  : false;
-              set({
-                dshLatestVersion: latestVersion,
-                dshHasUpdate: hasUpdate,
-              });
-            })
+            .checkDshLatestVersion()
             .catch(() => {
               set({ dshLatestVersion: "", dshHasUpdate: false });
             });
@@ -1539,6 +1529,17 @@ export const useGlobalStore = create<StoreState>()(
       refreshDshStatus: async () => {
         set({ dshStatusChecked: false });
         await get().loadDshStatus();
+      },
+
+      checkDshLatestVersion: async () => {
+        const installedVersion = get().dshVersion || "";
+        const latestVersion = (await get().invokeGetDshLatestVersion()) || "";
+        const hasUpdate =
+          installedVersion && latestVersion
+            ? isOlderVersion(installedVersion, latestVersion)
+            : false;
+        set({ dshLatestVersion: latestVersion, dshHasUpdate: hasUpdate });
+        return { latestVersion, hasUpdate };
       },
 
       setCurrentGitRepo: (path) =>

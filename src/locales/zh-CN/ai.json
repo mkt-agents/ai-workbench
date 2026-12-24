@@ -323,6 +323,11 @@
     "updateFailed": "更新失败: {{error}}",
     "updateTo": "更新到 v{{version}}",
     "updateAction": "升级",
+    "checkUpdate": "检查新版本",
+    "checkingUpdate": "正在检查新版本...",
+    "upToDate": "当前已是最新版本",
+    "updateAvailable": "发现新版本 v{{version}}",
+    "updateCheckFailed": "检查新版本失败，请稍后重试",
     "autoStart": "自动启动",
     "autoStartTitle": "进入本页时自动启动服务（再次点击关闭）",
     "serviceDied": "服务已停止运行，可能在外部被关闭"

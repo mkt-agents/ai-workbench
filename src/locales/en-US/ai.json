@@ -323,6 +323,11 @@
     "updateFailed": "Update failed: {{error}}",
     "updateTo": "Update to v{{version}}",
     "updateAction": "Update",
+    "checkUpdate": "Check for updates",
+    "checkingUpdate": "Checking for updates...",
+    "upToDate": "You're up to date",
+    "updateAvailable": "New version available: v{{version}}",
+    "updateCheckFailed": "Could not check for updates. Try again later.",
     "autoStart": "Auto-start",
     "autoStartTitle": "Start the service automatically when this page opens (click again to turn off)",
     "serviceDied": "The service stopped — it may have been closed elsewhere"

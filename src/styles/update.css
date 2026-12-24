@@ -690,6 +690,55 @@
   border-radius: var(--radius-full);
 }
 
+.dsh-version-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.dsh-version-check-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--text-2);
+  background: var(--overlay-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  cursor: pointer;
+  transition: color 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+}
+
+.dsh-version-check-btn:hover:not(:disabled) {
+  color: var(--text-0);
+  background: var(--overlay-3);
+  border-color: var(--border);
+}
+
+.dsh-version-check-btn:active:not(:disabled) {
+  background: var(--overlay-4);
+}
+
+.dsh-version-check-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dsh-version-check-btn.is-current {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  border-color: color-mix(in srgb, var(--green) 32%, transparent);
+}
+
+.dsh-version-check-btn.is-error {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  border-color: color-mix(in srgb, var(--red) 32%, transparent);
+}
+
 .dsh-version-label {
   display: inline-flex;
   align-items: center;

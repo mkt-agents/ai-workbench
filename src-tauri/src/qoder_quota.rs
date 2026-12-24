@@ -185,6 +185,7 @@ fn pick<'a>(v: &'a serde_json::Value, keys: &[&str]) -> Option<&'a serde_json::V
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct QoderUsage {
     pub user_type: Option<String>,
+    pub is_quota_exceeded: bool,
     pub expires_at_ms: Option<i64>,
     pub upgrade_url: Option<String>,
     pub user: Option<QoderQuota>,
@@ -215,6 +216,9 @@ pub fn parse_usage(body: &str) -> Option<QoderUsage> {
         .filter(|ms| *ms < NO_EXPIRY_AFTER_MS);
     Some(QoderUsage {
         user_type: str_field(q, &["userType", "user_type"]).map(str::to_string),
+        is_quota_exceeded: pick(q, &["isQuotaExceeded", "is_quota_exceeded"])
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         expires_at_ms,
         upgrade_url: str_field(q, &["upgradeUrl", "upgrade_url"])
             .filter(|u| u.starts_with("https://"))
@@ -360,6 +364,7 @@ pub struct QoderQuotaDto {
     pub message: Option<String>,
     pub label: Option<String>,
     pub user_type: Option<String>,
+    pub is_quota_exceeded: bool,
     pub expires_at_ms: Option<i64>,
     pub upgrade_url: Option<String>,
     pub user: Option<QoderQuota>,
@@ -381,6 +386,7 @@ impl QoderQuotaDto {
             message: Some(message),
             label,
             user_type: None,
+            is_quota_exceeded: false,
             expires_at_ms: None,
             upgrade_url: None,
             user: None,
@@ -399,6 +405,7 @@ impl QoderQuotaDto {
             message: None,
             label,
             user_type: u.user_type,
+            is_quota_exceeded: u.is_quota_exceeded,
             expires_at_ms: u.expires_at_ms,
             upgrade_url: u.upgrade_url,
             user: u.user,
@@ -1121,10 +1128,21 @@ mod tests {
 
     #[test]
     fn usage_treats_far_future_expiry_as_none() {
-        let body = r#"{"displayMode":"qoder","qoderUsage":{"userType":"personal_standard","expiresAt":253402271999000,"userQuota":{"total":0,"used":0},"addOnQuota":{"total":1700,"used":1066}}}"#;
+        let body = r#"{"displayMode":"qoder","qoderUsage":{"userType":"personal_standard","isQuotaExceeded":true,"expiresAt":253402271999000,"userQuota":{"total":0,"used":0},"addOnQuota":{"total":1700,"used":1066}}}"#;
         let u = parse_usage(body).unwrap();
+        assert!(u.is_quota_exceeded);
         assert!(u.expires_at_ms.is_none());
         assert_eq!(u.add_on.unwrap().remaining, 634.0);
+    }
+
+    #[test]
+    fn usage_reads_exhausted_personal_quota_without_add_on() {
+        let body = r#"{"displayMode":"qoder","qoderUsage":{"userType":"personal_standard","usageType":"credits","isQuotaExceeded":true,"totalUsagePercentage":0,"userQuota":{"total":0,"used":0,"remaining":0,"percentage":0,"unit":"credits"}}}"#;
+        let u = parse_usage(body).unwrap();
+        assert_eq!(u.user_type.as_deref(), Some("personal_standard"));
+        assert!(u.is_quota_exceeded);
+        assert_eq!(u.user.unwrap().total, 0.0);
+        assert!(u.add_on.is_none());
     }
 
     #[test]

@@ -239,6 +239,8 @@
   "qoderExpires": "Plan expires",
   "qoderEnterprise": "Enterprise usage is managed by your organization; view it on the web.",
   "qoderEnterpriseLink": "View on web",
+  "qoderQuotaExceeded": "Your quota is exhausted; no Credits are currently available.",
+  "qoderNoQuota": "This account has no available plan credits or resource pack.",
   "cursorOnDemand": "On-demand",
   "qoderClaimable": "{{amount}} Credits to claim · until {{end}}",
   "qoderClaimableNoEnd": "{{amount}} Credits to claim",

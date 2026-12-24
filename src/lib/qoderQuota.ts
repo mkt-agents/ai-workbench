@@ -29,6 +29,8 @@ export interface QoderQuotaDto {
   /** 邮箱，取不到时是昵称。 */
   label: string | null;
   userType: string | null;
+  /** 旧缓存里没有这个字段。 */
+  isQuotaExceeded?: boolean;
   /** 套餐到期（epoch 毫秒）。 */
   expiresAtMs: number | null;
   upgradeUrl: string | null;

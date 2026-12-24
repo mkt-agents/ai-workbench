@@ -239,6 +239,8 @@
   "qoderExpires": "套餐到期",
   "qoderEnterprise": "企业版用量由组织统一管理，请在网页查看。",
   "qoderEnterpriseLink": "在网页查看",
+  "qoderQuotaExceeded": "当前额度已用尽，暂无可用 Credits。",
+  "qoderNoQuota": "当前账号没有可用的套餐额度或资源包。",
   "cursorOnDemand": "按量付费",
   "qoderClaimable": "可领 {{amount}} Credits · {{end}} 截止",
   "qoderClaimableNoEnd": "可领 {{amount}} Credits",

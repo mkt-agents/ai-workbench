@@ -3361,6 +3361,16 @@ function QoderCard({
   const pools = allPools.some((p) => p.q.total > 0)
     ? allPools.filter((p) => p.key === "plan" || p.q.total > 0)
     : [];
+  const noQuotaNote =
+    ok &&
+    pools.length === 0 &&
+    !quota.enterpriseUrl &&
+    !(quota.org && quota.org.total > 0) &&
+    (quota.user != null || quota.addOn != null)
+      ? quota.isQuotaExceeded
+        ? t("qoderQuotaExceeded")
+        : t("qoderNoQuota")
+      : null;
   const details: Detail[] = [];
   if (ok) {
     if (quota.org && quota.org.total > 0) {
@@ -3404,6 +3414,7 @@ function QoderCard({
           </button>
         </div>
       )}
+      {noQuotaNote && <div className="aq-card-idle">{noQuotaNote}</div>}
       {ok && pools.length > 0 && (
         <div className="aq-card-body">
           {pools.map(({ key, label, q, countdown }) => {

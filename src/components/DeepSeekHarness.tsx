@@ -10,6 +10,7 @@ import {
   Globe,
   Copy,
   Check,
+  CircleArrowUp,
   ArrowUpRight,
   Tag,
   Download,
@@ -40,6 +41,7 @@ function dshUrl(port: number) {
 
 const DSH_PORT_KEY = "workbench-dsh-port";
 const DSH_AUTO_START_KEY = "workbench-dsh-autostart";
+type UpdateCheckState = "idle" | "checking" | "current" | "error";
 /** Same-origin inject: widen DSH's reading column (default clamp tops out ~920px). */
 const DSH_EMBED_STYLE_ID = "ai-workbench-dsh-embed";
 const DSH_EMBED_CSS = `
@@ -103,6 +105,7 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
   const invokeGetDshVersions = useGlobalStore((s) => s.invokeGetDshVersions);
   const loadDshStatus = useGlobalStore((s) => s.loadDshStatus);
   const refreshDshStatus = useGlobalStore((s) => s.refreshDshStatus);
+  const checkDshLatestVersion = useGlobalStore((s) => s.checkDshLatestVersion);
   const confirm = useConfirm();
 
   const dshNodejsInstalled = useGlobalStore((s) => s.dshNodejsInstalled);
@@ -125,6 +128,7 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
   const [updating, setUpdating] = useState(false);
   const [updateProgress, setUpdateProgress] = useState(0);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [updateCheckState, setUpdateCheckState] = useState<UpdateCheckState>("idle");
 
   const [installing, setInstalling] = useState(false);
   const [installProgress, setInstallProgress] = useState(0);
@@ -173,6 +177,7 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
   );
 
   const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const updateCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearStatusAfter = useCallback((delay = 3000) => {
     if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
     statusTimerRef.current = setTimeout(() => {
@@ -352,6 +357,10 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
       clearIframeTimers();
       if (statusTimerRef.current) {
         clearTimeout(statusTimerRef.current);
+      }
+      if (updateCheckTimerRef.current) {
+        clearTimeout(updateCheckTimerRef.current);
+        updateCheckTimerRef.current = null;
       }
     };
   }, [loadDshStatus, refreshDshStatus, invokeGetDshVersions, checkStatus, clearIframeTimers]);
@@ -770,6 +779,36 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
     }
   };
 
+  const handleCheckUpdate = useCallback(async () => {
+    if (updateCheckState === "checking") return;
+    if (updateCheckTimerRef.current) {
+      clearTimeout(updateCheckTimerRef.current);
+      updateCheckTimerRef.current = null;
+    }
+
+    setUpdateCheckState("checking");
+    try {
+      const result = await checkDshLatestVersion();
+      if (result.hasUpdate) {
+        setUpdateCheckState("idle");
+        setStatus(t("dsh.updateAvailable", { version: result.latestVersion }));
+        clearStatusAfter(5000);
+        return;
+      }
+      setUpdateCheckState("current");
+      setStatus(t("dsh.upToDate"));
+      clearStatusAfter(3500);
+    } catch {
+      setUpdateCheckState("error");
+      setStatus(t("dsh.updateCheckFailed"));
+      clearStatusAfter(5000);
+    }
+    updateCheckTimerRef.current = setTimeout(() => {
+      setUpdateCheckState("idle");
+      updateCheckTimerRef.current = null;
+    }, 3000);
+  }, [checkDshLatestVersion, clearStatusAfter, t, updateCheckState]);
+
   const copyUrl = async () => {
     const url = serviceUrl;
     try {
@@ -834,6 +873,14 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
         : installed
           ? t("dsh.idle")
           : t("dsh.notInstalledShort"));
+  const updateCheckTitle =
+    updateCheckState === "checking"
+      ? t("dsh.checkingUpdate")
+      : updateCheckState === "current"
+        ? t("dsh.upToDate")
+        : updateCheckState === "error"
+          ? t("dsh.updateCheckFailed")
+          : t("dsh.checkUpdate");
   const failureLines = startFailure ? startFailure.split("\n") : [];
   const failureSummary = failureLines[0] ?? "";
   const failureDetail = failureLines.slice(1).join("\n");
@@ -1013,26 +1060,57 @@ function DeepSeekHarness({ active = true }: { active?: boolean }) {
                 </>
               )}
               {!detecting && (installed || dshHasUpdate) && (
-                <div className="dsh-version-group">
-                  <span className="dsh-version-label">
-                    <Tag size={10} strokeWidth={1.5} />
-                    <span>{installed ? dshVersion : t("dsh.notInstalledShort")}</span>
-                  </span>
-                  {dshHasUpdate && dshLatestVersion && (
+                <div className="dsh-version-controls">
+                  <div className="dsh-version-group">
+                    <span className="dsh-version-label">
+                      <Tag size={10} strokeWidth={1.5} />
+                      <span>{installed ? dshVersion : t("dsh.notInstalledShort")}</span>
+                    </span>
+                    {dshHasUpdate && dshLatestVersion && (
+                      <button
+                        type="button"
+                        className="dsh-update-chip"
+                        onClick={handleUpdate}
+                        disabled={updating || dshNodejsInstalled === false || installing}
+                        title={t("dsh.updateTo", { version: dshLatestVersion })}
+                        aria-label={t("dsh.updateTo", { version: dshLatestVersion })}
+                      >
+                        {updating ? (
+                          <Loader2 size={11} className="spin" />
+                        ) : (
+                          <ArrowUpRight size={11} strokeWidth={2.2} />
+                        )}
+                        <span className="dsh-update-chip-ver">v{dshLatestVersion}</span>
+                      </button>
+                    )}
+                  </div>
+                  {installed && (
                     <button
                       type="button"
-                      className="dsh-update-chip"
-                      onClick={handleUpdate}
-                      disabled={updating || dshNodejsInstalled === false || installing}
-                      title={t("dsh.updateTo", { version: dshLatestVersion })}
-                      aria-label={t("dsh.updateTo", { version: dshLatestVersion })}
+                      className={`dsh-version-check-btn${
+                        updateCheckState === "current"
+                          ? " is-current"
+                          : updateCheckState === "error"
+                            ? " is-error"
+                            : ""
+                      }`}
+                      onClick={() => void handleCheckUpdate()}
+                      disabled={
+                        updateCheckState === "checking" || updating || installing
+                      }
+                      title={updateCheckTitle}
+                      aria-label={updateCheckTitle}
+                      aria-busy={updateCheckState === "checking"}
                     >
-                      {updating ? (
-                        <Loader2 size={11} className="spin" />
+                      {updateCheckState === "checking" ? (
+                        <Loader2 size={12} className="spin" />
+                      ) : updateCheckState === "current" ? (
+                        <Check size={12} strokeWidth={2.2} />
+                      ) : updateCheckState === "error" ? (
+                        <AlertTriangle size={12} />
                       ) : (
-                        <ArrowUpRight size={11} strokeWidth={2.2} />
+                        <CircleArrowUp size={12} />
                       )}
-                      <span className="dsh-update-chip-ver">v{dshLatestVersion}</span>
                     </button>
                   )}
                 </div>
