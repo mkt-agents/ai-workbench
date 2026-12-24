@@ -46,3 +46,15 @@ assert.equal(repeatedSources.length, 1, 'Equivalent workspace sources render onc
 const sameName = workspaceHistoryGroups([scoped('first', 'D:/first/app'), scoped('second', 'D:/second/app')], []);
 assert.equal(sameName.length, 2, 'Equal names with different absolute paths must remain separate');
 console.log('Workspace identity: canonical drive/UNC paths merge; different directories remain separate.');
+
+const { defaultVisibleSessions, historyGroupExpanded } = module.exports;
+const historyRows = Array.from({ length: 8 }, (_, index) => make('chat-' + index, at(12)));
+assert.equal(historyRows.length - defaultVisibleSessions(historyRows, 'chat-1').length, 3);
+assert.equal(historyRows.length - defaultVisibleSessions(historyRows, 'chat-7').length, 2);
+assert.equal(defaultVisibleSessions(historyRows.slice(0, 6), 'chat-5').length, 6);
+const group = workspaceGroups.find(item => item.key === 'work');
+assert.equal(historyGroupExpanded(group, undefined, {}, true), true);
+assert.equal(historyGroupExpanded(group, 'work', { work: false }, true), false);
+assert.equal(historyGroupExpanded(group, 'work', {}, false), true);
+assert.equal(historyGroupExpanded(group, undefined, {}, false), false);
+console.log('History paging: active chats do not count as hidden; search expansion can be overridden.');

@@ -13,6 +13,7 @@ export type AskSessionsOptions = {
   onNotice: (msg: string) => void;
   /** Called when the currently-open session is deleted. */
   onRemovedActive: () => void;
+  onRemoved: (ids: string[]) => void;
   flushTranscript: (id: string) => Promise<void>;
   scope: AiHubSessionScope;
 };
@@ -20,7 +21,7 @@ export type AskSessionsOptions = {
 /** Persistence of ai-hub chat sessions (SQLite `ai_hub_sessions`). */
 export function useAskSessions(opts: AskSessionsOptions) {
   const { t } = useTranslation("aihub");
-  const { activeSessionId, setActiveSessionId, setError, onNotice, onRemovedActive, flushTranscript } = opts;
+  const { activeSessionId, setActiveSessionId, setError, onNotice, onRemoved, onRemovedActive, flushTranscript } = opts;
   const aiHubSessions = useGlobalStore((s) => s.aiHubSessions);
   const saveAiHubSession = useGlobalStore((s) => s.saveAiHubSession);
   const deleteAiHubSession = useGlobalStore((s) => s.deleteAiHubSession);
@@ -45,6 +46,7 @@ export function useAskSessions(opts: AskSessionsOptions) {
   const removeSession = useCallback(async (id: string) => {
     try {
       await deleteAiHubSession(id);
+      onRemoved([id]);
       if (activeSessionId === id) {
         setActiveSessionId(null);
         onRemovedActive();
@@ -52,13 +54,14 @@ export function useAskSessions(opts: AskSessionsOptions) {
     } catch (e) {
       setError(String(e));
     }
-  }, [activeSessionId, deleteAiHubSession, setActiveSessionId, onRemovedActive, setError]);
+  }, [activeSessionId, deleteAiHubSession, setActiveSessionId, onRemoved, onRemovedActive, setError]);
 
   /** 批量删除：整表只写一次；当前打开的那个也在里面时一并关掉（否则它会被下一次提问重新落库）。 */
   const removeSessions = useCallback(async (ids: string[]) => {
     if (ids.length === 0) return;
     try {
       await deleteAiHubSessions(ids);
+      onRemoved(ids);
       if (activeSessionId && ids.includes(activeSessionId)) {
         setActiveSessionId(null);
         onRemovedActive();
@@ -66,7 +69,7 @@ export function useAskSessions(opts: AskSessionsOptions) {
     } catch (e) {
       setError(String(e));
     }
-  }, [activeSessionId, deleteAiHubSessions, setActiveSessionId, onRemovedActive, setError]);
+  }, [activeSessionId, deleteAiHubSessions, setActiveSessionId, onRemoved, onRemovedActive, setError]);
 
   /** Persist a new title for a session. Returns whether the rename was stored. */
   const renameSession = useCallback(async (id: string, title: string): Promise<boolean> => {

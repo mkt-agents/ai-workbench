@@ -229,7 +229,7 @@ export function agentTarget(
   currentRepo: string | null | undefined,
 ): { root: string; services: string[] } {
   const paths = resolveFocus(selection, groups);
-  if (paths.length === 0) return { root: currentRepo || "", services: [] };
+  if (paths.length === 0) return { root: selection.length ? "" : currentRepo || "", services: [] };
   const first = pathKey(paths[0]);
   const ws = groups.find((g) => g.path && g.repos.some((r) => pathKey(r.path) === first));
   const services = ws?.path ? paths.filter((p) => isPathUnder(p, ws.path as string)) : [];

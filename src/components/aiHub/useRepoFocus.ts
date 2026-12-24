@@ -136,7 +136,7 @@ export function useRepoFocus(opts: { single: boolean; onError: (msg: string) => 
         commitFocus(opts.single ? [`ws:${savedWs.id}`] : Array.from(new Set([...focusedRepos, `ws:${savedWs.id}`])));
         return;
       }
-      if (await invokeGitIsRepo(dir)) {
+      if (await invokeGitIsRepo(dir, true)) {
         if (!extraRepos.some((r) => pathKey(r.path) === k)) {
           const next = [...extraRepos, { path: dir, name: projectNameFromPath(dir) }];
           setExtraRepos(next);
@@ -181,7 +181,7 @@ export function useRepoFocus(opts: { single: boolean; onError: (msg: string) => 
     }
   };
 
-  const autoRepoName = settings.currentGitRepo ? projectNameFromPath(settings.currentGitRepo) : null;
+  const autoRepoName = focusedRepos.length === 0 && settings.currentGitRepo ? projectNameFromPath(settings.currentGitRepo) : null;
   /** Selection label for the composer pill; null = nothing to work on. */
   const projectLabel = useMemo(
     () => describeSelection(focusedRepos, repoGroups, autoRepoName, (k, p) => t(k, p)),

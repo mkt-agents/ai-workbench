@@ -85,9 +85,5 @@ export const DIRTY_FILE_LIMIT = 30;
 export const MAX_DIFF_PER_FILE = 2000;
 /** Max number of files to fetch diff for the PRIMARY repo in ai-hub context. */
 export const MAX_DIFF_FILES_PRIMARY = 8;
-/** Max number of files to fetch diff for SECONDARY repos (status only by default). */
-export const MAX_DIFF_FILES_SECONDARY = 2;
 /** How long (ms) a cached context stays fresh before auto-refresh. */
 export const CONTEXT_TTL_MS = 120000;
-/** Max repos to scan for dirty status (beyond the primary repo). */
-export const MAX_SECONDARY_REPOS = 6;

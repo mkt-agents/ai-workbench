@@ -11,6 +11,19 @@ export type WorkspaceSessionGroup = {
   sessions: AiHubSession[];
 };
 
+export function defaultVisibleSessions(sessions: AiHubSession[], activeId: string | null) {
+  return sessions.filter((session, index) => index < 5 || session.id === activeId);
+}
+
+export function historyGroupExpanded(
+  group: WorkspaceSessionGroup,
+  currentKey: string | undefined,
+  overrides: Record<string, boolean>,
+  searching: boolean,
+): boolean {
+  return overrides[group.key] ?? (searching || group.key === currentKey || (!currentKey && group.kind !== "workspace"));
+}
+
 /** Match the most specific known workspace; never classify legacy chats by their title. */
 export function workspaceHistoryGroups(sessions: AiHubSession[], workspaces: PickerGroup[]): WorkspaceSessionGroup[] {
   const groups: WorkspaceSessionGroup[] = [];

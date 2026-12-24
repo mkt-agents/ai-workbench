@@ -200,7 +200,7 @@ export interface Invocations {
   ) => Promise<string>;
   invokeGitUndoLastCommit: (path: string) => Promise<string>;
   invokeGitCommitContext: (path: string) => Promise<{ files: string[]; diff: string; source: string }>;
-  invokeGitIsRepo: (path: string) => Promise<boolean>;
+  invokeGitIsRepo: (path: string, rootOnly?: boolean) => Promise<boolean>;
   invokeGitScanRepos: (path: string, maxDepth?: number) => Promise<GitScannedRepo[]>;
   invokeGitRemoteUrl: (path: string) => Promise<string | null>;
   invokeCollectTestReport: (
@@ -551,8 +551,8 @@ export const invocations: Invocations = {
     tauriInvoke<string>('git_undo_last_commit', { path }),
   invokeGitCommitContext: (path: string) =>
     tauriInvoke<{ files: string[]; diff: string; source: string }>('git_commit_context', { path }),
-  invokeGitIsRepo: (path: string) =>
-    tauriInvoke<boolean>('git_is_repo', { path }),
+  invokeGitIsRepo: (path: string, rootOnly?: boolean) =>
+    tauriInvoke<boolean>('git_is_repo', { path, rootOnly }),
   invokeGitScanRepos: (path: string, maxDepth?: number) =>
     tauriInvoke<GitScannedRepo[]>('git_scan_repos', { path, maxDepth }),
   invokeGitRemoteUrl: (path: string) =>

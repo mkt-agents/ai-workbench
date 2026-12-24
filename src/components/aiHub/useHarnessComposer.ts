@@ -50,33 +50,31 @@ export function useHarnessComposer(opts: Options) {
     slashOpen, slashQueryText, onPickSnippet, onRef,
   } = opts;
   const invokeListFiles = useGlobalStore((s) => s.invokeHarnessListFiles);
-  const [files, setFiles] = useState<string[]>([]);
+  const [fileResults, setFileResults] = useState<{ root: string; query: string; files: string[] }>();
   const [active, setActive] = useState(0);
   /** 二级列表（`/mode` 这类「选一个」的命令）；null = 还在第一层。 */
   const [drill, setDrill] = useState<{ title: string; items: PaletteItem[] } | null>(null);
   /** 打开二级列表那一刻的输入内容：输入一变就说明用户在打正文了，列表该让位。 */
   const drillBaseRef = useRef("");
-  const seqRef = useRef(0);
 
   const fileQuery = slashOpen ? null : atQuery(input);
 
   useEffect(() => {
-    if (fileQuery === null || !root) {
-      setFiles([]);
-      return;
-    }
-    const seq = ++seqRef.current;
+    if (fileQuery === null || !root) return;
+    let active = true;
     const timer = window.setTimeout(() => {
       void invokeListFiles(root, fileQuery)
         .then((list) => {
-          if (seq !== seqRef.current) return;
-          setFiles(list.slice(0, FILE_LIMIT));
+          if (active) setFileResults({ root, query: fileQuery, files: list.slice(0, FILE_LIMIT) });
         })
         .catch(() => {
-          if (seq === seqRef.current) setFiles([]);
+          if (active) setFileResults(undefined);
         });
     }, 250);
-    return () => window.clearTimeout(timer);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [fileQuery, root, invokeListFiles]);
 
   /** 二级列表是否该占着浮层：输入一动（开始打正文）就让位给正常输入。 */
@@ -118,8 +116,8 @@ export function useHarnessComposer(opts: Options) {
       }
       return out;
     }
-    if (fileQuery !== null && files.length > 0) {
-      return files.map((path) => ({
+    if (fileResults?.root === root && fileResults.query === fileQuery && fileResults.files.length) {
+      return fileResults.files.map((path) => ({
         kind: "file" as const,
         id: path,
         label: path.split("/").pop() || path,
@@ -128,7 +126,7 @@ export function useHarnessComposer(opts: Options) {
       }));
     }
     return null;
-  }, [drill, drilling, slashOpen, slashQueryText, commands, skills, snippets, fileQuery, files]);
+  }, [drill, drilling, slashOpen, slashQueryText, commands, skills, snippets, fileQuery, fileResults, root]);
 
   /** 列表换了（更窄的查询）就回到第一项，别让高亮停在越界位置。 */
   useEffect(() => {

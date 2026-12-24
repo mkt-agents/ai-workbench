@@ -4,6 +4,7 @@ import type { AskMode } from "./route";
 
 type Props = {
   error: string;
+  action?: { label: string; run: () => void };
   /** Mode of the failed request (null = no retry offered). */
   failedMode: AskMode | null;
   busy: boolean;
@@ -14,7 +15,7 @@ type Props = {
 /** Marker appended by agent.rs `friendly_*_error`; keep both sides in sync. */
 const RAW_MARK = "｜原文：";
 
-export default function AskErrorCard({ error, failedMode, busy, onRetry, onDismiss }: Props) {
+export default function AskErrorCard({ error, action, failedMode, busy, onRetry, onDismiss }: Props) {
   const { t } = useTranslation("aihub");
   const cut = error.indexOf(RAW_MARK);
   const hint = cut < 0 ? error : error.slice(0, cut);
@@ -40,6 +41,9 @@ export default function AskErrorCard({ error, failedMode, busy, onRetry, onDismi
           <X size={12} />
         </button>
       </div>
+      {action && !busy && (
+        <button type="button" className="qa-mini-btn" onClick={action.run}>{action.label}</button>
+      )}
       {raw && (
         <details className="qa-error-raw">
           <summary>{t("errorRaw")}</summary>

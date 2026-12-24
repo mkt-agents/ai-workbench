@@ -192,3 +192,153 @@ fn failed_result_transaction_leaves_the_action_uncertain_after_recovery() {
     assert!(previous.needs_review);
     assert_eq!(previous.actions[0].status, "uncertain");
 }
+
+fn record_check(conn: &Connection, request: &str, code: i32) {
+    let check = begin_action(
+        conn,
+        "t",
+        request,
+        "run_command",
+        "fixture check",
+        &[],
+        true,
+    )
+    .unwrap();
+    let detail = (code != 0).then_some("Expected fixture text is missing");
+    finish_action(
+        conn,
+        "t",
+        request,
+        check,
+        Some(code == 0),
+        Some(code),
+        detail,
+    )
+    .unwrap();
+}
+
+fn changed_task(conn: &Connection, workspace: &str) {
+    init(conn).unwrap();
+    start(
+        conn,
+        &TaskRequest::new("s", "t"),
+        "r1",
+        "goal",
+        workspace,
+        &[],
+    )
+    .unwrap();
+    let edit = begin_action(conn, "t", "r1", "edit_file", "edit fixture", &[], false).unwrap();
+    finish_action(conn, "t", "r1", edit, Some(true), None, None).unwrap();
+}
+
+#[test]
+fn failed_candidate_keeps_the_task_active_until_a_passing_check() {
+    use crate::agent_verify::GateDecision;
+    let conn = Connection::open_in_memory().unwrap();
+    changed_task(&conn, "");
+    record_check(&conn, "r1", 7);
+
+    let (completion, view) = complete_candidate(&conn, "t", "r1", 0, true, "completed").unwrap();
+    assert_eq!(completion.decision, GateDecision::Nudge { repair: true });
+    assert!(completion.reason.is_none());
+    assert_eq!(
+        completion.evidence.command.as_deref(),
+        Some("fixture check")
+    );
+    assert_eq!(completion.evidence.exit_code, Some(7));
+    assert_eq!(
+        completion.evidence.detail.as_deref(),
+        Some("Expected fixture text is missing")
+    );
+    assert_eq!(view.status, "running");
+
+    record_check(&conn, "r1", 0);
+    let (completion, view) = complete_candidate(&conn, "t", "r1", 1, true, "completed").unwrap();
+    assert_eq!(completion.decision, GateDecision::Pass);
+    assert_eq!(completion.evidence.exit_code, Some(0));
+    assert!(completion.evidence.detail.is_none());
+    assert_eq!(view.status, "ended");
+    assert_eq!(
+        load(&conn, "s").unwrap().unwrap().reason.as_deref(),
+        Some("completed")
+    );
+}
+
+#[test]
+fn repeated_failures_leave_a_resumable_task_with_the_original_plan_and_evidence() {
+    use crate::agent_verify::{GateDecision, MAX_VERIFICATION_NUDGES};
+    let conn = Connection::open_in_memory().unwrap();
+    changed_task(&conn, "");
+    conn.execute(
+        "UPDATE agent_tasks SET plan = '[{\"title\":\"repair fixture\"}]' WHERE task_id = 't'",
+        [],
+    )
+    .unwrap();
+    for nudge in 0..MAX_VERIFICATION_NUDGES {
+        record_check(&conn, "r1", 7);
+        let (completion, _) =
+            complete_candidate(&conn, "t", "r1", nudge, true, "completed").unwrap();
+        assert_eq!(completion.decision, GateDecision::Nudge { repair: true });
+    }
+    record_check(&conn, "r1", 7);
+    let (completion, view) =
+        complete_candidate(&conn, "t", "r1", MAX_VERIFICATION_NUDGES, true, "completed").unwrap();
+    assert_eq!(completion.decision, GateDecision::GiveUp);
+    assert_eq!(view.reason.as_deref(), Some("verification_failed"));
+    assert_eq!(view.status, "interrupted");
+    let resumed = start(
+        &conn,
+        &TaskRequest::resume("s", "t"),
+        "r2",
+        "",
+        "ignored workspace",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(resumed.goal, "goal");
+    assert_eq!(resumed.workspace, "");
+    assert_eq!(resumed.plan[0]["title"], "repair fixture");
+    assert_eq!(resumed.verification.exit_code, Some(7));
+    assert_eq!(resumed.actions.len(), 4);
+}
+
+#[test]
+fn finalizing_rechecks_workspace_after_preliminary_pass_and_stop_hooks() {
+    use crate::agent_verify::GateDecision;
+    let dir = temp_workspace("recheck");
+    let file = dir.0.join("sample.txt");
+    std::fs::write(&file, "changed by task").unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    changed_task(&conn, &dir.0.to_string_lossy());
+    record_check(&conn, "r1", 0);
+    let (preliminary, view) = complete_candidate(&conn, "t", "r1", 0, false, "completed").unwrap();
+    assert_eq!(preliminary.decision, GateDecision::Pass);
+    assert_eq!(view.status, "running");
+
+    let hook = begin_action(&conn, "t", "r1", "hook", "stop", &[], false).unwrap();
+    finish_action(&conn, "t", "r1", hook, Some(true), None, None).unwrap();
+    assert_eq!(current_verification(&conn, "t").unwrap().status, "passed");
+    std::fs::write(file, "edited while preparing the final answer").unwrap();
+    let (completion, view) = complete_candidate(&conn, "t", "r1", 0, true, "completed").unwrap();
+    assert_eq!(completion.decision, GateDecision::Nudge { repair: false });
+    assert_eq!(view.status, "running");
+    assert_eq!(current_verification(&conn, "t").unwrap().status, "stale");
+}
+
+#[test]
+fn rejected_terminal_write_has_no_completion_result() {
+    let conn = Connection::open_in_memory().unwrap();
+    changed_task(&conn, "");
+    record_check(&conn, "r1", 0);
+    conn.execute_batch(
+        "CREATE TRIGGER fail_end BEFORE UPDATE OF status ON agent_tasks WHEN NEW.status = 'ended'
+         BEGIN SELECT RAISE(ABORT, 'disk failure'); END;",
+    )
+    .unwrap();
+    assert!(complete_candidate(&conn, "t", "r1", 0, true, "completed").is_err());
+    assert_eq!(load(&conn, "s").unwrap().unwrap().status, "running");
+    let ((), interrupted) = finish_task(&conn, "t", "r1", "storage_error").unwrap();
+    assert_eq!(interrupted.reason.as_deref(), Some("storage_error"));
+    assert_eq!(interrupted.status, "interrupted");
+}

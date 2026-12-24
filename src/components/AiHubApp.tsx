@@ -13,16 +13,10 @@ import { PET_TRACK_EVENT } from "../lib/petSkins";
 import { findVisionModel, resolveFallbackModel, resolveSceneModel } from "../lib/aiSceneModels";
 import { DEVTOOLS_TOOL_KEY } from "./DevTools";
 import {
-  ASK_ATTACH_MAX_FILES,
-  ASK_ATTACH_MAX_FILE_CHARS,
-  attachmentNameFromPath,
+  addAttachmentPaths,
   canAddAttachment,
-  isDocumentAttachmentPath,
-  isImageAttachmentPath,
-  isTextAttachmentPath,
   makeAttachment,
-  makeImageAttachment,
-  type AskAttachment,
+  type AttachmentIssue,
 } from "../lib/askAttachments";
 import AskPanel from "./aiHub/AskPanel";
 import AiHubHeader, { type AiHubMode } from "./aiHub/AiHubHeader";
@@ -43,6 +37,9 @@ import { GIT_SUBTAB_KEY } from "./GitManager";
 import type { RouteOverride } from "./aiHub/route";
 import { useAskContext } from "./aiHub/useAskContext";
 import { useAskEvents } from "./aiHub/useAskEvents";
+import { composerDraftKey, type DraftSlot } from "./aiHub/composerDrafts";
+import { useComposerDrafts } from "./aiHub/useComposerDrafts";
+import { useStarterScope } from "./aiHub/useStarterScope";
 import { useAskSessions } from "./aiHub/useAskSessions";
 import { useAgentTask } from "./aiHub/useAgentTask";
 import { useAskSnippets } from "./aiHub/useAskSnippets";
@@ -162,9 +159,7 @@ function AiHubApp() {
   /** Drop events arrive from the window level, where `mode` is not in scope. */
   const modeRef = useRef<AiHubMode>("ask");
   modeRef.current = mode;
-  const [input, setInput] = useState("");
   const [modelId, setModelId] = useState<string>("");
-  const [attachments, setAttachments] = useState<AskAttachment[]>([]);
   /** 钉住的任务模式：undefined / "code" = 自动（不收窄工具，路由交给自动判断）。
       平时不需要选；想限定场景用 `/mode` 钉住，输入框上方会出现可解除的 chip。 */
   const pinnedMode: HarnessMode | null =
@@ -238,7 +233,12 @@ function AiHubApp() {
     onNotice: showHint,
   });
 
-  const ctx = useAskContext(chips, repo.resolvedFocus);
+  const ctx = useAskContext(chips, repo.resolvedFocus, repo.agentRoot);
+  const starterScope = useStarterScope(repo.agentRoot, repo.resolvedFocus);
+  const drafts = useComposerDrafts(composerDraftKey(activeSessionId, repo.agentRoot), () => showHint(t("composer.draftSaveFailed")));
+  const { text: input, attachments, attachmentNotice } = drafts.current;
+  const setInput = drafts.setText;
+  const [visionBlock, setVisionBlock] = useState<DraftSlot | null>(null);
 
   const models = aiModels as AIModelConfig[];
   const selectedModel = useMemo(() => {
@@ -302,12 +302,18 @@ function AiHubApp() {
   const ensureSessionRef = useRef<(question: string) => Promise<string>>(async () => {
     throw new Error("Session store unavailable");
   });
-  const agentTask = useAgentTask(track === "code" ? activeSessionId : null);
+  const agentTask = useAgentTask(activeSessionId);
   const stream = useAskStream({
     selectedModel,
     fallbackModel,
-    input,
-    setInput,
+    captureDraft: drafts.capture,
+    consumeDraft: drafts.consume,
+    restoreDraft: drafts.restore,
+    onUnsupportedImages: () => {
+      setVisionBlock(drafts.currentSlot());
+      stream.setError(t("attach.visionRequired"));
+    },
+    confirmComputer: permission === "full" && selectedModel?.vision ? confirmComputerAck : undefined,
     setSelectedText,
     getContext: ctx.getContext,
     collectDailyBrief: ctx.collectDailyBrief,
@@ -316,7 +322,6 @@ function AiHubApp() {
     onSent: () => {
       // Pill override is one-shot.
       setRouteOverride("auto");
-      setAttachments([]);
     },
     onInvalidateContext: ctx.invalidateContext,
     // 用户点了「以后都允许」：把这一类 action_kind 记进设置，下一次提问直接带上。
@@ -349,9 +354,11 @@ function AiHubApp() {
     },
     persistTurns: (...args) => persistRef.current(...args),
     ensureSession: (question) => ensureSessionRef.current(question),
-    onSessionCreated: setActiveSessionId,
+    onSessionCreated: (id, slot) => {
+      drafts.promote(slot, id);
+      setActiveSessionId(id);
+    },
     checkpointEnabled: track === "code",
-    attachments,
     profileSystemRole: activeProfile?.systemRole,
     profileTemperature: activeProfile?.temperature,
     agent: {
@@ -408,6 +415,7 @@ function AiHubApp() {
     setActiveSessionId,
     setError: stream.setError,
     onNotice: showHint,
+    onRemoved: drafts.removeSessions,
     onRemovedActive: stream.resetChat,
     flushTranscript: stream.flushTranscript,
     scope: { root: repo.agentRoot, focus: repo.focusedRepos.length ? repo.focusedRepos : repo.agentRoot ? [repo.agentRoot] : [], track },
@@ -502,20 +510,7 @@ function AiHubApp() {
     slashQueryText: snippets.snippetQuery,
     onPickSnippet: snippets.pickSnippet,
     // `@` 选中的文件走附件（同一套限额与可删除 chip），不再另开一条上下文通道。
-    onRef: (path) => {
-      void (async () => {
-        try {
-          const text = await invokeReadTextFile(path);
-          if (!text.trim()) {
-            showHint(t("attach.empty"));
-            return;
-          }
-          attachFiles([{ name: attachmentNameFromPath(path), text }]);
-        } catch (e) {
-          stream.setError(String(e));
-        }
-      })();
-    },
+    onRef: (path) => void attachDroppedFiles([path]),
   });
 
   // LLM 预测不合格/失败时的确定性候选：从上一问的关键词直接给高置信建议
@@ -633,161 +628,85 @@ function AiHubApp() {
     if (!modelId && selectedModel) setModelId(selectedModel.id);
   }, [modelId, selectedModel]);
 
-  /** Fold picked/dropped files into the attachment list, saying what did not fit. */
-  const attachFiles = (items: { name: string; text: string }[]) => {
-    const next = [...attachments];
-    let cut = 0;
-    let overBudget: "count" | "size" | null = null;
-    const rejected: string[] = [];
-    for (const item of items) {
-      const probe = makeAttachment(item.name, item.text);
-      const check = canAddAttachment(next, { name: item.name, content: item.text });
-      if (!check.ok) {
-        overBudget = check.reason;
-        rejected.push(item.name);
-        continue;
-      }
-      if (probe.truncated) cut += 1;
-      next.push(probe);
-    }
-    setAttachments(next);
-    if (cut > 0) showHint(t("attach.truncated"));
-    if (overBudget) {
-      stream.setError(
-        `${t(overBudget === "count" ? "attach.tooMany" : "attach.tooLarge")}（${rejected.join(", ")}）`,
-      );
-    }
+  const attachmentMessage = ({ name, reason, detail }: AttachmentIssue) => {
+    if (reason === "type") return t("attach.notText", { name });
+    if (reason === "read") return t("attach.readFailed", { name, detail });
+    const keys = { count: "tooMany", size: "tooLarge", empty: "empty", truncated: "truncated" } as const;
+    return t("attach.fileNotice", { name, reason: t(`attach.${keys[reason]}`) });
+  };
+  const setAttachmentNotice = (slot: DraftSlot, attachmentNotice?: string) => {
+    drafts.update(slot, (draft) => ({ ...draft, attachmentNotice }));
+  };
+  const attachDroppedFiles = async (paths: string[], slot = drafts.currentSlot()) => {
+    const issues = await addAttachmentPaths(paths, () => slot.value.attachments, (file) => {
+      drafts.update(slot, (draft) => ({ ...draft, attachments: [...draft.attachments, file] }));
+    }, {
+      image: invokeReadImageFile,
+      text: invokeReadTextFile,
+      document: invokeReadDocumentFile,
+    });
+    setAttachmentNotice(slot, issues.length ? issues.map(attachmentMessage).join("\n") : undefined);
   };
 
-  /** 图片附件：只占「个数」额度，不吃字符预算（base64 按字符算没有意义）。 */
-  const attachImages = (items: { name: string; mediaType: string; data: string; path?: string }[]) => {
-    const next = [...attachments];
-    const rejected: string[] = [];
-    for (const item of items) {
-      const check = canAddAttachment(next, { name: item.name, content: "" });
-      if (!check.ok) {
-        rejected.push(item.name);
-        continue;
-      }
-      next.push(makeImageAttachment(item.name, { mediaType: item.mediaType, data: item.data }, item.path));
-    }
-    setAttachments(next);
-    if (rejected.length) {
-      stream.setError(`${t("attach.tooMany")}（${rejected.join(", ")}）`);
-    }
-  };
-
-  /** 对一个图片附件「识别文字」：OCR 成文本后，原地替换成文本附件（纯文本模型也能读图里的字）。 */
+  /** OCR replaces the original chip only if it still exists and the text fits. */
   const ocrAttachment = async (id: string) => {
-    const target = attachments.find((a) => a.id === id);
+    const slot = drafts.currentSlot();
+    const target = slot.value.attachments.find((file) => file.id === id);
     if (!target?.image || !target.path) {
-      showHint(t("attach.ocrNoPath"));
+      setAttachmentNotice(slot, t("attach.ocrNoPath"));
       return;
     }
-    showHint(t("attach.ocrRunning"));
+    setAttachmentNotice(slot, t("attach.ocrRunning"));
     try {
       const text = await invokeOcrImageFile(target.path);
+      const current = slot.value.attachments;
+      if (!current.some((file) => file.id === id)) return;
       if (!text.trim()) {
-        stream.setError(t("attach.ocrEmpty"));
+        setAttachmentNotice(slot, t("attach.ocrEmpty"));
         return;
       }
-      const replaced = makeAttachment(`${target.name}.txt`, text);
-      setAttachments((prev) => prev.map((a) => (a.id === id ? replaced : a)));
-      showHint(t("attach.ocrDone"));
-    } catch (e) {
-      stream.setError(String(e));
+      const replacement = makeAttachment(`${target.name}.txt`, text);
+      const capacity = canAddAttachment(current.filter((file) => file.id !== id), replacement);
+      if (!capacity.ok) {
+        setAttachmentNotice(slot, attachmentMessage({ name: replacement.name, reason: capacity.reason }));
+        return;
+      }
+      drafts.update(slot, (draft) => ({
+        ...draft,
+        attachments: draft.attachments.map((file) => file.id === id ? replacement : file),
+        attachmentNotice: t(replacement.truncated ? "attach.truncated" : "attach.ocrDone"),
+      }));
+      if (drafts.currentSlot() === slot && !slot.value.attachments.some((file) => file.image)) {
+        setVisionBlock(null);
+        stream.setError((error) => error === t("attach.visionRequired") ? null : error);
+      }
+    } catch (error) {
+      setAttachmentNotice(slot, attachmentMessage({ name: target.name, reason: "read", detail: String(error) }));
     }
   };
 
-  /** Real filename, no silent truncation: pick → read by path instead of the content-only picker. */
   const addAttachmentFromFile = async () => {
+    const slot = drafts.currentSlot();
     try {
       const path = await invokePickSourceFile(t("attach.pickTitle"));
-      // 图片 / 文档（docx/pdf/xlsx…）都走统一管线：图片走 image 块，文档走后端文本层。
-      if (isImageAttachmentPath(path) || isDocumentAttachmentPath(path)) {
-        await attachDroppedFiles([path]);
-        return;
-      }
-      const text = await invokeReadTextFile(path);
-      if (!text.trim()) {
-        showHint(t("attach.empty"));
-        return;
-      }
-      attachFiles([{ name: attachmentNameFromPath(path), text }]);
-    } catch (e) {
-      const msg = String(e);
-      if (msg.includes("已取消") || msg.toLowerCase().includes("cancel")) return;
-      stream.setError(msg);
+      if (path) await attachDroppedFiles([path], slot);
+    } catch (error) {
+      const message = String(error);
+      if (!message.includes("已取消") && !message.toLowerCase().includes("cancel")) setAttachmentNotice(slot, message);
     }
   };
 
-  const attachDroppedFiles = async (paths: string[]) => {
-    const picked: { name: string; text: string }[] = [];
-    const images: { name: string; mediaType: string; data: string; path?: string }[] = [];
-    const unreadable: string[] = [];
-    for (const path of paths.slice(0, ASK_ATTACH_MAX_FILES)) {
-      const name = attachmentNameFromPath(path);
-      if (isImageAttachmentPath(path)) {
-        // 图片以 image 块发给模型。即便当前模型不看图也先收下：发送时再决定
-        // 自动切到会话里的看图模型，或退化成文字占位——不在这里把图挡掉。
-        try {
-          images.push({ name, path, ...(await invokeReadImageFile(path)) });
-        } catch (e) {
-          stream.setError(String(e));
-        }
-        continue;
-      }
-      if (isTextAttachmentPath(path)) {
-        try {
-          const text = await invokeReadTextFile(path);
-          if (text.trim()) picked.push({ name, text });
-        } catch {
-          unreadable.push(name);
-        }
-        continue;
-      }
-      if (isDocumentAttachmentPath(path)) {
-        // docx/pdf/xlsx 等走后端文本层（agent_docs），抽出的纯文本当普通文本附件注入。
-        try {
-          const text = await invokeReadDocumentFile(path, ASK_ATTACH_MAX_FILE_CHARS);
-          if (text.trim()) picked.push({ name, text });
-          else unreadable.push(name);
-        } catch (e) {
-          // 扫描件 PDF 无文字层、解析失败等：明确告知这一个文件，不连累其它附件。
-          stream.setError(String(e));
-        }
-        continue;
-      }
-      unreadable.push(name);
-    }
-    if (picked.length) attachFiles(picked);
-    if (images.length) attachImages(images);
-    // 收了图但当前模型不看图：给一句温和提示（发送时会自动切看图模型或退化文字），不拦截。
-    if (images.length && !selectedModel?.vision) {
-      const vm = findVisionModel(models, selectedModel);
-      showHint(vm ? t("attach.willSwitchVision", { model: vm.name }) : t("attach.noVisionModel"));
-    }
-    if (unreadable.length) {
-      stream.setError(t("attach.notText", { name: unreadable.join(", ") }));
-    }
-  };
-
-  /**
-   * Ctrl+V 时剪贴板里是文件：路径只有主进程读得到（见 `read_clipboard_files`），
-   * 拿到之后和拖放完全同一条管线——同样的文本判断、限额与提示。
-   */
-  const pasteClipboardFiles = async () => {
+  // Native clipboard file paths use the same attachment limits and draft ownership as drops.
+  const pasteClipboardFiles = async (slot = drafts.currentSlot()) => {
     try {
       const paths = await invokeReadClipboardFiles();
-      if (paths.length === 0) {
-        showHint(t("attach.noFiles"));
-        return;
-      }
-      await attachDroppedFiles(paths);
-    } catch (e) {
-      stream.setError(String(e));
+      if (paths.length) await attachDroppedFiles(paths, slot);
+      else setAttachmentNotice(slot, t("attach.noFiles"));
+    } catch (error) {
+      setAttachmentNotice(slot, String(error));
     }
   };
+
 
   // Native drag-drop only reports paths through Tauri, so the listener lives at the window level.
   const attachDroppedRef = useRef<(paths: string[]) => void>(() => {});
@@ -823,13 +742,14 @@ function AiHubApp() {
 
   const startNewChat = () => {
     sessionOpenGeneration.current++;
-    if (stream.busy) return;
+    if (stream.isBusy()) return;
     stream.resetChat();
-    setComposerInput("");
+    snippets.setSnippetOpen(false);
+    snippets.setParamTarget(null);
+    setVisionBlock(null);
     setOpenPop(null);
     setRenamingId(null);
     setRouteOverride("auto");
-    setAttachments([]);
     setActiveSessionId(null);
     closeSidebarOnNarrow();
     requestAnimationFrame(() => inputRef.current?.focus());
@@ -874,14 +794,15 @@ function AiHubApp() {
   };
 
   const runOpen = (item: OpenSuggestion) => {
-    if (stream.busy) {
+    if (stream.isBusy()) {
       flashBusyHint();
       return;
     }
-    const question = input.trim();
+    sessionOpenGeneration.current++;
+    const draft = drafts.capture();
     closeSidebarOnNarrow();
     void (async () => {
-      try {
+      await stream.noteLocal(draft, t("actionDone", { name: item.action.label }), async () => {
         const action = item.action;
         if (action.kind === "tab") {
           if (action.gitSub) writeStoredString(GIT_SUBTAB_KEY, action.gitSub);
@@ -890,19 +811,13 @@ function AiHubApp() {
         } else {
           await invokeLaunchApp(action.path, action.args || undefined);
         }
-        stream.noteLocal(question, t("actionDone", { name: action.label }));
         await hide();
-      } catch (e) {
-        stream.setError(String(e));
-      }
+      });
     })();
   };
 
-  /** 发送前要求的看图模型切换：置位后由 effect 等 selectedModel 更新到位再真正发。 */
-  const pendingVisionSendRef = useRef(false);
-
-  /** 真正发送前的一次性确认（截屏授权），与模型无关。 */
-  const confirmComputerAck = async (): Promise<boolean> => {
+  /** All model runs use the same one-time screen-sharing confirmation. */
+  async function confirmComputerAck(): Promise<boolean> {
     if (permission === "full" && selectedModel?.vision && localStorage.getItem(COMPUTER_ACK_KEY) !== "1") {
       const ok = await confirm({
         title: t("computer.confirmTitle"),
@@ -915,22 +830,7 @@ function AiHubApp() {
       localStorage.setItem(COMPUTER_ACK_KEY, "1");
     }
     return true;
-  };
-
-  const doSend = async () => {
-    if (!(await confirmComputerAck())) return;
-    closeSidebarOnNarrow();
-    void stream.send();
-  };
-
-  // 等 modelId 切到看图模型、selectedModel 随之更新后，再发出这一轮。
-  useEffect(() => {
-    if (!pendingVisionSendRef.current) return;
-    if (!selectedModel?.vision) return;
-    pendingVisionSendRef.current = false;
-    void doSend();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedModel]);
+  }
 
   const sendAsk = async () => {
     const compact = /^\/compact(?:\s+([\s\S]*))?$/.exec(input.trim());
@@ -942,21 +842,11 @@ function AiHubApp() {
       return;
     }
     sessionOpenGeneration.current++;
-    const hasImages = attachments.some((a) => a.image);
-    // 图片 + 当前模型不看图：优先自动切到会话里的看图模型（下一帧再发），
-    // 没有看图模型则直接发——harness 会把图降级成文字占位，不再硬拦。
-    if (hasImages && !selectedModel?.vision) {
-      const vm = findVisionModel(models, selectedModel);
-      if (vm) {
-        showHint(t("attach.switchedVision", { model: vm.name }));
-        pendingVisionSendRef.current = true;
-        setModelId(vm.id);
-        return;
-      }
-      showHint(t("attach.imageAsText"));
-    }
-    await doSend();
+    closeSidebarOnNarrow();
+    await stream.send();
   };
+  const visionModel = visionBlock === drafts.currentSlot() && !selectedModel?.vision
+    ? findVisionModel(models, selectedModel) : undefined;
   /** A screen tool is running this turn: keep the emergency stop visible. */
   const computerActive =
     stream.busy && stream.agentSteps.some((s) => COMPUTER_TOOL_NAMES.includes(s.tool));
@@ -1076,16 +966,17 @@ function AiHubApp() {
   }, [openPop]);
 
   const fillClipboard = async () => {
+    const slot = drafts.currentSlot();
     try {
       const clip = (await invoke<string>("read_clipboard")).trim();
       if (clip) {
-        setInput((prev) => (prev ? `${prev}\n${clip}` : clip));
+        drafts.update(slot, (draft) => ({ ...draft, text: draft.text ? `${draft.text}\n${clip}` : clip }));
         return;
       }
     } catch {
       // 剪贴板里没有文本（复制的是文件 / 图片）：按文件再试一次
     }
-    await pasteClipboardFiles();
+    await pasteClipboardFiles(slot);
   };
 
   /** Restore a persisted session into the current chat. */
@@ -1108,6 +999,9 @@ function AiHubApp() {
         setSettings({ currentGitRepo: undefined });
       }
       setRouteOverride("auto");
+      snippets.setSnippetOpen(false);
+      snippets.setParamTarget(null);
+      setVisionBlock(null);
       setActiveSessionId(session.id);
       closeSidebarOnNarrow();
       requestAnimationFrame(() => inputRef.current?.focus());
@@ -1267,7 +1161,20 @@ function AiHubApp() {
             attachmentControl={
               <AttachmentBar
                 attachments={attachments}
-                onRemove={(id) => setAttachments((prev) => prev.filter((x) => x.id !== id))}
+                notice={attachmentNotice}
+                onDismissNotice={() => setAttachmentNotice(drafts.currentSlot())}
+                onRemove={(id) => {
+                  const slot = drafts.currentSlot();
+                  drafts.update(slot, (draft) => ({
+                    ...draft,
+                    attachments: draft.attachments.filter((file) => file.id !== id),
+                    attachmentNotice: undefined,
+                  }));
+                  if (visionBlock === slot && !slot.value.attachments.some((file) => file.image)) {
+                    setVisionBlock(null);
+                    stream.setError((error) => error === t("attach.visionRequired") ? null : error);
+                  }
+                }}
                 onOcr={(id) => void ocrAttachment(id)}
               />
             }
@@ -1284,12 +1191,22 @@ function AiHubApp() {
             onSuggestionDismiss={dismissSuggestion}
             modelName={stream.source?.modelName || selectedModel?.name || ""}
             error={stream.error}
+            errorAction={visionModel && stream.error === t("attach.visionRequired") ? {
+              label: t("attach.switchVision", { model: visionModel.name }),
+              run: () => {
+                setModelId(visionModel.id);
+                setVisionBlock(null);
+                stream.setError(null);
+                requestAnimationFrame(() => inputRef.current?.focus());
+              },
+            } : undefined}
             failedMode={stream.failedMode}
             onRetry={(asChat) => stream.retry(asChat)}
             onDismissError={stream.dismissError}
             lastQuestion={stream.lastQuestionRef.current}
+            starterScope={starterScope}
             onExample={(text) => {
-              setComposerInput(text);
+              setComposerInput((previous) => previous ? `${previous.trimEnd()}\n${text}` : text);
               requestAnimationFrame(() => inputRef.current?.focus());
             }}
             answer={stream.answer}
@@ -1433,6 +1350,7 @@ function AiHubApp() {
                 <SessionHistory
                   sessions={sessions.aiHubSessions}
                   activeSessionId={activeSessionId}
+                  draftSessionIds={drafts.draftSessionIds}
                   busy={stream.busy}
                   renamingId={renamingId}
                   renameDraft={renameDraft}
@@ -1456,7 +1374,10 @@ function AiHubApp() {
                   onSelectWorkspace={(group) => {
                     if (stream.busy) { flashBusyHint(); return; }
                     startNewChat();
-                    repo.selectFocus(typeof group === "string" ? [group] : group.token ? [group.token] : group.path ? [group.path] : []);
+                    const target = typeof group === "string" ? group : group.token || group.path;
+                    const focus = target ? [target] : [];
+                    repo.selectFocus(focus);
+                    if (!focus.length) setSettings({ currentGitRepo: undefined });
                     closeSidebarOnNarrow();
                   }}
                   onAddWorkspace={() => { startNewChat(); void repo.scanFolder(); }}

@@ -56,16 +56,15 @@
     "pickTitle": "选择文本 / 图片 / 文档文件",
     "tooMany": "最多附加 3 个文件",
     "tooLarge": "附件总长度超限（约 12K 字符）",
-    "truncated": "内容超过 8000 字符，只发送了前半部分",
+    "truncated": "内容超过 8000 字符，只会发送前 8000 个字符",
     "empty": "这个文件是空的",
     "notText": "这个类型读不了，支持文本 / 图片 / docx·pdf·xlsx：{{name}}",
     "noFiles": "剪贴板里没有可附加的文件（复制的是文本或图片？）",
-    "noVision": "当前模型不支持看图，换个标了「支持看图」的模型再试（{{name}}）",
-    "willSwitchVision": "当前模型不看图，发送时将自动切到「{{model}}」",
-    "noVisionModel": "还没有标「支持看图」的模型，这些图发送时会转成文字占位——去模型广场加一个图文模型即可直接看图",
-    "switchedVision": "已切到看图模型「{{model}}」来处理这张图",
-    "imageAsText": "没有看图模型，图片已转成文字占位发送",
-    "dropHint": "松开即可附加文件（文本 / 图片 / docx·pdf·xlsx）"
+    "dropHint": "松开即可附加文件（文本 / 图片 / docx·pdf·xlsx）",
+    "readFailed": "{{name}} 读取失败（{{detail}}）",
+    "fileNotice": "{{name}}：{{reason}}",
+    "visionRequired": "当前模型无法读取图片。请切换看图模型、识别文字或移除图片，再发送。",
+    "switchVision": "切换到 {{model}}"
   },
   "errorRaw": "查看原始报错",
   "emptyInput": "请输入问题",
@@ -79,6 +78,8 @@
   },
   "emptyHint": "今天，一起完成什么？",
   "emptyHintSub": "在左侧选工作区或继续一段会话。天玑帮你读代码、理清思路、推进任务。",
+  "emptyHintSubFolder": "从当前文件夹开始，了解项目结构或梳理文档。",
+  "emptyHintSubNoWorkspace": "粘贴文字、表格或报错即可开始，也可以在左侧选择工作区。",
   "emptyHintWork": "把手头的工作，交给天玑一起做",
   "emptyHintSubWork": "附加文档、表格或选一个工作区，从整理信息到起草内容，都可以从这里开始。",
   "emptyHintChat": "从一句问题开始",
@@ -136,6 +137,11 @@
     "translate": "把这段话翻译成英文：",
     "summarize": "提炼成三条可汇报的要点：",
     "tableAsk": "读一下这张表，合计与异常有哪些？",
+    "projectOverview": "请概览当前文件夹：项目用途、主要目录、入口和运行方式。找不到的内容请标明。",
+    "organizeDocs": "请梳理当前文件夹的文档，列出关键信息、缺失内容和建议阅读顺序。",
+    "analyzeData": "请分析下面的数据，指出合计、趋势和异常，并说明依据：",
+    "researchBrief": "请根据下面的问题和已知资料，整理已知事实、待查问题与可核实的下一步：",
+    "opsCheck": "请根据下面的现象和日志，给出排查顺序以及每一步需要验证的证据：",
     "rewriteMail": "改成一封简短的工作邮件：",
     "open": "打开提交页",
     "model": "现在用的是哪个模型？"
@@ -186,7 +192,9 @@
       "action_limit": "达到动作轮次上限",
       "round_limit": "达到模型轮次上限",
       "verification_failed": "验证未通过，可继续修复",
-      "emergency_stop": "紧急停止"
+      "emergency_stop": "紧急停止",
+      "verification_stale": "验证已过期，可续跑并重新验证",
+      "verification_unverified": "未取得有效验证，可续跑"
     },
     "action": {
       "pending": "执行中",
@@ -819,7 +827,8 @@
   "composer": {
     "references": "/ 命令与提示词 · @ 引用文件",
     "sendHint": "Enter 发送 · Shift+Enter 换行",
-    "stopHint": "正在执行 · Esc 停止"
+    "stopHint": "正在执行 · Esc 停止",
+    "draftSaveFailed": "无法保存文字草稿。它会保留到本次应用退出。"
   },
   "starters": {
     "uncommitted": {
@@ -853,6 +862,26 @@
     "translate": {
       "title": "翻译与改写",
       "desc": "保留原意，调整语言与语气"
+    },
+    "projectOverview": {
+      "title": "了解项目结构",
+      "desc": "梳理目录、入口和运行方式"
+    },
+    "organizeDocs": {
+      "title": "梳理项目文档",
+      "desc": "找出关键文档和信息缺口"
+    },
+    "analyzeData": {
+      "title": "分析一组数据",
+      "desc": "粘贴数据，检查合计与异常"
+    },
+    "researchBrief": {
+      "title": "梳理调研问题",
+      "desc": "列出已知事实和待查线索"
+    },
+    "opsCheck": {
+      "title": "制定排查步骤",
+      "desc": "从日志和现象出发确定检查项"
     }
   },
   "historyView": {
@@ -869,6 +898,7 @@
     "runningProtected": "当前会话正在回答，暂不能删除",
     "noReply": "尚无回复",
     "contentMatch": "内容匹配",
+    "draft": "草稿",
     "manage": "管理历史会话",
     "sessionActions": "会话操作：{{title}}",
     "noMatchHint": "试试其它关键词，也可以搜索对话内容。",

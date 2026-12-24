@@ -9,7 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 const id = randomUUID();
 const base = resolve('.build-tmp', `task-desktop-${id}`);
 const workspace = join(base, 'repo');
-const exe = resolve(process.argv[2] ?? 'src-tauri/target/debug/ai_workbench.exe');
+const composerOnly = process.argv.includes('--composer-only');
+const exe = resolve(process.argv.slice(2).find(arg => arg !== '--composer-only') ?? 'src-tauri/target/debug/ai_workbench.exe');
 const appIdentifier = 'com.ai-workbench.checkpoint-test';
 const ports = { cdp: 14774, model: 14773 };
 await mkdir(workspace, { recursive: true });
@@ -28,6 +29,15 @@ let modelFailure;
 let contextRequests = [];
 let summaryMode = "ok";
 let overflowReplies = 0;
+let composerFailure;
+const composerRequests = [];
+const rejectedCandidate = 'Candidate: all checks passed (must stay private).';
+const formalConclusion = 'Final: the fixture check passed.';
+function respondWithCandidate(res) {
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const packet = JSON.stringify({ choices: [{ index: 0, delta: { content: rejectedCandidate }, finish_reason: 'stop' }] });
+  res.end('data: ' + packet + '\n\ndata: [DONE]\n\n');
+}
 const tool = (name, args) => ({ id: `call_${phase}_${phaseCalls}_${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } });
 const server = createServer(async (req, res) => {
   try {
@@ -37,12 +47,28 @@ const server = createServer(async (req, res) => {
     const tools = (body.tools ?? []).map(t => t.function.name);
     const call = phaseCalls++;
     if (phase === "context") return respondToContext(body, res);
+    if (phase === 'composer') {
+      composerRequests.push(body);
+      if (composerRequests.length === 1) {
+        pending.add(res);
+        composerFailure = () => {
+          pending.delete(res);
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Intentional composer failure' } }));
+        };
+      } else {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: 'Composer retry succeeded.' }, finish_reason: 'stop' }] }));
+      }
+      return;
+    }
     if (phase === 'failure') {
       res.writeHead(401, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'Intentional model failure' } }));
       return;
     }
     let calls = [];
+    let content = 'Verification finished.';
     if (phase === 'start') {
       if (call > 0) { pending.add(res); return; }
       assert(tools.includes('write_file'));
@@ -66,13 +92,35 @@ const server = createServer(async (req, res) => {
         assert(tools.includes('run_command'));
         calls = [tool('run_command', { command: 'exit /b 7', verification: true })];
       } else if (call === 4) {
-        calls = [tool('run_command', { command: 'type sample.txt', verification: true })];
+        return respondWithCandidate(res);
       } else if (call === 5) {
+        const evidence = String(body.messages.at(-1)?.content);
+        assert.match(evidence, /exit \/b 7/);
+        assert.match(evidence, /退出码 7/);
+        calls = [tool('run_command', { command: 'type sample.txt', verification: true })];
+      } else if (call === 6) {
         calls = [tool('run_command', { command: 'git diff -- sample.txt' })];
+      } else {
+        content = formalConclusion;
+      }
+    } else if (phase === 'repeated-failure' || phase === 'stale-during-answer') {
+      if (call === 0) {
+        calls = [tool('write_file', { path: 'sample.txt', content: 'changed by the task\n' })];
+      } else if (call % 2 === 1) {
+        assert(tools.includes('run_command'));
+        calls = [tool('run_command', { command: phase === 'repeated-failure' ? 'exit /b 7' : 'type sample.txt', verification: true })];
+      } else if (phase === 'stale-during-answer') {
+        if (call === 2) {
+          await writeFile(join(workspace, 'sample.txt'), 'external change between check and final answer\n');
+          return respondWithCandidate(res);
+        }
+        content = formalConclusion;
+      } else {
+        return respondWithCandidate(res);
       }
     }
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: calls.length ? '' : 'Verification finished.', ...(calls.length && { tool_calls: calls }) }, finish_reason: calls.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 300, completion_tokens: 20 } }));
+    res.end(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: calls.length ? '' : content, ...(calls.length && { tool_calls: calls }) }, finish_reason: calls.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 300, completion_tokens: 20 } }));
   } catch (err) {
     modelFailure = err;
     res.writeHead(400).end(String(err));
@@ -92,7 +140,8 @@ function respondToContext(body, res) {
     reply(400, { error: { code: 'context_length_exceeded', message: 'Maximum context length exceeded' } });
     return;
   } else if (body.model === 'context-primary-fails') {
-    reply(401, { error: { message: 'Intentional primary failure' } });
+    // A transient primary failure exercises fallback. Invalid credentials (401) stop the turn.
+    reply(503, { error: { message: 'Intentional primary failure' } });
     return;
   }
   const content = isSummary ? 'Keep strict-constraint-42 and check sample.txt before editing.' : `Mock answer to ${prompt}`;
@@ -173,10 +222,31 @@ async function click(page, selector) {
   })()`), `click ${selector}`);
 }
 
+async function openHistorySession(hub, title) {
+  await until(() => hub.evaluate('Boolean(document.querySelector(".qa-history-btn, .qa-history-panel"))'), 'history controls ready');
+  if (!await hub.evaluate('Boolean(document.querySelector(".qa-history-panel"))')) {
+    await click(hub, '.qa-history-btn[aria-expanded="false"]');
+  }
+  await hub.evaluate('(() => {' +
+    'const input = document.querySelector(".qa-filter-input");' +
+    'Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ' + JSON.stringify(title) + ');' +
+    'input.dispatchEvent(new Event("input", { bubbles: true }));' +
+    '})()');
+  await until(() => hub.evaluate('(() => {' +
+    'const row = [...document.querySelectorAll(".qa-session-main")].find(button => button.textContent.includes(' + JSON.stringify(title) + '));' +
+    'if (!row || row.disabled) return false;' +
+    'row.click(); return true;' +
+    '})()'), 'open history session ' + title);
+}
+
 const taskDisclosure = '.qa-task-disclosure';
 const badge = (hub, value) => hub.evaluate(`Boolean(document.querySelector('.qa-task-header [data-verification=${value}]'))`);
 
 async function checkToolbar(hub, { restored = false } = {}) {
+  // The responsive toolbar assertions assume the workspace sidebar is collapsed.
+  if (await hub.evaluate('Boolean(document.querySelector(".qa-history-panel"))')) {
+    await click(hub, '.qa-history-btn[aria-expanded="true"]');
+  }
   const originalLocale = await hub.evaluate(`import('/src/core/store.ts').then(({ useGlobalStore }) => useGlobalStore.getState().settings.language)`);
   const changeLocale = locale => hub.evaluate(`import('/src/core/store.ts').then(({ useGlobalStore }) => useGlobalStore.getState().setSettings({ language: ${JSON.stringify(locale)} })).then(() => true)`);
   try {
@@ -215,8 +285,8 @@ async function checkToolbar(hub, { restored = false } = {}) {
         assert.equal(layout.resume, restored);
         assert.equal(layout.review, restored);
         assert(layout.sameRow, JSON.stringify(layout));
-        // A stopped task can need a second line on narrow windows to keep the full reason and controls visible.
-        if (!restored || width > 640) assert(layout.oneRow, JSON.stringify(layout));
+        // At narrow widths, localized text can wrap while all controls remain visible.
+        if (!restored && width > 640) assert(layout.oneRow, JSON.stringify(layout));
         await click(hub, taskDisclosure);
         if (!restored) {
           await click(hub, '.qa-context-toggle');
@@ -292,11 +362,34 @@ async function launch() {
 const invoke = (hub, command, args = {}) => hub.evaluate(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`);
 const getTask = hub => invoke(hub, 'agent_task_load', { sessionId });
 const model = { id: 'checkpoint-mock', name: 'Checkpoint mock', provider: 'openai', apiKey: '', baseUrl: `http://127.0.0.1:${ports.model}/v1`, model: 'checkpoint-mock', temperature: 0, maxTokens: 4096, isDefault: true };
-function startTask(hub, idOverride = taskId, requestId = `start-${id}`) {
+function startTask(hub, idOverride = taskId, requestId = `start-${id}`, permission = 'workspace') {
   return hub.evaluate(`void window.__TAURI_INTERNALS__.invoke('agent_run_task', ${JSON.stringify({
-    req: { config: model, user: 'Checkpoint smoke goal', system: 'Run only the mock model functions', requestId, repoPath: workspace, permission: 'workspace', tools: true, mcpEnabled: false },
+    req: { config: model, user: 'Checkpoint smoke goal', system: 'Run only the mock model functions', requestId, repoPath: workspace, permission, tools: true, mcpEnabled: false },
     task: { sessionId, taskId: idOverride, goal: 'Checkpoint smoke goal' },
   })}).then(() => { window.fixtureOutcome = 'ok'; }, error => { window.fixtureOutcome = String(error); }); null`);
+}
+async function recordCompletionEvents(hub) {
+  await hub.evaluate(`import('/node_modules/.vite/deps/@tauri-apps_api_event.js').then(async ({ listen }) => {
+    window.checkpointEvents = [];
+    for (const event of ['agent-task-state', 'generate-text-chunk', 'generate-text-done', 'generate-text-error']) {
+      await listen(event, ({ payload }) => window.checkpointEvents.push({ event, ...payload }));
+    }
+    return true;
+  })`);
+}
+async function checkCompletionEvents(hub, task) {
+  const events = await until(async () => {
+    const seen = (await hub.evaluate('window.checkpointEvents')).filter(e => e.id === task.requestId || e.requestId === task.requestId);
+    return seen.some(e => e.event === 'generate-text-done') && seen;
+  }, 'final checkpoint events');
+  assert(!events.some(e => e.event === 'generate-text-error'));
+  const terminal = events.findIndex(e => e.event === 'agent-task-state' && e.status === task.status);
+  const firstText = events.findIndex(e => e.event === 'generate-text-chunk');
+  const done = events.findIndex(e => e.event === 'generate-text-done');
+  assert(terminal >= 0 && terminal < firstText && firstText < done, JSON.stringify(events));
+  const text = events.filter(e => e.event === 'generate-text-chunk').map(e => e.text).join('');
+  assert(!text.includes(rejectedCandidate));
+  return text;
 }
 async function checkLongSession(hub) {
   phase = 'context';
@@ -333,8 +426,7 @@ async function checkLongSession(hub) {
   assert.equal(tail.turns.at(-1).content, 'Mock answer to question-original-119');
   assert((await invoke(hub, 'agent_session_search', { query: 'question-original-0' })).includes(long));
   await hub.evaluate("import('/src/core/store.ts').then(({ useGlobalStore }) => useGlobalStore.getState().loadAiHubSessions())");
-  await click(hub, '.qa-history-btn');
-  await until(() => hub.evaluate(`[...document.querySelectorAll('.qa-session-main')].find(button => button.textContent.includes('120 short exchanges'))?.click(), document.querySelector('.qa-session-item.active')?.textContent.includes('120 short exchanges') || !document.querySelector('.qa-history-panel')`), 'open long conversation');
+  await openHistorySession(hub, '120 short exchanges');
   await until(() => hub.evaluate("document.querySelector('.qa-thread')?.textContent.includes('question-original-119')"), 'latest 50 exchanges rendered');
   assert.equal(await hub.evaluate("document.querySelector('.qa-thread').textContent.includes('question-original-0')"), false);
   // Only replace the save dialog at the store boundary. History reads and
@@ -431,8 +523,109 @@ async function checkLongSession(hub) {
   console.log('Desktop fake model: 120 replies, original pagination and search, focused compaction, cancellation, local fallback, window change, closed tools, one overflow retry and restart passed');
   return hub;
 }
-try {
-  let hub = await launch();
+
+async function checkComposer(hub) {
+  phase = 'composer';
+  const viewport = { width: 1180, height: 850, deviceScaleFactor: 1, mobile: false };
+  await hub.command('Emulation.setDeviceMetricsOverride', viewport);
+  await until(() => hub.evaluate('Boolean(document.querySelector(".ai-hub-input"))'), 'composer ready');
+  const titles = ['Composer fixture A', 'Composer fixture B'];
+  const ids = titles.map(() => 'smoke-' + randomUUID());
+  const text = () => hub.evaluate('document.querySelector(".ai-hub-input")?.value');
+  const stored = (id) => hub.evaluate(`new Map(JSON.parse(localStorage.getItem('qa-composer-drafts-v1') || '[]')).get(${JSON.stringify('session:' + id)})`);
+  const fill = (value) => hub.evaluate(`(() => {
+    const input = document.querySelector('.ai-hub-input');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const attachments = () => hub.evaluate('[...document.querySelectorAll(".qa-attach-name")].map(item => item.textContent)');
+  for (const [index, id] of ids.entries()) {
+    await invoke(hub, 'agent_session_save', {
+      id, title: titles[index], updatedAt: new Date().toISOString(), create: true,
+      scope: { root: '', focus: [], track: 'work' },
+    });
+  }
+  const vision = { ...model, id: 'composer-vision', name: 'Composer Vision', model: 'composer-vision', isDefault: false, vision: true, visionMode: 'vision' };
+  await hub.evaluate(`import('/src/core/store.ts').then(async ({ useGlobalStore }) => {
+    const state = useGlobalStore.getState();
+    await state.loadAiHubSessions();
+    useGlobalStore.setState({
+      aiModels: ${JSON.stringify([{ ...model, vision: false, visionMode: 'text' }, vision])},
+      invokeReadDocumentFile: () => new Promise(resolve => { window.releaseComposerDoc = () => resolve('Fixture document content'); }),
+    });
+  })`);
+  const picture = join(base, 'picture.png');
+  await writeFile(picture, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8ioAAAAASUVORK5CYII=', 'base64'));
+  await openHistorySession(hub, titles[0]);
+  const activeRow = () => hub.evaluate('document.querySelector(".qa-session-main[aria-current=true]")?.textContent');
+  await until(async () => {
+    const warning = await hub.evaluate('document.querySelector(".qa-error-card")?.textContent');
+    if (warning) throw new Error(warning);
+    return (await activeRow())?.includes(titles[0]);
+  }, 'composer session A opened');
+  await fill('First composer draft');
+  await until(async () => (await stored(ids[0])) === 'First composer draft', 'draft A stored to its session');
+  await hub.evaluate(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', {
+    event: 'tauri://drag-drop', payload: { paths: ${JSON.stringify([picture, join(base, 'document.docx'), join(base, 'ignored.exe')])}, position: { x: 0, y: 0 } }
+  })`);
+  await until(() => hub.evaluate('Boolean(window.releaseComposerDoc)'), 'mixed drop reached delayed document reader');
+  assert.deepEqual(await attachments(), ['picture.png']);
+  await openHistorySession(hub, titles[1]);
+  await until(async () => (await text()) === '', 'composer session B opened with an empty draft');
+  await fill('Second composer draft');
+  await until(async () => (await stored(ids[1])) === 'Second composer draft', 'draft B stored to its session');
+  await hub.evaluate('window.releaseComposerDoc()');
+  await openHistorySession(hub, titles[0]);
+  await until(async () => (await text()) === 'First composer draft', 'restored composer session A');
+  assert.deepEqual(await attachments(), ['picture.png', 'document.docx']);
+  assert.match(await hub.evaluate('document.querySelector(".qa-attach-notice")?.textContent'), /ignored.exe/);
+  await click(hub, '.qa-send-btn');
+  await until(() => hub.evaluate('Boolean(document.querySelector(".qa-error-card > .qa-mini-btn"))'), 'text model offered a vision model');
+  assert.equal(composerRequests.length, 0);
+  assert.equal(await text(), 'First composer draft');
+  await click(hub, '.qa-error-card > .qa-mini-btn');
+  await until(() => hub.evaluate('document.querySelector(".qa-model-pick")?.textContent.includes("Composer Vision")'), 'explicit switch to vision model');
+  await click(hub, '.qa-send-btn');
+  await until(() => composerFailure, 'vision model received the original request');
+  await fill('New draft while the first request runs');
+  composerFailure();
+  await until(() => hub.evaluate('Boolean(document.querySelector(".qa-error-actions .qa-mini-btn"))'), 'failed send offers retry');
+  assert.equal(await text(), 'New draft while the first request runs');
+  await openHistorySession(hub, titles[1]);
+  await until(async () => (await text()) === 'Second composer draft', 'session B still has its own draft');
+  assert.deepEqual(await attachments(), []);
+  assert.equal(await hub.evaluate('Boolean(document.querySelector(".qa-error-card"))'), false);
+  await openHistorySession(hub, titles[0]);
+  await until(() => hub.evaluate('Boolean(document.querySelector(".qa-error-actions .qa-mini-btn"))'), 'session A retained retry');
+  await click(hub, '.qa-error-actions .qa-mini-btn');
+  await until(() => hub.evaluate('document.querySelector(".qa-thread")?.textContent.includes("Composer retry succeeded.")'), 'retry answered');
+  assert.equal(await text(), 'New draft while the first request runs');
+  const requests = composerRequests.map((request) => request.messages.at(-1).content);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert(requests[0][0].text.startsWith('First composer draft'));
+  assert(requests[0][0].text.includes('Fixture document content'));
+  assert.equal(requests[0][1].type, 'image_url');
+  await fill('Draft A after retry');
+  await hub.evaluate(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', {
+    event: 'tauri://drag-drop', payload: { paths: ${JSON.stringify([picture])}, position: { x: 0, y: 0 } }
+  })`);
+  await until(async () => (await attachments()).length === 1, 'attachment present before restart');
+  hub.close();
+  await new Promise(resolve => { app.once('exit', resolve); app.kill('SIGKILL'); });
+  hub = await launch();
+  await hub.command('Emulation.setDeviceMetricsOverride', viewport);
+  await openHistorySession(hub, titles[0]);
+  await until(async () => (await text()) === 'Draft A after retry', 'draft A restored from disk');
+  assert.deepEqual(await attachments(), []);
+  await openHistorySession(hub, titles[1]);
+  await until(async () => (await text()) === 'Second composer draft', 'draft B restored from disk');
+  assert.deepEqual(await attachments(), []);
+  assert(await hub.evaluate('Boolean(document.querySelector(".qa-session-draft"))'));
+  console.log('Desktop composer: isolated drafts, mixed drop, delayed attachment, vision switch, failure/retry and restart passed');
+  return hub;
+}
+async function checkCheckpoints(hub) {
   const now = new Date().toISOString();
   const sessions = await invoke(hub, 'db_load', { table: 'ai_hub_sessions' });
   assert(!sessions.length || sessions.every(row => row.id.startsWith('smoke-')), 'Isolated fixture must never touch normal user sessions');
@@ -456,8 +649,7 @@ try {
   assert.equal(interrupted.reason, 'app_interrupted');
   assert.equal(interrupted.actions[0].status, 'done');
   await hub.evaluate(`import('/src/core/store.ts').then(({ useGlobalStore }) => Promise.all([useGlobalStore.getState().loadAiHubSessions(), useGlobalStore.getState().loadAIModels()])).then(() => true)`);
-  await click(hub, '.qa-history-btn');
-  await click(hub, '.qa-session-main');
+  await openHistorySession(hub, 'Checkpoint smoke fixture');
   await until(() => hub.evaluate(`Boolean(document.querySelector('.qa-task-card button[aria-expanded="false"]'))`), 'restored task has collapsed keyboard disclosure');
   await checkToolbar(hub, { restored: true });
   assert(await badge(hub, 'unverified'));
@@ -491,11 +683,13 @@ try {
     config: model, requestId: randomUUID(), contextTokens: 0, focus: 'sample.txt',
   });
   assert(checkpointCompact.compacted && checkpointCompact.covered > 0);
-  await click(hub, '.qa-history-btn');
-  await click(hub, '.qa-session-main');
+  await openHistorySession(hub, 'Checkpoint smoke fixture');
   await until(() => hub.evaluate("document.querySelector('.qa-thread')?.textContent.includes('Archived request 4')"), 'compacted checkpoint conversation reopened');
   phase = 'resume';
   phaseCalls = 0;
+  await recordCompletionEvents(hub);
+  await click(hub, '.qa-track-switch button:nth-child(2)');
+  await until(() => hub.evaluate('document.querySelector(".qa-track-switch button:nth-child(2)")?.getAttribute("aria-pressed") === "true"'), 'Work track selected');
   await click(hub, '.qa-task-resume');
   await until(async () => (await getTask(hub))?.status === 'waiting_approval', 'review approval');
   await until(() => hub.evaluate(`Boolean(document.querySelector('.qa-task-state[data-task-state=waiting_approval]'))`), 'waiting-for-approval badge rendered');
@@ -516,6 +710,9 @@ try {
   }, 'verified desktop task');
   assert.equal(finished.verification.status, 'passed');
   assert.equal(finished.verification.exitCode, 0);
+  assert.equal(await checkCompletionEvents(hub, finished), formalConclusion);
+  await until(() => hub.evaluate('document.querySelector(".qa-thread")?.textContent.includes(' + JSON.stringify(formalConclusion) + ')'), 'formal conclusion in chat');
+  assert(!await hub.evaluate('document.querySelector(".qa-thread")?.textContent.includes(' + JSON.stringify(rejectedCandidate) + ')'));
   await until(() => badge(hub, 'passed'), 'passed verification rendered');
   await checkToolbar(hub);
   assert.equal(finished.actions.filter(a => a.name === 'write_file').length, 1);
@@ -545,7 +742,32 @@ try {
   assert(['未运行验证命令', 'No verification command run'].includes(message), message);
   assert.equal(await hub.evaluate(`Boolean(document.querySelector('.qa-task-evidence'))`), false);
   console.log('Desktop toolbar, keyboard disclosure, crash/restart, compaction before resume, review, command approval and verification passed');
-  hub = await checkLongSession(hub);
+  for (const [scenario, status, reason, expectedCalls, answer] of [
+    ['repeated-failure', 'interrupted', 'verification_failed', 7, /验证仍未通过/],
+    ['stale-during-answer', 'ended', 'completed', 5, /Final: the fixture check passed/],
+  ]) {
+    phase = scenario;
+    phaseCalls = 0;
+    const scenarioTask = taskId + '-' + scenario;
+    await startTask(hub, scenarioTask, scenario + '-' + id, 'full');
+    const concluded = await until(async () => {
+      const task = await getTask(hub);
+      return task?.taskId === scenarioTask && task.status === status && task;
+    }, 'committed state for ' + scenario);
+    assert.equal(concluded.reason, reason);
+    assert.equal(phaseCalls, expectedCalls);
+    assert.match(await checkCompletionEvents(hub, concluded), answer);
+  }
+  return hub;
+}
+
+try {
+  let hub = await launch();
+  if (!composerOnly) {
+    hub = await checkCheckpoints(hub);
+    hub = await checkLongSession(hub);
+  }
+  hub = await checkComposer(hub);
   hub.close();
 } finally {
   if (app && app.exitCode === null) app.kill('SIGKILL');

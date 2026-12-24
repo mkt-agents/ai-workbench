@@ -4,11 +4,12 @@ import type { AiHubSession } from "../../core/types";
 import DropdownMenu from "../DropdownMenu";
 
 export default function SessionHistoryRow({
-  session, active, busy, selectMode, picked, query, contentMatch, renaming, renameDraft,
+  session, active, hasDraft, busy, selectMode, picked, query, contentMatch, renaming, renameDraft,
   setRenameDraft, onStartRename, onCommitRename, onCancelRename, onOpen, onRemove, onToggle,
 }: {
   session: AiHubSession;
   active: boolean;
+  hasDraft?: boolean;
   busy: boolean;
   selectMode: boolean;
   picked: boolean;
@@ -86,6 +87,7 @@ export default function SessionHistoryRow({
             </span>
             <span className="qa-session-meta">
               {active && <span className="qa-session-current">{t(busy ? "historyView.running" : "historyView.current")}</span>}
+              {hasDraft && <span className="qa-session-draft">{t("historyView.draft")}</span>}
               <span>{session.total > 0 ? t("turnsCount", { n: Math.ceil(session.total / 2) }) : t("historyView.noReply")}</span>
               {dateLabel && <time dateTime={session.updatedAt} title={date.toLocaleString(i18n.language)}>{dateLabel}</time>}
               {contentMatch && index < 0 && <span className="qa-session-content-hit">{t("historyView.contentMatch")}</span>}

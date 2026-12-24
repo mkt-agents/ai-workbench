@@ -3572,11 +3572,17 @@ fn with_prompt_cache(mut body: Value, system: &str, tools: &[Value]) -> Value {
 
 struct RoundOutput {
     turn: ModelTurn,
-    /// Visible text already sent to the frontend while streaming (empty = not streamed).
+    /// Visible text parsed from SSE. Checkpoint candidates are never emitted here.
     streamed: String,
     usage: Option<(u64, u64)>,
     /// Input tokens served from the provider's prompt cache this round (0 = none/unreported).
     cache_hit: u64,
+}
+
+#[derive(Clone, Copy)]
+struct ModelStream<'a> {
+    app: &'a AppHandle,
+    publish_text: bool,
 }
 
 /// 一轮模型请求的失败。`switchable` 是给调用点的：这一轮一个字都没吐给用户、
@@ -3713,7 +3719,7 @@ async fn model_turn(
     messages: &Value,
     system: &str,
     tools: &[Value],
-    stream: Option<&AppHandle>,
+    stream: Option<ModelStream<'_>>,
     request_id: &str,
     max_retries: u32,
     // 思考强度 `low` / `medium` / `high`；不认这条参数的线路静默忽略。
@@ -3721,6 +3727,7 @@ async fn model_turn(
     output_ceiling: Option<i64>,
 ) -> Result<RoundOutput, RoundError> {
     let base = trim_trailing_slash(&config.base_url);
+    let event_app = stream.map(|stream| stream.app);
     let thinking_level = thinking.map(str::trim).filter(|level| !level.is_empty());
     let thinking_kind = crate::model_capability::thinking_kind(&config.provider, &config.model);
     let (max_tokens, thinking_budget) = model_output_budget(config, thinking_level, output_ceiling);
@@ -3803,7 +3810,7 @@ async fn model_turn(
                 let msg = friendly_send_error(&e.to_string());
                 if let Some(wait) = retry_wait(attempt, max_retries, None, None) {
                     emit_retry(
-                        &stream,
+                        &event_app,
                         request_id,
                         &config.name,
                         attempt,
@@ -3849,7 +3856,7 @@ async fn model_turn(
             if let Some(wait) = retry_wait(attempt, max_retries, Some(status.as_u16()), retry_after)
             {
                 emit_retry(
-                    &stream,
+                    &event_app,
                     request_id,
                     &config.name,
                     attempt,
@@ -3870,7 +3877,7 @@ async fn model_turn(
         // Anthropic streams structure, not a body: this holds the reassembled `message`.
         let mut folded: Option<Value> = None;
         let text = match stream {
-            Some(app) => {
+            Some(ModelStream { app, publish_text }) => {
                 let mut resp = resp;
                 // 整段读流包成一个 Result：出错时这次尝试的内容全部作废，由下面决定要不要退化
                 let outcome: Result<Vec<u8>, String> = async {
@@ -3886,7 +3893,9 @@ async fn model_turn(
                         for data in lines.push(&bytes) {
                             if anthropic {
                                 if let Some(piece) = acc.push(&data)? {
-                                    emit_text(app, request_id, &piece);
+                                    if publish_text {
+                                        emit_text(app, request_id, &piece);
+                                    }
                                     streamed.push_str(&piece);
                                 }
                                 continue;
@@ -3903,7 +3912,9 @@ async fn model_turn(
                             }
                             if let Some(piece) = delta_content(&chunk) {
                                 let visible = filter.push(piece);
-                                emit_text(app, request_id, &visible);
+                                if publish_text {
+                                    emit_text(app, request_id, &visible);
+                                }
                                 streamed.push_str(&visible);
                             }
                         }
@@ -3920,7 +3931,9 @@ async fn model_turn(
                         folded = (!empty).then_some(body);
                     } else {
                         let tail = filter.finish();
-                        emit_text(app, request_id, &tail);
+                        if publish_text {
+                            emit_text(app, request_id, &tail);
+                        }
                         streamed.push_str(&tail);
                     }
                     Ok(raw)
@@ -3929,7 +3942,9 @@ async fn model_turn(
                 match outcome {
                     Ok(raw) => String::from_utf8_lossy(&raw).into_owned(),
                     // 已经吐过字就认账（重发会让用户看到重复内容）；一个字都没出去才退回非流式
-                    Err(error) if !stream_fallback_used && streamed.is_empty() => {
+                    Err(error)
+                        if !stream_fallback_used && (!publish_text || streamed.is_empty()) =>
+                    {
                         if is_cancelled(request_id) {
                             return Err(RoundError::fatal(cancelled_message()));
                         }
@@ -3996,7 +4011,7 @@ async fn model_turn(
                 tokens_boost_used = true;
                 let boosted = (max_tokens * 2).max(4_096).min(MAX_OUTPUT_TOKENS);
                 body["max_tokens"] = json!(boosted);
-                if let Some(app) = stream {
+                if let Some(app) = event_app {
                     let mut retry = RetryInfo::new("reasoning", &config.name);
                     retry.output_tokens = Some(boosted);
                     emit_retry_step(
@@ -4018,7 +4033,7 @@ async fn model_turn(
                     return Err(RoundError::fatal(cancelled_message()));
                 }
                 if attempt < max_retries {
-                    if let Some(app) = stream {
+                    if let Some(app) = event_app {
                         emit_retry_step(
                             app,
                             request_id,
@@ -4537,22 +4552,25 @@ pub(crate) async fn agent_run_task(
     })
     .await
     .map_err(|err| err.to_string())??;
-    let result = agent_run_inner(app.clone(), req, None, Some(&checkpoint), review, context).await;
-    let reason = match &result {
-        Err(error) if error.contains("AI_REQUEST_CANCELLED") => "cancelled",
-        Err(error) if error.contains("TASK_WORKSPACE_CHANGED_DURING_REVIEW") => "review_required",
-        Err(error) if error.contains("TASK_STORAGE") => "storage_error",
-        Err(_) if checkpoint.stop_reason() == "model_error" => "model_error",
-        Err(_) => "failed",
-        Ok(()) => checkpoint.stop_reason(),
+    let Err(error) =
+        agent_run_inner(app.clone(), req, None, Some(&checkpoint), review, context).await
+    else {
+        return Ok(());
     };
-    let saved = tokio::task::spawn_blocking(move || checkpoint.finish(reason))
-        .await
-        .map_err(|e| e.to_string())?;
-    if let Err(ref error) = saved {
-        emit_err(&app, &request_id, error);
-    }
-    saved.and(result)
+    let reason = if error.contains("AI_REQUEST_CANCELLED") {
+        "cancelled"
+    } else if error.contains("TASK_WORKSPACE_CHANGED_DURING_REVIEW") {
+        "review_required"
+    } else if error.contains("TASK_STORAGE") {
+        "storage_error"
+    } else if checkpoint.stop_reason() == "model_error" {
+        "model_error"
+    } else {
+        "failed"
+    };
+    let error = checkpoint.finish(reason).await.err().unwrap_or(error);
+    emit_err(&app, &request_id, &error);
+    Err(error)
 }
 
 /// Kept in the writing job only. Replay provider-neutral messages through the existing
@@ -4749,6 +4767,12 @@ async fn agent_run_inner(
     context: Option<crate::agent_transcript::ContextRef>,
 ) -> Result<(), String> {
     let request_id = req.request_id.clone();
+    // Checkpoints report their errors only after the interrupted state is saved.
+    let report_error = |message: &str| {
+        if checkpoint.is_none() {
+            emit_err(&app, &request_id, message);
+        }
+    };
     let _guard = checkpoint.is_none().then(|| CancelGuard::new(&request_id));
     if is_cancelled(&request_id) {
         return Err(cancelled_message());
@@ -4768,7 +4792,7 @@ async fn agent_run_inner(
     let started = Instant::now();
     if req.config.base_url.trim().is_empty() || req.config.model.trim().is_empty() {
         let msg = "模型 Base URL 或模型名未配置";
-        emit_err(&app, &request_id, msg);
+        report_error(msg);
         return Err(msg.into());
     }
     // 新协议只看最后一条 user 的文本；旧路径仍看 `user` 字段。
@@ -4784,7 +4808,7 @@ async fn agent_run_inner(
     };
     if last_ask.is_empty() {
         let msg = "问题为空";
-        emit_err(&app, &request_id, msg);
+        report_error(msg);
         return Err(msg.into());
     }
     crate::agent_session_log::log_user(&request_id, &last_ask);
@@ -4796,7 +4820,7 @@ async fn agent_run_inner(
         match crate::agent_fs::repo_root(&req.repo_path) {
             Ok(p) => Some(p),
             Err(e) => {
-                emit_err(&app, &request_id, &e);
+                report_error(&e);
                 return Err(e);
             }
         }
@@ -5090,6 +5114,7 @@ async fn agent_run_inner(
     let mut action_steps = 0usize;
     // 验证闸门已经提醒/要求修复的次数；同时作为自适应思考的升级信号。
     let mut verification_nudges: u8 = 0;
+    let mut stop_hooks_finished = false;
     let mut notes: Vec<String> = Vec::new();
     // 「本轮同类都允许」记下的类别（见 agent_policy::action_kind），只对 Ask 档生效
     let mut granted: HashSet<String> = HashSet::new();
@@ -5133,7 +5158,7 @@ async fn agent_run_inner(
         rounds += 1;
         if is_cancelled(&request_id) {
             let msg = cancelled_message();
-            emit_err(&app, &request_id, &msg);
+            report_error(&msg);
             return Err(msg);
         }
         prune_images(&mut messages, KEEP_SHOTS);
@@ -5165,7 +5190,7 @@ async fn agent_run_inner(
             })
             .transpose()
             .map_err(|message| {
-                emit_err(&app, &request_id, &message);
+                report_error(&message);
                 message
             })?;
         let output_ceiling = desktop_budget
@@ -5284,7 +5309,10 @@ async fn agent_run_inner(
             if anthropic && !req.anthropic_stream {
                 None
             } else {
-                Some(&app)
+                Some(ModelStream {
+                    app: &app,
+                    publish_text: checkpoint.is_none(),
+                })
             },
             &request_id,
             primary_model_retries(ctx.max_retries, !fell_back && fallback.is_some()),
@@ -5304,7 +5332,7 @@ async fn agent_run_inner(
             }
             Err(error) if error.context_overflow && conversation.is_some() => {
                 let msg = "CONTEXT_REQUIRED_TOO_LARGE: 请减少当前输入、附件或项目上下文后重试。";
-                emit_err(&app, &request_id, msg);
+                report_error(msg);
                 return Err(msg.into());
             }
             Err(e) if e.message == TOOLS_UNSUPPORTED && tools_enabled => {
@@ -5347,7 +5375,7 @@ async fn agent_run_inner(
                     if let Some(task) = checkpoint {
                         task.set_stop_reason("model_error");
                     }
-                    emit_err(&app, &request_id, &e.message);
+                    report_error(&e.message);
                     return Err(e.message);
                 }
             },
@@ -5364,7 +5392,7 @@ async fn agent_run_inner(
                 } else {
                     e.message
                 };
-                emit_err(&app, &request_id, &msg);
+                report_error(&msg);
                 return Err(msg);
             }
         };
@@ -5389,109 +5417,123 @@ async fn agent_run_inner(
         }
         stats.cache_hit += round.cache_hit;
         let turn = round.turn;
-        if round.streamed.trim().is_empty() {
-            // 没走流式（路由回了整段 JSON / 只有 reasoning 字段）：整轮一次性发
-            let visible = strip_think_tags(&turn.text);
-            if !visible.trim().is_empty() {
-                final_text.push_str(&visible);
+        let streamed = !round.streamed.trim().is_empty();
+        let visible = if streamed {
+            round.streamed
+        } else {
+            strip_think_tags(&turn.text)
+        };
+        if checkpoint.is_none() && !visible.trim().is_empty() {
+            final_text.push_str(&visible);
+            if !streamed {
                 emit_text(&app, &request_id, &visible);
             }
-        } else {
-            final_text.push_str(&round.streamed);
         }
         if turn.calls.is_empty() {
-            if final_text.trim().is_empty() {
+            let reply = if checkpoint.is_some() {
+                &visible
+            } else {
+                &final_text
+            };
+            if reply.trim().is_empty() {
                 if let Some(task) = checkpoint {
                     task.set_stop_reason("model_error");
                 }
                 let msg = "这个模型没有返回文本，也没有调用工具。";
-                emit_err(&app, &request_id, msg);
+                report_error(msg);
                 return Err(msg.into());
             }
-            // 验证闸门：Code 任务改过工作区时，结束前必须有与当前状态一致的验证证据。
-            // 提醒仍由模型通过正常 run_command 发起，权限、审批与任务日志完全复用。
             if let Some(task) = checkpoint {
-                let evidence = task.verification_state()?;
-                match crate::agent_verify::decide(
-                    evidence.mutated,
-                    &evidence.status,
-                    verification_nudges,
-                ) {
-                    crate::agent_verify::GateDecision::Pass => {}
-                    crate::agent_verify::GateDecision::GiveUp => {
-                        let failed = evidence.status == "failed";
-                        if failed {
-                            task.set_stop_reason("verification_failed");
-                        }
-                        let detail = evidence
-                            .command
-                            .as_deref()
-                            .map(|command| clip(command, 200))
-                            .unwrap_or_default();
-                        emit_step(
-                            &app,
-                            &request_id,
-                            "notice",
-                            "info",
-                            if failed {
-                                "验证仍未通过，任务按未完成收尾，可继续修复"
-                            } else {
-                                "改动尚未验证，按当前证据如实收尾"
-                            },
-                            &detail,
-                        );
-                    }
-                    crate::agent_verify::GateDecision::Nudge { repair } => {
-                        // 先把这次「提前收尾」的文本作为 assistant 轮保留，再追加一条 user 角色的验证要求。
-                        if anthropic {
-                            messages.push(json!({ "role": "assistant", "content": turn.assistant }));
-                        } else {
-                            messages.push(turn.assistant.clone());
-                        }
-                        let nudge = crate::agent_verify::nudge_message(
-                            repair,
-                            evidence.command.as_deref(),
-                            evidence.exit_code,
-                            evidence.detail.as_deref(),
-                        );
-                        messages.push(json!({ "role": "user", "content": nudge }));
-                        verification_nudges = verification_nudges.saturating_add(1);
-                        emit_step(
-                            &app,
-                            &request_id,
-                            "notice",
-                            "info",
-                            if repair {
-                                "验证未通过，已把失败摘要交给模型修复并重跑"
-                            } else {
-                                "工作区已改动，结束前需要验证"
-                            },
-                            &format!(
-                                "第 {} 次验证检查{}",
-                                verification_nudges,
-                                evidence
-                                    .command
-                                    .as_deref()
-                                    .map(|command| format!(" · {}", clip(command, 120)))
-                                    .unwrap_or_default()
-                            ),
-                        );
-                        continue;
-                    }
+                use crate::agent_verify::{interruption, nudge_message, GateDecision};
+                if is_cancelled(&request_id) {
+                    return Err(cancelled_message());
                 }
+                // Stop hooks can affect the workspace. Give them one chance to run before
+                // terminal persistence, then recheck, regardless of their reported output.
+                let mut completion = task
+                    .complete_candidate(verification_nudges, stop_hooks_finished)
+                    .await?;
+                if !stop_hooks_finished
+                    && !matches!(completion.decision, GateDecision::Nudge { .. })
+                {
+                    finish_hooks(
+                        &harness_config.hooks,
+                        &scope,
+                        permission,
+                        checkpoint,
+                        plan_locked,
+                    )
+                    .await?;
+                    stop_hooks_finished = true;
+                    if is_cancelled(&request_id) {
+                        return Err(cancelled_message());
+                    }
+                    completion = task.complete_candidate(verification_nudges, true).await?;
+                }
+                let evidence = completion.evidence;
+                if let GateDecision::Nudge { repair } = completion.decision {
+                    // Only the model sees its rejected candidate. Tool steps remain live.
+                    if anthropic {
+                        messages.push(json!({ "role": "assistant", "content": turn.assistant }));
+                    } else {
+                        messages.push(turn.assistant.clone());
+                    }
+                    let nudge = nudge_message(
+                        repair,
+                        evidence.command.as_deref(),
+                        evidence.exit_code,
+                        evidence.detail.as_deref(),
+                    );
+                    messages.push(json!({ "role": "user", "content": nudge }));
+                    verification_nudges += 1;
+                    emit_step(
+                        &app,
+                        &request_id,
+                        "notice",
+                        "info",
+                        if repair {
+                            "验证未通过，已把失败摘要交给模型修复并重跑"
+                        } else if evidence.status == "stale" {
+                            "验证已过期，正在检查当前工作区"
+                        } else {
+                            "工作区已改动，结束前需要验证"
+                        },
+                        &format!(
+                            "第 {} 次验证检查{}",
+                            verification_nudges,
+                            evidence
+                                .command
+                                .as_deref()
+                                .map(|command| format!(" · {}", clip(command, 120)))
+                                .unwrap_or_default()
+                        ),
+                    );
+                    continue;
+                }
+                debug_assert!(completion.reason.is_some());
+                final_text = match completion.decision {
+                    GateDecision::GiveUp => interruption(&evidence.status).1.into(),
+                    _ if completion.reason.as_deref() == Some("review_required") => {
+                        "任务已暂停。有操作需要复核，请确认后继续。".into()
+                    }
+                    GateDecision::Pass => visible,
+                    GateDecision::Nudge { .. } => unreachable!(),
+                };
+                emit_text(&app, &request_id, &final_text);
+            } else {
+                finish_hooks(
+                    &harness_config.hooks,
+                    &scope,
+                    permission,
+                    checkpoint,
+                    plan_locked,
+                )
+                .await?;
             }
             if let Some(history) = document_history {
                 history.save(remembered, &final_text);
             }
             crate::agent_session_log::log_assistant(&request_id, &final_text);
-            finish_hooks(
-                &harness_config.hooks,
-                &scope,
-                permission,
-                checkpoint,
-                plan_locked,
-            )
-            .await?;
             emit_done(
                 &app,
                 &request_id,
@@ -5525,7 +5567,7 @@ async fn agent_run_inner(
                         "文档任务拒绝越界或非文档操作：{}；未继续生成或发布",
                         call.name
                     );
-                    emit_err(&app, &request_id, &error);
+                    report_error(&error);
                     return Err(error);
                 }
             }
@@ -5540,7 +5582,7 @@ async fn agent_run_inner(
         let mut prefetched = match reads {
             Ok(v) => v,
             Err(cancelled) => {
-                emit_err(&app, &request_id, &cancelled);
+                report_error(&cancelled);
                 return Err(cancelled);
             }
         };
@@ -5557,7 +5599,7 @@ async fn agent_run_inner(
         let tasks = match tasks {
             Ok(v) => v,
             Err(cancelled) => {
-                emit_err(&app, &request_id, &cancelled);
+                report_error(&cancelled);
                 return Err(cancelled);
             }
         };
@@ -5585,7 +5627,7 @@ async fn agent_run_inner(
             }
             if is_cancelled(&request_id) {
                 let msg = cancelled_message();
-                emit_err(&app, &request_id, &msg);
+                report_error(&msg);
                 return Err(msg);
             }
             if review_locked && !review_tool(&call.name) {
@@ -5750,7 +5792,7 @@ async fn agent_run_inner(
                 .await;
                 if is_cancelled(&request_id) {
                     let msg = cancelled_message();
-                    emit_err(&app, &request_id, &msg);
+                    report_error(&msg);
                     return Err(msg);
                 }
                 if allow {
@@ -5844,7 +5886,7 @@ async fn agent_run_inner(
             let waiter = match register_waiter(&request_id, &call_id) {
                 Ok(w) => w,
                 Err(e) => {
-                    emit_err(&app, &request_id, &e);
+                    report_error(&e);
                     return Err(e);
                 }
             };
@@ -5863,7 +5905,7 @@ async fn agent_run_inner(
             let decision = match wait_with_task(checkpoint, waiter, &request_id).await {
                 Ok(v) => v,
                 Err(e) => {
-                    emit_err(&app, &request_id, &e);
+                    report_error(&e);
                     return Err(e);
                 }
             };
@@ -5993,7 +6035,7 @@ async fn agent_run_inner(
             let waiter = match register_waiter(&request_id, &first.call_id) {
                 Ok(waiter) => waiter,
                 Err(e) => {
-                    emit_err(&app, &request_id, &e);
+                    report_error(&e);
                     return Err(e);
                 }
             };
@@ -6039,7 +6081,7 @@ async fn agent_run_inner(
             let decision = match wait_with_task(checkpoint, waiter, &request_id).await {
                 Ok(v) => v,
                 Err(e) => {
-                    emit_err(&app, &request_id, &e);
+                    report_error(&e);
                     return Err(e);
                 }
             };
@@ -6191,14 +6233,11 @@ async fn agent_run_inner(
                     tool_results.push((p.call_id, out));
                 }
                 Err(err) if err.contains("AI_REQUEST_CANCELLED") => {
-                    emit_err(&app, &request_id, &err);
+                    report_error(&err);
                     return Err(err);
                 }
                 Err(err) if err == crate::agent_computer::FAILSAFE_MESSAGE => {
                     // 紧急停止：不再给模型机会继续动鼠标键盘
-                    if let Some(task) = checkpoint {
-                        task.set_stop_reason("emergency_stop");
-                    }
                     emit_step_full(
                         &app,
                         &request_id,
@@ -6208,6 +6247,9 @@ async fn agent_run_inner(
                         &err,
                         Some(&p.arg_text),
                     );
+                    if let Some(task) = checkpoint {
+                        task.finish("emergency_stop").await?;
+                    }
                     emit_text(&app, &request_id, &format!("\n\n{err}"));
                     emit_done(
                         &app,
@@ -6274,22 +6316,25 @@ async fn agent_run_inner(
         history.save(remembered, "已到执行上限，从已完成的工具结果继续。");
     }
     let msg = limit_message(action_steps >= MAX_ACTION_STEPS, &notes);
-    emit_text(&app, &request_id, &msg);
-    finish_hooks(
-        &harness_config.hooks,
-        &scope,
-        permission,
-        checkpoint,
-        plan_locked,
-    )
-    .await?;
+    if !stop_hooks_finished {
+        finish_hooks(
+            &harness_config.hooks,
+            &scope,
+            permission,
+            checkpoint,
+            plan_locked,
+        )
+        .await?;
+    }
     if let Some(task) = checkpoint {
-        task.set_stop_reason(if action_steps >= MAX_ACTION_STEPS {
+        task.finish(if action_steps >= MAX_ACTION_STEPS {
             "action_limit"
         } else {
             "round_limit"
-        });
+        })
+        .await?;
     }
+    emit_text(&app, &request_id, &msg);
     emit_done(
         &app,
         &request_id,

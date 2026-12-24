@@ -22,12 +22,10 @@ export type AskEventsOptions = {
 
 /** Cross-window events: ai-hub-shown / ai-hub-prefill / theme changes. */
 export function useAskEvents(opts: AskEventsOptions) {
-  const { setSettings, getContext, invalidateContext, setInput, inputRef, closePopovers } = opts;
+  const { setSettings, inputRef } = opts;
   // Use ref to always have the latest getContext without re-registering listeners
-  const getContextRef = useRef(getContext);
-  getContextRef.current = getContext;
-  const onPrefillTaskRef = useRef(opts.onPrefillTask);
-  onPrefillTaskRef.current = opts.onPrefillTask;
+  const latest = useRef(opts);
+  latest.current = opts;
   // Deduplicate prefill events (both ai-hub windows receive the same event)
   const prefillIdRef = useRef<string | null>(null);
 
@@ -57,10 +55,10 @@ export function useAskEvents(opts: AskEventsOptions) {
       void useGlobalStore.getState().loadWorkspaces();
       // Defer context build by 1.5s so the window paints instantly; the first
       // send will build it immediately anyway if the user is fast.
-      invalidateContext();
+      latest.current.invalidateContext();
       window.clearTimeout(ctxTimer);
       ctxTimer = window.setTimeout(() => {
-        void getContextRef.current();
+        void latest.current.getContext();
       }, 1500);
     }).then((fn) => {
       unlistenShown = fn;
@@ -85,9 +83,9 @@ export function useAskEvents(opts: AskEventsOptions) {
       if (id) {
         prefillIdRef.current = id;
       }
-      if (task) onPrefillTaskRef.current?.(task);
-      setInput((prev) => (prev ? `${prev}\n${text}` : text));
-      closePopovers();
+      if (task) latest.current.onPrefillTask?.(task);
+      latest.current.setInput((prev) => (prev ? `${prev}\n${text}` : text));
+      latest.current.closePopovers();
       requestAnimationFrame(() => inputRef.current?.focus());
     }).then((fn) => {
       unlistenPrefill = fn;

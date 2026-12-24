@@ -478,6 +478,10 @@
   color: var(--text-2);
 }
 
+.qa-session-draft {
+  color: var(--yellow);
+}
+
 .qa-session-actions {
   align-self: flex-start;
   padding: var(--space-2) var(--space-1) 0 0;

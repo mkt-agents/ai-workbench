@@ -17,6 +17,7 @@ import { routeQuestion } from "./route";
 import type { AskMode, RouteOverride } from "./route";
 import { stripThinking } from "./thinking";
 import type { ContextResult, ContextSummary } from "./useAskContext";
+import type { DraftSlot, DraftSnapshot } from "./composerDrafts";
 
 /** What the latest answer was based on — rendered as the answer source line. */
 export type AnswerSource = {
@@ -231,8 +232,11 @@ export type AskStreamOptions = {
   selectedModel: AIModelConfig | undefined;
   /** 备用模型：主模型这一轮彻底失败时后端换它重来（见 `resolveFallbackModel`）。 */
   fallbackModel?: AIModelConfig | null;
-  input: string;
-  setInput: (updater: string | ((prev: string) => string)) => void;
+  captureDraft: () => DraftSnapshot;
+  consumeDraft: (snapshot: DraftSnapshot) => void;
+  restoreDraft: (snapshot: DraftSnapshot) => void;
+  onUnsupportedImages: () => void;
+  confirmComputer?: () => Promise<boolean>;
   setSelectedText: (text: string) => void;
   getContext: (mode: AskMode) => Promise<ContextResult>;
   /** Today's commit notes, used instead of the raw diff dump for a daily report. */
@@ -248,13 +252,11 @@ export type AskStreamOptions = {
   /** Persist the completed exchange as a session (wired to useAskSessions). */
   persistTurns: (id: string, revision: number, from: number, turns: QaTurn[]) => Promise<number>;
   ensureSession: (firstQuestion: string) => Promise<string>;
-  onSessionCreated: (id: string) => void;
+  onSessionCreated: (id: string, slot: DraftSlot) => void;
   checkpointEnabled: boolean;
   /** Active profile: extra system role + optional temperature override. */
   profileSystemRole?: string;
   profileTemperature?: number;
-  /** Light code/file attachments appended to the user message. */
-  attachments?: AskAttachment[];
   /** Permission level + repo for the tool loop every question runs through. */
   agent: AgentRunOptions;
   /** Format of the daily report (日报). */
@@ -268,10 +270,14 @@ export type AskStreamOptions = {
 export function useAskStream(opts: AskStreamOptions) {
   const { t } = useTranslation("aihub");
   const {
-    selectedModel, fallbackModel, input, setInput, setSelectedText, getContext, collectDailyBrief,
+    selectedModel, setSelectedText, getContext, collectDailyBrief,
     routeOverride, onSent, onInvalidateContext, onRememberKind, persistTurns, ensureSession, onSessionCreated, checkpointEnabled,
-    profileSystemRole, profileTemperature, attachments = [], agent, dailyStyle = "chat",
+    profileSystemRole, profileTemperature, agent, dailyStyle = "chat",
+    captureDraft, consumeDraft, restoreDraft, onUnsupportedImages, confirmComputer,
   } = opts;
+  const optionsRef = useRef(opts);
+  optionsRef.current = opts;
+  const confirmingRef = useRef(false);
 
   const [answer, setAnswer] = useState("");
   const [source, setSource] = useState<AnswerSource | null>(null);
@@ -313,11 +319,13 @@ export function useAskStream(opts: AskStreamOptions) {
   }, []);
   const [agentApproval, setAgentApproval] = useState<AgentApproval | null>(null);
   const [stopping, setStopping] = useState(false);
-  /** Last request that failed (not stopped), so the error card can offer a retry. */
-  const failedRef = useRef<{
-    question: string; history: QaTurn[]; mode: AskMode; attachments: AskAttachment[];
-  } | null>(null);
-  const [failedMode, setFailedMode] = useState<AskMode | null>(null);
+  /** Keep failed requests with their composer slots when switching sessions. */
+  const failedRef = useRef(new WeakMap<DraftSlot, {
+    question: string; before: number; mode: AskMode; attachments: AskAttachment[];
+    error: string; draft?: DraftSnapshot;
+    resume?: { taskId: string; sessionId: string };
+  }>());
+  const [, refreshFailed] = useState(0);
   /** Last question + the history snapshot it was sent with, for regenerate. */
   const lastQuestionRef = useRef<string>("");
   const lastHistoryRef = useRef<QaTurn[]>([]);
@@ -353,11 +361,12 @@ export function useAskStream(opts: AskStreamOptions) {
     if (cursor.current?.id === id && cursor.current.failed) throw new Error(t("context.historyChanged"));
   };
 
-  const readySession = async (question: string) => {
+  const readySession = async (question: string, slot: DraftSlot, isCurrent: () => boolean) => {
     if (!cursor.current) {
       const id = await ensureSession(question);
+      if (!isCurrent()) return null;
       cursor.current = { id, revision: 0, pending: Promise.resolve(), failed: false };
-      onSessionCreated(id);
+      onSessionCreated(id, slot);
     }
     const current = cursor.current;
     await current.pending;
@@ -398,7 +407,6 @@ export function useAskStream(opts: AskStreamOptions) {
       if (page.revision !== current.revision) throw new Error(t("context.historyChanged"));
       setHistory((existing) => [...page.turns, ...existing]);
       lastHistoryRef.current = [...page.turns, ...lastHistoryRef.current];
-      if (failedRef.current) failedRef.current.history = [...page.turns, ...failedRef.current.history];
       startRef.current = page.start;
       setHistoryStart(page.start);
     } catch (error) {
@@ -417,18 +425,41 @@ export function useAskStream(opts: AskStreamOptions) {
   const send = async (
     rawInput?: string,
     historyOverride?: QaTurn[],
-    replay?: { mode: AskMode; attachments?: AskAttachment[]; resume?: { taskId: string; sessionId: string } },
+    replay?: { mode: AskMode; attachments?: AskAttachment[]; draft?: DraftSnapshot; resume?: { taskId: string; sessionId: string } },
   ) => {
-    if (busyRef.current) return;
+    if (busyRef.current || confirmingRef.current) return;
+    const composer = captureDraft();
+    const draft = replay?.draft ?? (rawInput === undefined ? composer : undefined);
     if (!selectedModel) {
       setError(t("noModel"));
       return;
     }
     const resume = replay?.resume;
-    const question = (rawInput ?? input).trim();
+    const question = (rawInput ?? composer.value.text).trim();
     if (!question) {
       setError(t("emptyInput"));
       return;
+    }
+    if (resume && resume.sessionId !== cursor.current?.id) return;
+    const sentAttachments = replay?.attachments ?? draft?.value.attachments ?? [];
+    const hasImages = sentAttachments.some((file) => file.image);
+    if (hasImages && !selectedModel.vision) {
+      onUnsupportedImages();
+      return;
+    }
+    // A backup for an image round must be able to see the original attachments too.
+    const fallbackModel = hasImages && !opts.fallbackModel?.vision ? null : opts.fallbackModel;
+    if (confirmComputer) {
+      confirmingRef.current = true;
+      try {
+        if (!(await confirmComputer())) return;
+      } finally {
+        confirmingRef.current = false;
+      }
+      const latest = optionsRef.current;
+      if (busyRef.current || latest.captureDraft().slot !== composer.slot ||
+          latest.selectedModel?.id !== selectedModel.id || latest.agent.permission !== agent.permission ||
+          latest.agent.repoPath !== agent.repoPath) return;
     }
     // 只读权限没有仓库也能问；会改东西的三档必须落在一个工作区或仓库里
     if (!resume && agent.permission !== "read" && !agent.repoPath.trim()) {
@@ -440,10 +471,6 @@ export function useAskStream(opts: AskStreamOptions) {
     const before = startRef.current + baseHistory.length;
     /** The previous round's checklist belongs to that round, not this one. */
     rememberPlan([]);
-    /** The composer clears attachments on send: this round carries its own copy, so a
-        retry / regenerate replays with the files it was answered from. */
-    const sentAttachments = replay?.attachments ?? attachments;
-    lastAttachmentsRef.current = sentAttachments;
     // Regenerate replaces the last pair: hide it now, restore it if the retry fails.
     const shownBefore = history;
     if (historyOverride) setHistory(baseHistory);
@@ -464,9 +491,9 @@ export function useAskStream(opts: AskStreamOptions) {
     setSelectedText("");
     setPending({ question });
     setPhase("waiting");
-    failedRef.current = null;
-    setFailedMode(null);
-    if (!rawInput) setInput("");
+    failedRef.current.delete(composer.slot);
+    if (draft) consumeDraft(draft);
+    if (rawInput === undefined) onSent();
 
     let sentMode: AskMode = replay?.mode ?? "chat";
     let keepWhole = false;
@@ -502,24 +529,24 @@ export function useAskStream(opts: AskStreamOptions) {
       setStopping(false);
       lastQuestionRef.current = question;
       lastHistoryRef.current = baseHistory;
+      lastAttachmentsRef.current = sentAttachments;
       saveSuffix(before, nextTurns.slice(baseHistory.length));
       // The round changed the repo, so the cached workbench context now describes
       // files as they were before the agent touched them.
       if (stepsMutatedWorkspace(agentStepsRef.current)) onInvalidateContext();
     };
-    /** `failed` = a real error (offer retry); false = stopped / empty answer. */
-    const failTurn = (failed: boolean) => {
+    /** Keep a retry entry when there is an error. Stops and empty replies only restore the draft. */
+    const failTurn = (failure: string | null) => {
       setPending(null);
       setPhase("idle");
       setAnswer("");
       setStopping(false);
       if (historyOverride) setHistory(shownBefore);
-      else setInput((prev) => prev || question);
-      if (failed) {
-        failedRef.current = {
-          question, history: baseHistory, mode: sentMode, attachments: sentAttachments,
-        };
-        setFailedMode(sentMode);
+      if (draft) restoreDraft(draft);
+      if (failure) {
+        failedRef.current.set(composer.slot, {
+          question, before, mode: sentMode, attachments: sentAttachments, error: failure, draft, resume,
+        });
       }
     };
 
@@ -544,18 +571,25 @@ export function useAskStream(opts: AskStreamOptions) {
     };
     const teardown = () => {
       cancelAnswerFrame();
-      dropListeners();
+      if (activeReqRef.current === reqId) {
+        activeReqRef.current = null;
+        forceStopRef.current = null;
+        dropListeners();
+      }
     };
     // 上一轮若没收干净（异常路径 / 窗口切换），这里先清掉，避免同一事件被两个 handler 处理
     dropListeners();
+    const register = (off: () => void) => {
+      if (activeReqRef.current === reqId && !settled) unlistenersRef.current.push(off);
+      else off();
+    };
     const stoppedEarly = () => {
-      if (settled) return true;
-      if (!stopRequestedRef.current && streamIdRef.current === myGen) return false;
+      if (settled || streamIdRef.current !== myGen) return true;
+      if (!stopRequestedRef.current) return false;
       settled = true;
-      failTurn(false);
+      failTurn(null);
       setBusySync(false);
       setStopping(false);
-      activeReqRef.current = null;
       teardown();
       return true;
     };
@@ -574,10 +608,9 @@ export function useAskStream(opts: AskStreamOptions) {
       recordPartialUsage();
       const partial = landText(stripThinking(full));
       if (partial.trim()) finishTurn(partial);
-      else failTurn(false);
+      else failTurn(null);
       setBusySync(false);
       setStopping(false);
-      activeReqRef.current = null;
       teardown();
     };
     forceStopRef.current = forceStop;
@@ -651,7 +684,6 @@ export function useAskStream(opts: AskStreamOptions) {
         contextTruncated: ctxTruncated || undefined,
       });
       lastModeRef.current = sentMode;
-      if (!replay) onSent();
       const streamStarted = performance.now();
 
       const onChunk = async (event: { payload?: { id: string; text: string } }) => {
@@ -735,10 +767,9 @@ export function useAskStream(opts: AskStreamOptions) {
               modelId: answered.id, modelName: answered.name,
             });
           } else {
-            failTurn(false);
+            failTurn(null);
           }
         }
-        activeReqRef.current = null;
         teardown();
       };
       const onError = async (event: { payload?: { id: string; error: string } }) => {
@@ -748,25 +779,23 @@ export function useAskStream(opts: AskStreamOptions) {
           settled = true;
           // A user-triggered stop is not a failure — keep the partial answer.
           const stopped = (payload.error || "").includes("AI_REQUEST_CANCELLED");
-          if (!stopped) setError(payload.error || t("streamFailed"));
           recordPartialUsage();
           // Stopped mid-stream: keep the partial answer as context too.
           const partial = landText(stripThinking(full));
           if (stopped && partial.trim()) finishTurn(partial);
-          else failTurn(!stopped);
+          else failTurn(stopped ? null : payload.error || t("streamFailed"));
           setBusySync(false);
           setStopping(false);
         }
-        activeReqRef.current = null;
         teardown();
       };
 
-      unlistenersRef.current.push(await listen<AiHubContextInfo & { id: string; degraded?: boolean }>("agent-context-state", ({ payload }) => {
+      register(await listen<AiHubContextInfo & { id: string; degraded?: boolean }>("agent-context-state", ({ payload }) => {
         if (payload.id !== reqId || streamIdRef.current !== myGen) return;
         setContextInfo(payload);
       }));
-      unlistenersRef.current.push(await listen<{ id: string; text: string }>("generate-text-chunk", onChunk));
-      unlistenersRef.current.push(
+      register(await listen<{ id: string; text: string }>("generate-text-chunk", onChunk));
+      register(
         await listen<{
           id: string;
           elapsedMs?: number;
@@ -774,8 +803,8 @@ export function useAskStream(opts: AskStreamOptions) {
           completionTokens?: number;
         }>("generate-text-done", onDone)
       );
-      unlistenersRef.current.push(await listen<{ id: string; error: string }>("generate-text-error", onError));
-      unlistenersRef.current.push(
+      register(await listen<{ id: string; error: string }>("generate-text-error", onError));
+      register(
         await listen<{
           id: string;
           tool: string;
@@ -810,7 +839,7 @@ export function useAskStream(opts: AskStreamOptions) {
           });
         }),
       );
-      unlistenersRef.current.push(
+      register(
         await listen<{ id: string; steps: AgentPlanStep[] }>("agent-plan", (event) => {
           const payload = event.payload;
           if (!payload || payload.id !== reqId || streamIdRef.current !== myGen) return;
@@ -824,7 +853,7 @@ export function useAskStream(opts: AskStreamOptions) {
           if (steps.length > 0) rememberPlan(steps);
         }),
       );
-      unlistenersRef.current.push(
+      register(
         await listen<{
           id: string;
           callId: string;
@@ -885,10 +914,10 @@ export function useAskStream(opts: AskStreamOptions) {
         !isDaily &&
         (sentMode === "project" || agent.permission !== "read");
       const checkpointed = !!resume || (checkpointEnabled && !isDaily);
-      const active = await readySession(question);
+      const active = await readySession(question, composer.slot, () => !settled && streamIdRef.current === myGen);
+      if (stoppedEarly() || !active) return;
       if (resume && resume.sessionId !== active.id) throw new Error(t("context.historyChanged"));
       const context = { sessionId: active.id, revision: active.revision, before };
-      if (stoppedEarly()) return;
       const req = {
           config,
           // 主模型整轮失败时后端换它重试一次；没配置第二个同协议模型就为空
@@ -935,24 +964,18 @@ export function useAskStream(opts: AskStreamOptions) {
       } else {
         await invoke("agent_run_session", { req, context });
       }
-      if (streamIdRef.current === myGen) {
-        lastQuestionRef.current = question;
-        lastHistoryRef.current = baseHistory;
-      }
     } catch (e) {
       if (streamIdRef.current === myGen && !settled) {
         settled = true;
         // Stopping rejects the command too — no error for a deliberate stop.
         const stopped = String(e).includes("AI_REQUEST_CANCELLED");
-        if (!stopped) setError(String(e));
         recordPartialUsage();
         const partial = landText(stripThinking(full));
         if (stopped && partial.trim()) finishTurn(partial);
-        else failTurn(!stopped);
+        else failTurn(stopped ? null : String(e));
         setBusySync(false);
         setStopping(false);
       }
-      activeReqRef.current = null;
       teardown();
     }
   };
@@ -1018,8 +1041,6 @@ export function useAskStream(opts: AskStreamOptions) {
     setAnswer("");
     setSource(null);
     setError(null);
-    failedRef.current = null;
-    setFailedMode(null);
     setSelectedText("");
     lastQuestionRef.current = "";
     lastHistoryRef.current = [];
@@ -1054,12 +1075,11 @@ export function useAskStream(opts: AskStreamOptions) {
     setAnswer("");
     setPending(null);
     setError(null);
-    failedRef.current = null;
-    setFailedMode(null);
     setSelectedText("");
     // Point regenerate at the final exchange of this session.
     lastQuestionRef.current = lastUser?.content ?? "";
     lastHistoryRef.current = turns.slice(0, -2);
+    lastAttachmentsRef.current = [];
   }, [setSelectedText]);
 
   /**
@@ -1075,18 +1095,18 @@ export function useAskStream(opts: AskStreamOptions) {
       setAnswer("");
       setPending(null);
       setError(null);
-      failedRef.current = null;
-      setFailedMode(null);
+      failedRef.current.delete(captureDraft().slot);
       lastModeRef.current = null;
       const verbatim = compacted.filter((t) => !t.digest);
       const lastUser = [...verbatim].reverse().find((t) => t.role === "user");
       lastQuestionRef.current = lastUser?.content ?? "";
       lastHistoryRef.current =
         verbatim.length >= 2 ? compacted.slice(0, -2) : compacted.filter((t) => t.digest);
+      lastAttachmentsRef.current = [];
       saveSuffix(startRef.current + compacted.length, []);
       return compacted;
     },
-    [history],
+    [history, captureDraft, saveSuffix],
   );
 
   /** Replay the last question with the same history snapshot and files. */
@@ -1098,36 +1118,41 @@ export function useAskStream(opts: AskStreamOptions) {
 
   /** Resend the request that failed; `asChat` drops the project context. */
   const retry = (asChat = false) => {
-    const f = failedRef.current;
+    const f = failedRef.current.get(captureDraft().slot);
     if (!f) return;
-    // A failed send put the question back into the input; the retry owns it now.
-    setInput((prev) => (prev.trim() === f.question ? "" : prev));
-    void send(f.question, f.history, {
+    const baseHistory = history.slice(0, Math.max(0, f.before - startRef.current));
+    void send(f.question, baseHistory, {
       mode: asChat ? "chat" : f.mode,
       attachments: f.attachments,
+      draft: f.draft,
+      resume: f.resume,
     });
   };
 
   const dismissError = () => {
     setError(null);
-    failedRef.current = null;
-    setFailedMode(null);
+    if (failedRef.current.delete(captureDraft().slot)) refreshFailed((previous) => previous + 1);
   };
 
   /** Record a local action (open a page / launch an app) without calling the model. */
-  const noteLocal = async (question: string, answer: string) => {
+  const noteLocal = async (draft: DraftSnapshot, answer: string, run: () => Promise<void>) => {
     if (busyRef.current) return;
-    const q = question.trim();
+    const q = draft.value.text.trim();
     if (!q || !answer.trim()) return;
     setBusySync(true);
     try {
-      await readySession(q);
+      await run();
+      await readySession(q, draft.slot, () => true);
       const nextTurns = appendTurn(history, q, answer.trim());
       setHistory(nextTurns);
-      setInput("");
+      // Local shortcuts don't send attachments, so keep them in the composer.
+      if (!draft.value.attachments.length) consumeDraft(draft);
       setError(null);
+      failedRef.current.delete(draft.slot);
       lastQuestionRef.current = q;
       lastHistoryRef.current = history;
+      lastAttachmentsRef.current = [];
+      lastModeRef.current = null;
       saveSuffix(startRef.current + history.length, nextTurns.slice(history.length));
     } catch (error) { setError(String(error)); }
     finally { setBusySync(false); }
@@ -1194,6 +1219,7 @@ export function useAskStream(opts: AskStreamOptions) {
     }
   };
 
+  const failure = failedRef.current.get(captureDraft().slot);
   return {
     /** Streaming text of the in-flight answer (empty once it lands in `history`). */
     answer,
@@ -1201,10 +1227,10 @@ export function useAskStream(opts: AskStreamOptions) {
     phase,
     source,
     busy,
-    error,
+    error: error ?? failure?.error ?? null,
     setError,
     /** Mode of the last failed request (null = nothing to retry). */
-    failedMode,
+    failedMode: failure?.mode ?? null,
     retry,
     dismissError,
     history, historyStart, legacySummary, contextInfo, loadingOlder, loadOlder, compact,

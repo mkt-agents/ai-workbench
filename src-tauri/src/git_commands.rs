@@ -3457,16 +3457,39 @@ pub async fn git_commit_context(path: String) -> Result<GitCommitContext, String
 }
 
 #[tauri::command]
-pub async fn git_is_repo(path: String) -> Result<bool, String> {
+pub async fn git_is_repo(path: String, root_only: Option<bool>) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || {
         let p = Path::new(&path);
         if !p.is_dir() {
             return Ok(false);
         }
+        if root_only.unwrap_or(false) {
+            return is_git_work_tree_root(p);
+        }
         is_git_work_tree(p)
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))?
+}
+
+pub(crate) fn is_git_work_tree_root(path: &Path) -> Result<bool, String> {
+    // A normal worktree, linked worktree, or submodule has a .git directory
+    // or pointer file at its root. A plain folder needs no Git subprocess.
+    if !path.join(".git").try_exists().map_err(|e| e.to_string())? {
+        return Ok(false);
+    }
+    if !is_git_work_tree(path)? {
+        return Err("Unable to read Git worktree".into());
+    }
+    let output = git_output(&path.to_string_lossy(), &["rev-parse", "--show-toplevel"])?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let output = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
+    let root =
+        std::fs::canonicalize(output.trim_end_matches(['\r', '\n'])).map_err(|e| e.to_string())?;
+    let selected = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    Ok(selected == root)
 }
 
 /// Extract the hostname from a git remote URL.

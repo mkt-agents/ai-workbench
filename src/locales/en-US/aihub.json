@@ -56,16 +56,15 @@
     "pickTitle": "Pick a text, image, or document file",
     "tooMany": "At most 3 attachments",
     "tooLarge": "Attachments exceed the ~12K character budget",
-    "truncated": "Over 8000 characters — only the first part is sent",
+    "truncated": "Only the first 8,000 characters will be sent",
     "empty": "That file is empty",
     "notText": "This type can't be read — text / images / docx·pdf·xlsx supported: {{name}}",
     "noFiles": "No files on the clipboard (text or an image?)",
-    "noVision": "This model can't see images — switch to one marked vision-capable ({{name}})",
-    "willSwitchVision": "This model can't see images; it will switch to \"{{model}}\" on send",
-    "noVisionModel": "No vision-capable model yet — these images become text placeholders on send. Add a vision model in Model Plaza to view them.",
-    "switchedVision": "Switched to vision model \"{{model}}\" for this image",
-    "imageAsText": "No vision model; the image was sent as a text placeholder",
-    "dropHint": "Release to attach files (text / images / docx·pdf·xlsx)"
+    "dropHint": "Release to attach files (text / images / docx·pdf·xlsx)",
+    "readFailed": "Could not read {{name}} ({{detail}})",
+    "fileNotice": "{{name}}: {{reason}}",
+    "visionRequired": "This model cannot read images. Switch to a vision model, extract text, or remove the images before sending.",
+    "switchVision": "Switch to {{model}}"
   },
   "errorRaw": "Show raw error",
   "emptyInput": "Enter a question",
@@ -79,6 +78,8 @@
   },
   "emptyHint": "What shall we work on today?",
   "emptyHintSub": "Choose a workspace or continue a chat from the sidebar. Read code, think it through, and move your task forward.",
+  "emptyHintSubFolder": "Get to know the current folder or organize its documentation.",
+  "emptyHintSubNoWorkspace": "Paste text, a table, or an error to begin. You can also choose a workspace in the sidebar.",
   "emptyHintWork": "Let’s work through your next task",
   "emptyHintSubWork": "Attach a document or spreadsheet, or choose a workspace to start organizing information and drafting content.",
   "emptyHintChat": "Start with a question",
@@ -136,6 +137,11 @@
     "translate": "Translate this into English: ",
     "summarize": "Boil this down to three reportable points: ",
     "tableAsk": "Read this table — totals and outliers?",
+    "projectOverview": "Give me an overview of this folder: its purpose, main directories, entry points, and how to run it. Flag missing information.",
+    "organizeDocs": "Review this folder’s documentation and list the key information, gaps, and suggested reading order.",
+    "analyzeData": "Analyze the data below for totals, trends, and outliers. Show how you reached your conclusions:",
+    "researchBrief": "Using the question and materials below, organize known facts, open questions, and concrete next steps for verification:",
+    "opsCheck": "Using the symptoms and logs below, suggest a troubleshooting sequence and the evidence to check at each step:",
     "rewriteMail": "Turn this into a short work email: ",
     "open": "Open the commit page",
     "model": "Which model is answering?"
@@ -186,7 +192,9 @@
       "action_limit": "Action round limit reached",
       "round_limit": "Model round limit reached",
       "verification_failed": "Checks failed; resume to repair",
-      "emergency_stop": "Emergency stop"
+      "emergency_stop": "Emergency stop",
+      "verification_stale": "Checks are out of date. Resume to rerun them.",
+      "verification_unverified": "No valid check was recorded. You can resume the task."
     },
     "action": {
       "pending": "Running",
@@ -819,7 +827,8 @@
   "composer": {
     "references": "/ Commands & prompts · @ Files",
     "sendHint": "Enter to send · Shift+Enter for newline",
-    "stopHint": "Running · Esc to stop"
+    "stopHint": "Running · Esc to stop",
+    "draftSaveFailed": "Your text draft could not be saved. It will be kept until the app exits."
   },
   "starters": {
     "uncommitted": {
@@ -853,6 +862,26 @@
     "translate": {
       "title": "Translate and rewrite",
       "desc": "Keep the meaning, refine the tone"
+    },
+    "projectOverview": {
+      "title": "Explore the project",
+      "desc": "Find key directories, entry points, and how to run it"
+    },
+    "organizeDocs": {
+      "title": "Organize project docs",
+      "desc": "Find key documents and information gaps"
+    },
+    "analyzeData": {
+      "title": "Analyze some data",
+      "desc": "Paste data to check totals and outliers"
+    },
+    "researchBrief": {
+      "title": "Frame a research question",
+      "desc": "Identify known facts and what to verify"
+    },
+    "opsCheck": {
+      "title": "Plan a diagnostic check",
+      "desc": "Use logs and symptoms to prioritize checks"
     }
   },
   "historyView": {
@@ -869,6 +898,7 @@
     "runningProtected": "This chat is answering and cannot be deleted yet",
     "noReply": "No replies yet",
     "contentMatch": "Message match",
+    "draft": "Draft",
     "manage": "Manage chat history",
     "sessionActions": "Chat actions: {{title}}",
     "noMatchHint": "Try another keyword. You can also search message content.",

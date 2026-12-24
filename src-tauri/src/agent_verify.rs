@@ -12,13 +12,13 @@ pub(crate) enum GateDecision {
     Pass,
     /// 需要继续一轮：`repair=true` 表示已有失败证据，先修复再重跑验证。
     Nudge { repair: bool },
-    /// 提醒次数已用完：允许结束，但按当前证据如实收尾。
+    /// 提醒次数已用完：按证据记录中断，等待用户续跑。
     GiveUp,
 }
 
 /// `status` 来自 `agent_task::Verification`：`unverified` / `passed` / `failed` / `stale`。
 pub(crate) fn decide(mutated: bool, status: &str, nudges: u8) -> GateDecision {
-    if !mutated || status == "passed" {
+    if status == "passed" || (!mutated && status == "unverified") {
         return GateDecision::Pass;
     }
     if nudges >= MAX_VERIFICATION_NUDGES {
@@ -26,6 +26,24 @@ pub(crate) fn decide(mutated: bool, status: &str, nudges: u8) -> GateDecision {
     }
     GateDecision::Nudge {
         repair: status == "failed",
+    }
+}
+
+/// A host-authored reply prevents the rejected candidate from claiming success.
+pub(crate) fn interruption(status: &str) -> (&'static str, &'static str) {
+    match status {
+        "failed" => (
+            "verification_failed",
+            "任务已暂停。验证仍未通过，可继续任务并修复失败项。",
+        ),
+        "stale" => (
+            "verification_stale",
+            "任务已暂停。验证已过期，可继续任务并针对当前工作区重新验证。",
+        ),
+        _ => (
+            "verification_unverified",
+            "任务已暂停。当前改动未验证，可继续任务并补充检查。",
+        ),
     }
 }
 
@@ -65,30 +83,55 @@ mod tests {
     #[test]
     fn no_mutation_or_passed_evidence_finishes_normally() {
         assert_eq!(decide(false, "unverified", 0), GateDecision::Pass);
-        assert_eq!(decide(false, "failed", 0), GateDecision::Pass);
+        assert_eq!(
+            decide(false, "failed", 0),
+            GateDecision::Nudge { repair: true }
+        );
         assert_eq!(decide(true, "passed", 0), GateDecision::Pass);
         assert_eq!(decide(true, "passed", 2), GateDecision::Pass);
     }
 
     #[test]
     fn unverified_and_stale_ask_for_a_check() {
-        assert_eq!(decide(true, "unverified", 0), GateDecision::Nudge { repair: false });
-        assert_eq!(decide(true, "stale", 0), GateDecision::Nudge { repair: false });
-        assert_eq!(decide(true, "stale", 1), GateDecision::Nudge { repair: false });
+        assert_eq!(
+            decide(true, "unverified", 0),
+            GateDecision::Nudge { repair: false }
+        );
+        assert_eq!(
+            decide(true, "stale", 0),
+            GateDecision::Nudge { repair: false }
+        );
+        assert_eq!(
+            decide(true, "stale", 1),
+            GateDecision::Nudge { repair: false }
+        );
     }
 
     #[test]
     fn failed_evidence_asks_for_repair_then_gives_up_at_the_cap() {
-        assert_eq!(decide(true, "failed", 0), GateDecision::Nudge { repair: true });
-        assert_eq!(decide(true, "failed", 1), GateDecision::Nudge { repair: true });
-        assert_eq!(decide(true, "failed", MAX_VERIFICATION_NUDGES), GateDecision::GiveUp);
+        assert_eq!(
+            decide(true, "failed", 0),
+            GateDecision::Nudge { repair: true }
+        );
+        assert_eq!(
+            decide(true, "failed", 1),
+            GateDecision::Nudge { repair: true }
+        );
+        assert_eq!(
+            decide(true, "failed", MAX_VERIFICATION_NUDGES),
+            GateDecision::GiveUp
+        );
         assert_eq!(decide(true, "unverified", 9), GateDecision::GiveUp);
     }
 
     #[test]
     fn messages_carry_failure_evidence_and_never_claim_success() {
         let repair = nudge_message(true, Some("npm test"), Some(1), Some("3 tests failed"));
-        assert!(repair.contains("npm test") && repair.contains("退出码 1") && repair.contains("3 tests failed"));
+        assert!(
+            repair.contains("npm test")
+                && repair.contains("退出码 1")
+                && repair.contains("3 tests failed")
+        );
         let verify = nudge_message(false, None, None, None);
         assert!(verify.contains("verification=true"));
         assert!(verify.contains("未验证"));

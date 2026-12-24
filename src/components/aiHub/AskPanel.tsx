@@ -13,6 +13,7 @@ import type { AgentTask } from "./useAgentTask";
 import AgentTaskCard from "./AgentTaskCard";
 import AskThread from "./AskThread";
 import AskEmpty from "./AskEmpty";
+import type { StarterScope } from "./starterCards";
 import AskErrorCard from "./AskErrorCard";
 import AskComposer from "./AskComposer";
 import AskScopeBar from "./AskScopeBar";
@@ -28,6 +29,7 @@ export type AskPanelProps = {
   /** Selected model name, for the "thinking" line. */
   modelName: string;
   error: string | null;
+  errorAction?: { label: string; run: () => void };
   /** Mode of the failed request (null = no retry offered). */
   failedMode: AskMode | null;
   onRetry: (asChat: boolean) => void;
@@ -86,6 +88,7 @@ export type AskPanelProps = {
   modeChip?: ReactNode;
   /** 当前钉住的模式 id（空态文案用）；与 modeChip 同步。 */
   pinnedMode?: HarnessMode | null;
+  starterScope?: StarterScope;
   /** Code | Work 轨切换；与任务模式正交。 */
   track?: HarnessTrack;
   onTrack?: (track: HarnessTrack) => void;
@@ -219,11 +222,13 @@ export default function AskPanel(props: AskPanelProps) {
           onExample={onExample}
           track={track ?? "code"}
           pinnedMode={pinnedMode}
+          scope={props.starterScope}
         />
       )}
       {error && (
         <AskErrorCard
           error={error}
+          action={props.errorAction}
           failedMode={failedMode}
           busy={busy}
           onRetry={onRetry}

@@ -56,9 +56,62 @@ export function attachmentNameFromPath(path: string): string {
 
 export function isTextAttachmentPath(path: string): boolean {
   const name = attachmentNameFromPath(path).toLowerCase();
+  if (["readme", "license", "makefile", "dockerfile", ".gitignore", ".gitattributes", ".editorconfig"].includes(name)) return true;
   const dot = name.lastIndexOf(".");
   if (dot < 0) return false;
   return TEXT_SUFFIXES.includes(name.slice(dot + 1));
+}
+
+export type AttachmentIssue = { name: string; reason: "count" | "size" | "type" | "empty" | "read" | "truncated"; detail?: string };
+
+/** Read in selection order and insert using the latest draft state after each async read. */
+export async function addAttachmentPaths(
+  paths: string[],
+  current: () => AskAttachment[],
+  insert: (file: AskAttachment) => void,
+  read: {
+    image: (path: string) => Promise<{ mediaType: string; data: string }>;
+    text: (path: string) => Promise<string>;
+    document: (path: string, cap: number) => Promise<string>;
+  },
+): Promise<AttachmentIssue[]> {
+  const issues: AttachmentIssue[] = [];
+  for (const path of paths) {
+    const name = attachmentNameFromPath(path);
+    if (current().length >= ASK_ATTACH_MAX_FILES) {
+      issues.push({ name, reason: "count" });
+      continue;
+    }
+    let file: AskAttachment;
+    try {
+      if (isImageAttachmentPath(path)) {
+        file = makeImageAttachment(name, await read.image(path), path);
+      } else {
+        const document = isDocumentAttachmentPath(path);
+        if (!document && !isTextAttachmentPath(path)) {
+          issues.push({ name, reason: "type" });
+          continue;
+        }
+        // Read one extra character so even a backend-clipped document is marked on the chip.
+        const content = document ? await read.document(path, ASK_ATTACH_MAX_FILE_CHARS + 1) : await read.text(path);
+        if (!content.trim()) {
+          issues.push({ name, reason: "empty" });
+          continue;
+        }
+        file = makeAttachment(name, content);
+      }
+    } catch (error) {
+      issues.push({ name, reason: "read", detail: String(error) });
+      continue;
+    }
+    const capacity = canAddAttachment(current(), file);
+    if (!capacity.ok) issues.push({ name, reason: capacity.reason });
+    else {
+      insert(file);
+      if (file.truncated) issues.push({ name, reason: "truncated" });
+    }
+  }
+  return issues;
 }
 
 /** 需要后端解析才能取文本的文档类附件（docx/pdf/xlsx…），走 `read_document_file`。 */

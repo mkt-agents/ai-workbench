@@ -5,18 +5,23 @@ import type { AskAttachment } from "../../lib/askAttachments";
 /** Light attachments riding along with the next question; × removes one. */
 export default function AttachmentBar({
   attachments,
+  notice,
+  onDismissNotice,
   onRemove,
   onOcr,
 }: {
   attachments: AskAttachment[];
+  notice?: string;
+  onDismissNotice?: () => void;
   onRemove: (id: string) => void;
   /** 对图片附件「识别文字」：把图 OCR 成文本附件（供纯文本模型使用）。省略则不显示该入口。 */
   onOcr?: (id: string) => void;
 }) {
   const { t } = useTranslation("aihub");
-  if (attachments.length === 0) return null;
+  if (!attachments.length && !notice) return null;
   return (
-    <div className="qa-attach-bar">
+    <>
+    {attachments.length > 0 && <div className="qa-attach-bar">
       {attachments.map((a) => (
         <span
           key={a.id}
@@ -57,6 +62,15 @@ export default function AttachmentBar({
           </button>
         </span>
       ))}
-    </div>
+    </div>}
+    {notice && (
+      <div className="qa-attach-notice" role="status">
+        <span>{notice}</span>
+        <button type="button" className="qa-error-close" onClick={onDismissNotice} aria-label={t("dismiss")}>
+          <X size={12} />
+        </button>
+      </div>
+    )}
+    </>
   );
 }

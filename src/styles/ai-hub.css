@@ -2116,6 +2116,19 @@
   gap: 8px;
   min-width: 0;
 }
+.qa-attach-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  max-height: 8em;
+  overflow: auto;
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-1);
+  font-size: 0.8em;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
 .qa-error-icon {
   color: var(--red);
   flex-shrink: 0;
