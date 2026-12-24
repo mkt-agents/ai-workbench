@@ -9,7 +9,8 @@ const GENERAL_CARDS = ["summarize", "polish", "translate", "error"] as const;
 
 export function starterCards(scope: StarterScope, track: HarnessTrack, pinnedMode?: HarnessMode | null) {
   if (pinnedMode === "chat") return GENERAL_CARDS;
-  if (pinnedMode === "doc" || (!pinnedMode && track === "work" && scope !== "git")) {
+  if (pinnedMode === "doc" || (!pinnedMode && track === "work")) {
+    if (scope === "git" && !pinnedMode) return ["polish", "summarize", "tableAsk", "translate"] as const;
     if (scope === "folder") return ["organizeDocs", "projectOverview", ...DOC_CARDS.slice(0, 2)] as const;
     return [...DOC_CARDS, ...(scope === "none" ? ["analyzeData"] as const : ["organizeDocs"] as const)];
   }

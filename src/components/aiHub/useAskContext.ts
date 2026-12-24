@@ -107,7 +107,7 @@ export function useAskContext(chips: AiHubChips, focusedRepos: string[], activeR
   const collectContext = useCallback(async (): Promise<{ result: ContextResult; complete: boolean }> => {
     const parts: string[] = [];
     const included = new Set<ContextPart>();
-    const { roots: gitRoots, complete } = chips.git || chips.dirty
+    let { roots: gitRoots, complete } = chips.git || chips.dirty
       ? await collectGitRoots()
       : { roots: [], complete: true };
     const repoNames = new Set<string>();
@@ -123,7 +123,7 @@ export function useAskContext(chips: AiHubChips, focusedRepos: string[], activeR
     const summaries = await withConcurrency(summaryPaths.map((path) => async () => {
       try {
         const summary: GitRepoSummary = await invokeGitRepoSummary(path);
-        return summary.isGit ? { path, summary } : null;
+        return summary.isGit && !summary.error ? { path, summary } : null;
       } catch {
         return null;
       }
@@ -144,7 +144,7 @@ export function useAskContext(chips: AiHubChips, focusedRepos: string[], activeR
             lines.push(`Recent commits (${name}):`, ...commits.map((c) => `  ${c[0]} ${c[1]} (${c[2]})`));
           }
         } catch {
-          /* Git identity is still useful for unborn branches. */
+          complete = false;
         }
         return { name, lines };
       }), GIT_CONCURRENCY);
@@ -192,6 +192,7 @@ export function useAskContext(chips: AiHubChips, focusedRepos: string[], activeR
                       : diff;
                     return `  --- ${e.path} ---\n  ${clipped.split("\n").join("\n  ")}`;
                   } catch {
+                    complete = false;
                     return null;
                   }
                 }),
@@ -204,7 +205,7 @@ export function useAskContext(chips: AiHubChips, focusedRepos: string[], activeR
               }
             }
           } catch {
-            /* summary line alone is still useful */
+            complete = false;
           }
           return lines.join("\n");
         }),

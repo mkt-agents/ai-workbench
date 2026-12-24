@@ -30,6 +30,16 @@ export function useComposerDrafts(key: string, onSaveError: () => void) {
   }, [store, publish]);
 
   const currentSlot = useCallback(() => store.get(keyRef.current), [store]);
+  const loadAttachments = async (slot: DraftSlot, load: () => Promise<void>) => {
+    slot.pendingAttachments++;
+    publish(false);
+    try {
+      await load();
+    } finally {
+      slot.pendingAttachments--;
+      publish(false);
+    }
+  };
   const capture = useCallback((): DraftSnapshot => {
     const slot = currentSlot();
     return { slot, value: slot.value };
@@ -45,6 +55,7 @@ export function useComposerDrafts(key: string, onSaveError: () => void) {
   return {
     current: store.read(key),
     currentSlot,
+    loadAttachments,
     capture,
     update,
     setText,

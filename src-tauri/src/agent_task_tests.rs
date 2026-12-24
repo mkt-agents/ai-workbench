@@ -327,6 +327,60 @@ fn finalizing_rechecks_workspace_after_preliminary_pass_and_stop_hooks() {
 }
 
 #[test]
+fn editing_during_validation_makes_exit_zero_stale() {
+    use crate::agent_verify::GateDecision;
+    let dir = temp_workspace("edit-during-check");
+    let file = dir.0.join("sample.txt");
+    std::fs::write(&file, "version read by the command").unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    changed_task(&conn, &dir.0.to_string_lossy());
+
+    let check = begin_action(&conn, "t", "r1", "run_command", "check", &[], true).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "version read by the command");
+    std::fs::write(&file, "new version saved before the command returned").unwrap();
+    finish_action(&conn, "t", "r1", check, Some(true), Some(0), None).unwrap();
+
+    let (completion, view) = complete_candidate(&conn, "t", "r1", 0, true, "completed").unwrap();
+    assert_eq!(completion.decision, GateDecision::Nudge { repair: false });
+    assert_eq!(view.verification.status, "stale");
+    assert_eq!(view.status, "running");
+
+    record_check(&conn, "r1", 0);
+    let (completion, view) = complete_candidate(&conn, "t", "r1", 1, true, "completed").unwrap();
+    assert_eq!(completion.decision, GateDecision::Pass);
+    assert_eq!(view.verification.status, "passed");
+    assert_eq!(view.status, "ended");
+}
+
+#[test]
+fn an_older_interrupted_task_can_resume_only_in_its_session() {
+    let dir = temp_workspace("older-task");
+    let root = dir.0.to_string_lossy();
+    let conn = Connection::open_in_memory().unwrap();
+    changed_task(&conn, &root);
+    record_check(&conn, "r1", 7);
+    finish_task(&conn, "t", "r1", "verification_failed").unwrap();
+
+    start(&conn, &TaskRequest::new("s", "new"), "r2", "new goal", "", &[]).unwrap();
+    assert!(start(&conn, &TaskRequest::resume("s", "t"), "r3", "", "", &[]).is_err());
+    finish_task(&conn, "new", "r2", "completed").unwrap();
+    conn.execute("UPDATE agent_tasks SET updated_at = 0 WHERE task_id = 't'", []).unwrap();
+    assert_eq!(load(&conn, "s").unwrap().unwrap().task_id, "new");
+    let history = interrupted_tasks(&conn, "s").unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].task_id, "t");
+    assert!(interrupted_tasks(&conn, "other").unwrap().is_empty());
+    assert!(start(&conn, &TaskRequest::resume("other", "t"), "r3", "", "", &[]).is_err());
+
+    let resumed = start(&conn, &TaskRequest::resume("s", "t"), "r3", "", "", &[]).unwrap();
+    assert_eq!(resumed.workspace, root);
+    assert_eq!(resumed.goal, "goal");
+    assert_eq!(resumed.verification.exit_code, Some(7));
+    assert_eq!(load(&conn, "s").unwrap().unwrap().task_id, "t");
+    assert!(interrupted_tasks(&conn, "s").unwrap().is_empty());
+}
+
+#[test]
 fn rejected_terminal_write_has_no_completion_result() {
     let conn = Connection::open_in_memory().unwrap();
     changed_task(&conn, "");

@@ -29,10 +29,12 @@ function load(url) {
 
 const { starterCards } = load(new URL('starterCards.ts', root));
 assert.deepEqual(starterCards('git', 'code'), ['uncommitted', 'impact', 'commitMsg', 'error']);
-assert.deepEqual(starterCards('git', 'work'), starterCards('git', 'code'));
+assert.deepEqual(starterCards('git', 'work'), ['polish', 'summarize', 'tableAsk', 'translate']);
 assert.deepEqual(starterCards('folder', 'code').slice(0, 2), ['projectOverview', 'organizeDocs']);
 assert.deepEqual(starterCards('folder', 'work').slice(0, 2), ['organizeDocs', 'projectOverview']);
 assert.deepEqual(starterCards('none', 'code'), ['summarize', 'polish', 'translate', 'error']);
+assert.deepEqual(starterCards('git', 'work', 'doc'), ['polish', 'summarize', 'translate', 'organizeDocs']);
+assert.deepEqual(starterCards('git', 'work', 'research'), starterCards('git', 'code', 'research'));
 assert.ok(starterCards('git', 'work', 'research').includes('researchBrief'));
 assert.deepEqual(starterCards('git', 'code', 'chat'), starterCards('none', 'code'));
 assert.deepEqual(starterCards('none', 'work', 'data'), ['analyzeData']);
@@ -126,4 +128,30 @@ assert.ok(calls.some(([key, path]) => key === 'summary' && path === repoB));
 calls.length = 0;
 assert.equal((await multi.getContext('chat')).text, '');
 assert.deepEqual(calls, []);
-console.log('AI Hub workspace: filtered Git scope, all repository fingerprints, failed reads, and starter cards passed.');
+
+for (const [method, missing, path] of [
+  ['invokeGitLog', /Recent commits \(b\)/, repoB],
+  ['invokeGitStatus', /\n +M code\.ts/, repoA],
+  ['invokeGitDiff', /recovered-diff/, repoB],
+]) {
+  fingerprint.set(path, method === 'invokeGitDiff' ? 'recovered-diff' : method);
+  const original = mockStore[method];
+  let failed = false;
+  mockStore[method] = async (repo, ...args) => {
+    if (!failed && repo === path) {
+      failed = true;
+      throw new Error('Temporary Git failure');
+    }
+    return original(repo, ...args);
+  };
+  const context = render(path === repoA ? [repoA] : [repoB], path);
+  assert.doesNotMatch((await context.getContext()).text, missing);
+  const recovered = await context.getContext();
+  assert.match(recovered.text, missing);
+  calls.length = 0;
+  assert.deepEqual(await context.getContext(), recovered);
+  assert.deepEqual(calls, [['fingerprint', path]]);
+  mockStore[method] = original;
+}
+
+console.log('AI Hub workspace: Git scope, fingerprint checks, recovery from failed status/diff/log, and starter cards passed.');

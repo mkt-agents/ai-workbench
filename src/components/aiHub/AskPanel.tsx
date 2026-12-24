@@ -9,7 +9,7 @@ import type {
 import type { OpenSuggestion } from "./localActions";
 import type { PaletteItem } from "./harnessCommands";
 import type { HarnessMode, HarnessTrack } from "./harness";
-import type { AgentTask } from "./useAgentTask";
+import type { AgentTask, InterruptedTask } from "./useAgentTask";
 import AgentTaskCard from "./AgentTaskCard";
 import AskThread from "./AskThread";
 import AskEmpty from "./AskEmpty";
@@ -25,6 +25,7 @@ export type AskPanelProps = {
   setInput: (v: string) => void;
   inputRef: { current: HTMLTextAreaElement | null };
   busy: boolean;
+  loadingAttachments: boolean;
   phase: AskPhase;
   /** Selected model name, for the "thinking" line. */
   modelName: string;
@@ -70,7 +71,8 @@ export type AskPanelProps = {
   onDecideAgent: (decision: AgentDecision) => void;
   onContinue: () => void;
   agentTask: AgentTask | null;
-  onResumeTask: () => void;
+  interruptedTasks: InterruptedTask[];
+  onResumeTask: (task: InterruptedTask) => void;
   /** 插入 `/`：命令、技能、提示词统一由命令面板列出。 */
   onToggleSnippets: () => void;
   onPasteClipboard: () => void;
@@ -134,7 +136,7 @@ export default function AskPanel(props: AskPanelProps) {
   const { t } = useTranslation("aihub");
   const {
     turns, pending, busy, error, failedMode, onRetry, onDismissError, onExample, track, pinnedMode,
-    agentTask, onResumeTask, exportDone, onExport,
+    agentTask, interruptedTasks, onResumeTask, exportDone, onExport,
   } = props;
   const { historyStart, legacySummary, contextInfo } = props;
   const [contextExpanded, setContextExpanded] = useState(false);
@@ -201,6 +203,7 @@ export default function AskPanel(props: AskPanelProps) {
           key={`${agentTask.sessionId}:${agentTask.taskId}`}
           task={agentTask}
           busy={busy}
+          interruptedTasks={interruptedTasks.filter((task) => task.taskId !== agentTask.taskId)}
           onResume={onResumeTask}
           roundMeta={roundMeta}
           contextPanel={contextPanel}

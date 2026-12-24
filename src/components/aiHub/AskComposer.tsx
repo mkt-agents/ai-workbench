@@ -9,7 +9,7 @@ import type { AskPanelProps } from "./AskPanel";
 type Props = Pick<
   AskPanelProps,
   | "input" | "setInput" | "inputRef" | "busy" | "lastQuestion" | "suggestion" | "onSuggestionPick"
-  | "onSuggestionDismiss"
+  | "onSuggestionDismiss" | "loadingAttachments"
   | "onToggleSnippets" | "onPasteClipboard" | "onPasteFiles" | "onAttachFile" | "onSend" | "attachmentControl"
   | "modelControl"
   | "permission" | "onPermission" | "diffConfirm" | "onDiffConfirm"
@@ -65,7 +65,7 @@ export default function AskComposer(props: Props) {
   const {
     input, setInput, inputRef, busy, lastQuestion, suggestion, onSuggestionPick, onSuggestionDismiss,
     onToggleSnippets, onPasteClipboard, onPasteFiles, onAttachFile,
-    onSend, attachmentControl, modelControl,
+    onSend, attachmentControl, modelControl, loadingAttachments,
     permission, onPermission, diffConfirm, onDiffConfirm, permissionMenuOpen, onTogglePermissionMenu,
     openList, onRunOpen, onStop,
     palette,
@@ -101,7 +101,7 @@ export default function AskComposer(props: Props) {
       onRunOpen(pick);
       return;
     }
-    onSend();
+    if (!loadingAttachments) onSend();
   };
 
   return (
@@ -277,7 +277,7 @@ export default function AskComposer(props: Props) {
               type="button"
               className={`qa-send-btn${busy ? " is-busy" : ""}${writes ? ` is-${permission}` : ""}`}
               onClick={busy ? onStop : submit}
-              disabled={!busy && !input.trim()}
+              disabled={!busy && (!input.trim() || (loadingAttachments && !openList?.length))}
               title={busy ? `${t("stop")} (Esc)` : t("sendHintFull")}
               aria-label={busy ? t("stop") : t("send")}
             >
@@ -289,7 +289,9 @@ export default function AskComposer(props: Props) {
       </div>
       <div className="qa-composer-hints">
         <span>{t("composer.references")}</span>
-        <span>{busy ? t("composer.stopHint") : t("composer.sendHint")}</span>
+        <span role={loadingAttachments && !busy ? "status" : undefined}>
+          {busy ? t("composer.stopHint") : loadingAttachments ? t("attach.loading") : t("composer.sendHint")}
+        </span>
       </div>
     </div>
   );

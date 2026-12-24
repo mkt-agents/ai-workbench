@@ -162,10 +162,10 @@ export default function TianjiAssistantPage({ active }: { active: boolean }) {
         </Select>}
       </TianjiSettingRow>
       <TianjiSettingRow label={t("aiHub.profile")} hint={t("tianjiLayout.hints.profile")} detail={t("aiHub.profileHint")}>
-        {({ labelId, hintId }) => <><Select className="input-field" aria-labelledby={labelId} aria-describedby={hintId} value={settings.aiHubProfileId ?? ""} onValueChange={(value) => setSettings({ aiHubProfileId: value || undefined })}>
+        {({ labelId, hintId }) => <><button type="button" className="tianji-text-button" onClick={() => setProfileOpen(true)}>{t("aiHub.profileManage")}<ArrowUpRight size={12} /></button><Select className="input-field" aria-labelledby={labelId} aria-describedby={hintId} value={settings.aiHubProfileId ?? ""} onValueChange={(value) => setSettings({ aiHubProfileId: value || undefined })}>
           <option value="">{t("aiHub.profileNone")}</option>
           {profiles.map((profile) => <option key={profile.id} value={profile.id}>{tHub(profile.nameKey || "", { defaultValue: profile.name })}</option>)}
-        </Select><button type="button" className="tianji-text-button" onClick={() => setProfileOpen(true)}>{t("aiHub.profileManage")}<ArrowUpRight size={12} /></button></>}
+        </Select></>}
       </TianjiSettingRow>
       <TianjiSettingRow label={t("aiHub.thinkingMode")} hint={t("tianjiLayout.hints.thinkingMode")} detail={t("aiHub.thinkingModeHint")}>
         {({ labelId, hintId }) => <Select className="input-field" aria-labelledby={labelId} aria-describedby={hintId} value={settings.agentThinkingMode || "auto"} onValueChange={(value) => setSettings({ agentThinkingMode: value as "auto" | "off" | "low" | "medium" | "high" })}>

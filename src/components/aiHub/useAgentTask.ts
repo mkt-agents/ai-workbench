@@ -30,22 +30,34 @@ export interface AgentTask {
   };
 }
 
+export type InterruptedTask = Pick<AgentTask, "taskId" | "goal" | "workspace">;
+
 /** Read the durable state on session open and apply live transitions for that session. */
-export function useAgentTask(sessionId: string | null): AgentTask | null {
+export function useAgentTask(sessionId: string | null) {
   const [task, setTask] = useState<AgentTask | null>(null);
+  const [interrupted, setInterrupted] = useState<{ sessionId: string; tasks: InterruptedTask[] } | null>(null);
   const generation = useRef(0);
   useEffect(() => {
     if (!sessionId) return;
     let closed = false;
     let refresh = () => {};
+    let historyRequest = 0;
+    const refreshInterrupted = () => {
+      const request = ++historyRequest;
+      void invoke<InterruptedTask[]>("agent_task_interrupted", { sessionId }).then((tasks) => {
+        if (!closed && request === historyRequest) setInterrupted({ sessionId, tasks });
+      }).catch(() => {});
+    };
     const subscription = listen<AgentTask>("agent-task-state", ({ payload }) => {
       if (closed || payload.sessionId !== sessionId) return;
       generation.current++;
       setTask(payload);
+      if (payload.status === "ended" || payload.status === "interrupted") refreshInterrupted();
     });
     void subscription.then(() => {
       if (closed) return;
       refresh = () => {
+        refreshInterrupted();
         const request = ++generation.current;
         void invoke<AgentTask | null>("agent_task_load", { sessionId }).then((snapshot) => {
           if (!closed && request === generation.current) setTask(snapshot);
@@ -61,5 +73,8 @@ export function useAgentTask(sessionId: string | null): AgentTask | null {
       void subscription.then((unlisten) => unlisten()).catch(() => {});
     };
   }, [sessionId]);
-  return sessionId && task?.sessionId === sessionId ? task : null;
+  return {
+    task: sessionId && task?.sessionId === sessionId ? task : null,
+    interruptedTasks: sessionId && interrupted?.sessionId === sessionId ? interrupted.tasks : [],
+  };
 }

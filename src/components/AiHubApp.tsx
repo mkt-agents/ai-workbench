@@ -41,7 +41,7 @@ import { composerDraftKey, type DraftSlot } from "./aiHub/composerDrafts";
 import { useComposerDrafts } from "./aiHub/useComposerDrafts";
 import { useStarterScope } from "./aiHub/useStarterScope";
 import { useAskSessions } from "./aiHub/useAskSessions";
-import { useAgentTask } from "./aiHub/useAgentTask";
+import { useAgentTask, type InterruptedTask } from "./aiHub/useAgentTask";
 import { useAskSnippets } from "./aiHub/useAskSnippets";
 import { useHarnessComposer, type HarnessCommand, type HarnessSkillItem } from "./aiHub/useHarnessComposer";
 import {
@@ -291,9 +291,9 @@ function AiHubApp() {
       ...(agentRoot && agentBranch ? settings.agentAlwaysAllowByBranch?.[agentRoot]?.[agentBranch] || [] : []),
     ]),
   ];
-  const agentDiffConfirm = agentRoot
-    ? (settings.agentDiffConfirmByRepo?.[agentRoot] ?? settings.agentDiffConfirm === true)
-    : settings.agentDiffConfirm === true;
+  const diffConfirmFor = (repoPath: string) =>
+    (repoPath ? settings.agentDiffConfirmByRepo?.[repoPath] : undefined) ?? settings.agentDiffConfirm === true;
+  const agentDiffConfirm = diffConfirmFor(agentRoot);
 
   // stream <-> sessions reference each other's callbacks; bridge via ref.
   const persistRef = useRef<(id: string, revision: number, from: number, turns: QaTurn[]) => Promise<number>>(async () => {
@@ -302,7 +302,7 @@ function AiHubApp() {
   const ensureSessionRef = useRef<(question: string) => Promise<string>>(async () => {
     throw new Error("Session store unavailable");
   });
-  const agentTask = useAgentTask(activeSessionId);
+  const { task: agentTask, interruptedTasks } = useAgentTask(activeSessionId);
   const stream = useAskStream({
     selectedModel,
     fallbackModel,
@@ -364,7 +364,7 @@ function AiHubApp() {
     agent: {
       permission,
       vision: Boolean(selectedModel?.vision),
-      diffConfirm: agentDiffConfirm,
+      diffConfirm: diffConfirmFor,
       alwaysAllow: agentAlwaysAllow,
       webAllow: settings.agentWebAllow || [],
       webTier: settings.agentWebTier || "allowlist",
@@ -422,9 +422,11 @@ function AiHubApp() {
   });
   persistRef.current = sessions.persistTurns;
   ensureSessionRef.current = sessions.ensureSession;
-  const resumeAgentTask = () => {
-    if (agentTask?.status !== "interrupted") return;
-    void stream.send(t("task.resumeMessage"), undefined, { mode: "project", attachments: [], resume: agentTask });
+  const resumeAgentTask = (task: InterruptedTask) => {
+    if (!activeSessionId) return;
+    void stream.send(t("task.resumeMessage"), undefined, {
+      mode: "project", attachments: [], resume: { ...task, sessionId: activeSessionId },
+    });
   };
 
   const answers = useAnswerActions({
@@ -637,7 +639,7 @@ function AiHubApp() {
   const setAttachmentNotice = (slot: DraftSlot, attachmentNotice?: string) => {
     drafts.update(slot, (draft) => ({ ...draft, attachmentNotice }));
   };
-  const attachDroppedFiles = async (paths: string[], slot = drafts.currentSlot()) => {
+  const readAttachmentPaths = async (paths: string[], slot: DraftSlot) => {
     const issues = await addAttachmentPaths(paths, () => slot.value.attachments, (file) => {
       drafts.update(slot, (draft) => ({ ...draft, attachments: [...draft.attachments, file] }));
     }, {
@@ -647,6 +649,8 @@ function AiHubApp() {
     });
     setAttachmentNotice(slot, issues.length ? issues.map(attachmentMessage).join("\n") : undefined);
   };
+  const attachDroppedFiles = (paths: string[], slot = drafts.currentSlot()) =>
+    drafts.loadAttachments(slot, () => readAttachmentPaths(paths, slot));
 
   /** OCR replaces the original chip only if it still exists and the text fits. */
   const ocrAttachment = async (id: string) => {
@@ -685,26 +689,32 @@ function AiHubApp() {
     }
   };
 
-  const addAttachmentFromFile = async () => {
+  const addAttachmentFromFile = () => {
     const slot = drafts.currentSlot();
-    try {
-      const path = await invokePickSourceFile(t("attach.pickTitle"));
-      if (path) await attachDroppedFiles([path], slot);
-    } catch (error) {
-      const message = String(error);
-      if (!message.includes("已取消") && !message.toLowerCase().includes("cancel")) setAttachmentNotice(slot, message);
-    }
+    return drafts.loadAttachments(slot, async () => {
+      try {
+        const path = await invokePickSourceFile(t("attach.pickTitle"));
+        if (path) await readAttachmentPaths([path], slot);
+      } catch (error) {
+        const message = String(error);
+        if (!message.includes("已取消") && !message.toLowerCase().includes("cancel")) setAttachmentNotice(slot, message);
+      }
+    });
   };
 
   // Native clipboard file paths use the same attachment limits and draft ownership as drops.
-  const pasteClipboardFiles = async (slot = drafts.currentSlot()) => {
+  const readClipboardAttachments = async (slot: DraftSlot) => {
     try {
       const paths = await invokeReadClipboardFiles();
-      if (paths.length) await attachDroppedFiles(paths, slot);
+      if (paths.length) await readAttachmentPaths(paths, slot);
       else setAttachmentNotice(slot, t("attach.noFiles"));
     } catch (error) {
       setAttachmentNotice(slot, String(error));
     }
+  };
+  const pasteClipboardFiles = () => {
+    const slot = drafts.currentSlot();
+    return drafts.loadAttachments(slot, () => readClipboardAttachments(slot));
   };
 
 
@@ -833,6 +843,7 @@ function AiHubApp() {
   }
 
   const sendAsk = async () => {
+    if (drafts.currentSlot().pendingAttachments) return;
     const compact = /^\/compact(?:\s+([\s\S]*))?$/.exec(input.trim());
     if (compact) {
       if (!stream.busy) {
@@ -965,18 +976,20 @@ function AiHubApp() {
     return () => document.removeEventListener("mousedown", onDown, true);
   }, [openPop]);
 
-  const fillClipboard = async () => {
+  const fillClipboard = () => {
     const slot = drafts.currentSlot();
-    try {
-      const clip = (await invoke<string>("read_clipboard")).trim();
-      if (clip) {
-        drafts.update(slot, (draft) => ({ ...draft, text: draft.text ? `${draft.text}\n${clip}` : clip }));
-        return;
+    return drafts.loadAttachments(slot, async () => {
+      try {
+        const clip = (await invoke<string>("read_clipboard")).trim();
+        if (clip) {
+          drafts.update(slot, (draft) => ({ ...draft, text: draft.text ? `${draft.text}\n${clip}` : clip }));
+          return;
+        }
+      } catch {
+        // Explorer file copies have no text. Fall through to the file list.
       }
-    } catch {
-      // 剪贴板里没有文本（复制的是文件 / 图片）：按文件再试一次
-    }
-    await pasteClipboardFiles(slot);
+      await readClipboardAttachments(slot);
+    });
   };
 
   /** Restore a persisted session into the current chat. */
@@ -1182,6 +1195,7 @@ function AiHubApp() {
             setInput={setComposerInput}
             inputRef={inputRef}
             busy={stream.busy}
+            loadingAttachments={drafts.currentSlot().pendingAttachments > 0}
             phase={stream.phase}
             suggestion={nextSuggestion}
             onSuggestionPick={(text) => {
@@ -1231,9 +1245,10 @@ function AiHubApp() {
             stopping={stream.stopping}
             onDecideAgent={(decision) => void stream.decideAgent(decision)}
             onContinue={agentTask?.status === "interrupted"
-              ? resumeAgentTask
+              ? () => resumeAgentTask(agentTask)
               : () => void stream.send(t("agent.continuePrompt"))}
             agentTask={agentTask}
+            interruptedTasks={interruptedTasks}
             onResumeTask={resumeAgentTask}
             // 工具栏的片段按钮改成「插入 /」：命令、技能、片段都在同一个面板里。
             onToggleSnippets={() => {

@@ -773,6 +773,7 @@ pub fn run() {
             agent::agent_run,
             agent::agent_run_task,
             agent_task::agent_task_load,
+            agent_task::agent_task_interrupted,
             agent_transcript::agent_session_list,
             agent_transcript::agent_session_search,
             agent::agent_run_session,

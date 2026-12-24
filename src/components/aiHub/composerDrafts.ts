@@ -4,7 +4,7 @@ import type { AskAttachment } from "../../lib/askAttachments";
 export const DRAFT_STORAGE_KEY = "qa-composer-drafts-v1";
 
 export type ComposerDraft = { text: string; attachments: AskAttachment[]; attachmentNotice?: string };
-export type DraftSlot = { key: string; value: ComposerDraft };
+export type DraftSlot = { key: string; value: ComposerDraft; pendingAttachments: number };
 export type DraftSnapshot = { slot: DraftSlot; value: ComposerDraft };
 
 const empty: ComposerDraft = { text: "", attachments: [] };
@@ -40,7 +40,7 @@ export class ComposerDrafts {
   get(key: string): DraftSlot {
     let slot = this.slots.get(key);
     if (!slot) {
-      slot = { key, value: empty };
+      slot = { key, value: empty, pendingAttachments: 0 };
       this.slots.set(key, slot);
     }
     return slot;

@@ -124,7 +124,7 @@ export type AgentRunOptions = {
   /** The selected model accepts images (unlocks operating the computer at 完全权限). */
   vision: boolean;
   /** 编辑档的写入也先看 diff（设置项）。 */
-  diffConfirm: boolean;
+  diffConfirm: (repoPath: string) => boolean;
   /** 跨轮审批记忆（设置项）：`action_kind` 列表。 */
   alwaysAllow: string[];
   /** `web_fetch` 的域名白名单（设置项）；空 = 不下发这个工具。 */
@@ -323,7 +323,8 @@ export function useAskStream(opts: AskStreamOptions) {
   const failedRef = useRef(new WeakMap<DraftSlot, {
     question: string; before: number; mode: AskMode; attachments: AskAttachment[];
     error: string; draft?: DraftSnapshot;
-    resume?: { taskId: string; sessionId: string };
+    resume?: { taskId: string; sessionId: string; workspace: string };
+    plainChat: boolean;
   }>());
   const [, refreshFailed] = useState(0);
   /** Last question + the history snapshot it was sent with, for regenerate. */
@@ -332,6 +333,7 @@ export function useAskStream(opts: AskStreamOptions) {
   const streamIdRef = useRef(0);
   /** Request id of the stream currently in flight, so it can be cancelled. */
   const activeReqRef = useRef<string | null>(null);
+  const activeRepoRef = useRef("");
   /** Set when the user hits stop, including before the backend command is active. */
   const stopRequestedRef = useRef(false);
   /** 当前这一轮的就地收尾函数（send 里定义）：停止看门狗超时后调用。 */
@@ -420,21 +422,31 @@ export function useAskStream(opts: AskStreamOptions) {
 
   /** Attachments of the last dispatched round, so 重新生成 replays the same files. */
   const lastAttachmentsRef = useRef<AskAttachment[]>([]);
+  const lastPlainChatRef = useRef(false);
 
   /** `replay` (regenerate / retry) pins the mode and files of the original question. */
   const send = async (
     rawInput?: string,
     historyOverride?: QaTurn[],
-    replay?: { mode: AskMode; attachments?: AskAttachment[]; draft?: DraftSnapshot; resume?: { taskId: string; sessionId: string } },
+    replay?: {
+      mode: AskMode;
+      attachments?: AskAttachment[];
+      draft?: DraftSnapshot;
+      resume?: { taskId: string; sessionId: string; workspace: string };
+      plainChat?: boolean;
+    },
   ) => {
     if (busyRef.current || confirmingRef.current) return;
     const composer = captureDraft();
+    if (rawInput === undefined && composer.slot.pendingAttachments) return;
     const draft = replay?.draft ?? (rawInput === undefined ? composer : undefined);
     if (!selectedModel) {
       setError(t("noModel"));
       return;
     }
     const resume = replay?.resume;
+    const plainChat = replay?.plainChat === true;
+    const requestRepo = plainChat ? "" : resume?.workspace ?? agent.repoPath;
     const question = (rawInput ?? composer.value.text).trim();
     if (!question) {
       setError(t("emptyInput"));
@@ -449,7 +461,7 @@ export function useAskStream(opts: AskStreamOptions) {
     }
     // A backup for an image round must be able to see the original attachments too.
     const fallbackModel = hasImages && !opts.fallbackModel?.vision ? null : opts.fallbackModel;
-    if (confirmComputer) {
+    if (confirmComputer && !plainChat) {
       confirmingRef.current = true;
       try {
         if (!(await confirmComputer())) return;
@@ -460,9 +472,10 @@ export function useAskStream(opts: AskStreamOptions) {
       if (busyRef.current || latest.captureDraft().slot !== composer.slot ||
           latest.selectedModel?.id !== selectedModel.id || latest.agent.permission !== agent.permission ||
           latest.agent.repoPath !== agent.repoPath) return;
+      if (rawInput === undefined && (composer.slot.pendingAttachments || composer.slot.value !== composer.value)) return;
     }
     // 只读权限没有仓库也能问；会改东西的三档必须落在一个工作区或仓库里
-    if (!resume && agent.permission !== "read" && !agent.repoPath.trim()) {
+    if (!resume && !plainChat && agent.permission !== "read" && !agent.repoPath.trim()) {
       setError(t("agent.noRepo"));
       return;
     }
@@ -479,6 +492,7 @@ export function useAskStream(opts: AskStreamOptions) {
     const reqId = `qa-${Date.now()}-${++streamIdRef.current}-${crypto.randomUUID().slice(0, 8)}`;
     const myGen = streamIdRef.current;
     activeReqRef.current = reqId;
+    activeRepoRef.current = requestRepo;
     stopRequestedRef.current = false;
     // 上一轮的就地收尾如果还挂着，别让它落进这一轮
     forceStopRef.current = null;
@@ -530,6 +544,7 @@ export function useAskStream(opts: AskStreamOptions) {
       lastQuestionRef.current = question;
       lastHistoryRef.current = baseHistory;
       lastAttachmentsRef.current = sentAttachments;
+      lastPlainChatRef.current = plainChat;
       saveSuffix(before, nextTurns.slice(baseHistory.length));
       // The round changed the repo, so the cached workbench context now describes
       // files as they were before the agent touched them.
@@ -545,7 +560,7 @@ export function useAskStream(opts: AskStreamOptions) {
       if (draft) restoreDraft(draft);
       if (failure) {
         failedRef.current.set(composer.slot, {
-          question, before, mode: sentMode, attachments: sentAttachments, error: failure, draft, resume,
+          question, before, mode: sentMode, attachments: sentAttachments, error: failure, draft, resume, plainChat,
         });
       }
     };
@@ -621,7 +636,7 @@ export function useAskStream(opts: AskStreamOptions) {
       const route = routeQuestion({
         question,
         lastMode: lastModeRef.current,
-        override: replay?.mode ?? routeOverride,
+        override: plainChat ? "chat" : replay?.mode ?? routeOverride,
       });
       sentMode = route.mode;
       let summary: ContextSummary = { repos: [], parts: [] };
@@ -633,7 +648,7 @@ export function useAskStream(opts: AskStreamOptions) {
         system = buildSystem(selectedModel, "project", false);
         if (profileSystemRole?.trim()) system += `\n\n[Profile] ${profileSystemRole.trim()}`;
         user = question;
-      } else if (isDailyReport(question) || reviseDaily) {
+      } else if (!plainChat && (isDailyReport(question) || reviseDaily)) {
         setPhase("context");
         const brief = isDailyReport(question)
           ? await collectDailyBrief()
@@ -661,15 +676,17 @@ export function useAskStream(opts: AskStreamOptions) {
       } else {
         lastDailyBriefRef.current = "";
         lastDailyReposRef.current = [];
-        const ctxResult = await getContext(route.mode);
-        summary = ctxResult.summary;
-        ctxTruncated = ctxResult.truncated;
+        const ctxResult = plainChat ? undefined : await getContext(route.mode);
+        if (ctxResult) {
+          summary = ctxResult.summary;
+          ctxTruncated = ctxResult.truncated;
+        }
         const hasProject = summary.parts.length > 0;
         system = buildSystem(selectedModel, route.mode, hasProject);
         if (profileSystemRole?.trim()) {
           system += `\n\n[Profile] ${profileSystemRole.trim()}`;
         }
-        const ctx = ctxResult.text;
+        const ctx = ctxResult?.text;
         user = ctx
           ? `${question}\n\n---\nContext from workbench:\n${ctx}`
           : question;
@@ -911,9 +928,9 @@ export function useAskStream(opts: AskStreamOptions) {
       // A plain-chat round under 只读权限 has no business carrying the tool menu:
       // it invites a file/git round trip the question never asked for.
       const wantTools =
-        !isDaily &&
+        !plainChat && !isDaily &&
         (sentMode === "project" || agent.permission !== "read");
-      const checkpointed = !!resume || (checkpointEnabled && !isDaily);
+      const checkpointed = !plainChat && (!!resume || (checkpointEnabled && !isDaily));
       const active = await readySession(question, composer.slot, () => !settled && streamIdRef.current === myGen);
       if (stoppedEarly() || !active) return;
       if (resume && resume.sessionId !== active.id) throw new Error(t("context.historyChanged"));
@@ -925,17 +942,17 @@ export function useAskStream(opts: AskStreamOptions) {
           system,
           user,
           requestId: reqId,
-          repoPath: agent.repoPath,
-          services: agent.services,
+          repoPath: requestRepo,
+          services: plainChat ? [] : agent.services,
           // 只发内容块历史：后端优先用 `messages`，再带一份 `history` 等于把同一份
           // 上下文序列化两遍（长会话里这份重复是实打实的 IPC 成本）。
           // 图片附件作为 image 块跟在正文后面：文本附件已经拼进 `user`，不重复发
           messages: [buildUserMessage(user, imageAttachmentsOf(sentAttachments))],
-          permission: agent.permission,
+          permission: plainChat ? "read" : agent.permission,
           // The daily notes are already collected: the report needs no repo tools.
           tools: wantTools || !!resume,
           vision: agent.vision,
-          diffConfirm: agent.diffConfirm,
+          diffConfirm: agent.diffConfirm(requestRepo),
           alwaysAllow: agent.alwaysAllow,
           webAllow: agent.webAllow,
           webTier: agent.webTier || "allowlist",
@@ -951,8 +968,8 @@ export function useAskStream(opts: AskStreamOptions) {
           contextTokens: agent.contextTokens,
           resultCap: agent.resultCap,
           anthropicStream: agent.anthropicStream,
-          mcpEnabled: agent.mcpEnabled,
-          mcp: agent.mcp,
+          mcpEnabled: !plainChat && agent.mcpEnabled,
+          mcp: plainChat ? [] : agent.mcp,
           mode: agent.mode ?? "",
       };
       if (checkpointed) {
@@ -962,7 +979,7 @@ export function useAskStream(opts: AskStreamOptions) {
           task: { sessionId: active.id, taskId: resume?.taskId ?? crypto.randomUUID(), resume: !!resume, goal: question },
         });
       } else {
-        await invoke("agent_run_session", { req, context });
+        await invoke("agent_run_session", { req, context, plainChat });
       }
     } catch (e) {
       if (streamIdRef.current === myGen && !settled) {
@@ -1045,6 +1062,7 @@ export function useAskStream(opts: AskStreamOptions) {
     lastQuestionRef.current = "";
     lastHistoryRef.current = [];
     lastAttachmentsRef.current = [];
+    lastPlainChatRef.current = false;
     lastModeRef.current = null;
     lastDailyBriefRef.current = "";
     lastDailyReposRef.current = [];
@@ -1080,6 +1098,7 @@ export function useAskStream(opts: AskStreamOptions) {
     lastQuestionRef.current = lastUser?.content ?? "";
     lastHistoryRef.current = turns.slice(0, -2);
     lastAttachmentsRef.current = [];
+    lastPlainChatRef.current = false;
   }, [setSelectedText]);
 
   /**
@@ -1103,6 +1122,7 @@ export function useAskStream(opts: AskStreamOptions) {
       lastHistoryRef.current =
         verbatim.length >= 2 ? compacted.slice(0, -2) : compacted.filter((t) => t.digest);
       lastAttachmentsRef.current = [];
+      lastPlainChatRef.current = false;
       saveSuffix(startRef.current + compacted.length, []);
       return compacted;
     },
@@ -1114,6 +1134,7 @@ export function useAskStream(opts: AskStreamOptions) {
     send(lastQuestionRef.current, lastHistoryRef.current, {
       mode: lastModeRef.current ?? "chat",
       attachments: lastAttachmentsRef.current,
+      plainChat: lastPlainChatRef.current,
     });
 
   /** Resend the request that failed; `asChat` drops the project context. */
@@ -1125,7 +1146,8 @@ export function useAskStream(opts: AskStreamOptions) {
       mode: asChat ? "chat" : f.mode,
       attachments: f.attachments,
       draft: f.draft,
-      resume: f.resume,
+      resume: asChat ? undefined : f.resume,
+      plainChat: asChat || f.plainChat,
     });
   };
 
@@ -1152,6 +1174,7 @@ export function useAskStream(opts: AskStreamOptions) {
       lastQuestionRef.current = q;
       lastHistoryRef.current = history;
       lastAttachmentsRef.current = [];
+      lastPlainChatRef.current = false;
       lastModeRef.current = null;
       saveSuffix(startRef.current + history.length, nextTurns.slice(history.length));
     } catch (error) { setError(String(error)); }
@@ -1199,6 +1222,7 @@ export function useAskStream(opts: AskStreamOptions) {
         : [];
     if (!id || ids.length === 0) return;
     const kind = agentApproval?.actionKind || "";
+    const requestRepo = activeRepoRef.current;
     try {
       await invoke("agent_decide", {
         requestId: id,
@@ -1210,7 +1234,7 @@ export function useAskStream(opts: AskStreamOptions) {
       // 收下之后再撤卡片：调用失败时卡片要留着，用户才能重试（以前先撤，失败就没得点了）
       setAgentApproval(null);
       // 记住要等后端收下这次决定：被判定失效（回合已结束）就不该写进设置
-      if (decision === "always" && kind) onRememberKind?.(kind, agent.repoPath);
+      if (decision === "always" && kind) onRememberKind?.(kind, requestRepo);
     } catch (e) {
       const message = String(e);
       setError(message);

@@ -673,9 +673,10 @@ fn summarize_repo_sync(repo_path: String) -> GitRepoSummary {
     let branch = git_stdout(&repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])
         .unwrap_or_else(|_| "HEAD".into());
 
-    let dirty_count = git_porcelain_status(&repo_path)
-        .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count() as u32)
-        .unwrap_or(0);
+    let (dirty_count, status_error) = match git_porcelain_status(&repo_path) {
+        Ok(status) => (status.lines().filter(|line| !line.trim().is_empty()).count() as u32, None),
+        Err(error) => (0, Some(error)),
+    };
 
     let (ahead, behind, has_upstream) = match git_stdout(
         &repo_path,
@@ -705,7 +706,7 @@ fn summarize_repo_sync(repo_path: String) -> GitRepoSummary {
         user_name,
         user_email,
         is_git: true,
-        error: None,
+        error: status_error,
     }
 }
 
@@ -3296,6 +3297,13 @@ pub async fn git_log(
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = git_output(&path, &arg_refs)?;
         if !output.status.success() {
+            // An unborn branch has a valid empty history. Other log failures
+            // must reach the caller so partial context is not cached.
+            if git_stdout(&path, &["status", "--porcelain=v2", "--branch", "-uno"])
+                .is_ok_and(|status| status.lines().any(|line| line == "# branch.oid (initial)"))
+            {
+                return Ok(Vec::new());
+            }
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(stderr.trim().to_string());
         }

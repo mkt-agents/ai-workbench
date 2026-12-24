@@ -4479,11 +4479,21 @@ pub(crate) async fn summarize_context(
 pub(crate) async fn agent_run_session(
     app: AppHandle,
     window: tauri::WebviewWindow,
-    req: AgentRunRequest,
+    mut req: AgentRunRequest,
     context: crate::agent_transcript::ContextRef,
+    plain_chat: Option<bool>,
 ) -> Result<(), String> {
     crate::agent_transcript::desktop(&window)?;
-    agent_run_inner(app, req, None, None, false, Some(context)).await
+    let plain_chat = plain_chat.unwrap_or(false);
+    if plain_chat {
+        req.repo_path.clear();
+        req.services.clear();
+        req.permission = "read".into();
+        req.tools = false;
+        req.mcp_enabled = false;
+        req.history.clear();
+    }
+    agent_run_inner(app, req, None, None, false, Some(context), plain_chat).await
 }
 
 #[tauri::command]
@@ -4518,7 +4528,7 @@ pub(crate) async fn agent_session_compact(
 
 #[tauri::command]
 pub async fn agent_run(app: AppHandle, req: AgentRunRequest) -> Result<(), String> {
-    agent_run_inner(app, req, None, None, false, None).await
+    agent_run_inner(app, req, None, None, false, None, false).await
 }
 
 #[tauri::command]
@@ -4553,7 +4563,7 @@ pub(crate) async fn agent_run_task(
     .await
     .map_err(|err| err.to_string())??;
     let Err(error) =
-        agent_run_inner(app.clone(), req, None, Some(&checkpoint), review, context).await
+        agent_run_inner(app.clone(), req, None, Some(&checkpoint), review, context, false).await
     else {
         return Ok(());
     };
@@ -4653,7 +4663,7 @@ pub(crate) async fn agent_run_document(
         evidence: None,
         history,
     };
-    agent_run_inner(app, req, Some(scope), None, false, None).await
+    agent_run_inner(app, req, Some(scope), None, false, None, false).await
 }
 
 pub(crate) async fn agent_run_document_evidence(
@@ -4673,6 +4683,7 @@ pub(crate) async fn agent_run_document_evidence(
         None,
         false,
         None,
+        false,
     )
     .await
 }
@@ -4765,6 +4776,7 @@ async fn agent_run_inner(
     checkpoint: Option<&crate::agent_task::TaskRun>,
     mut review_locked: bool,
     context: Option<crate::agent_transcript::ContextRef>,
+    plain_chat: bool,
 ) -> Result<(), String> {
     let request_id = req.request_id.clone();
     // Checkpoints report their errors only after the interrupted state is saved.
@@ -4778,8 +4790,8 @@ async fn agent_run_inner(
         return Err(cancelled_message());
     }
     let mut conversation = if let Some(context) = context {
-        let checkpoint_only = checkpoint.is_some_and(|task| task.is_resuming());
-        let snapshot = crate::agent_transcript::snapshot(&app, &context, checkpoint_only).await?;
+        let current_only = plain_chat || checkpoint.is_some_and(|task| task.is_resuming());
+        let snapshot = crate::agent_transcript::snapshot(&app, &context, current_only).await?;
         Some(crate::agent_compaction::Conversation::new(
             context, snapshot,
         ))
@@ -4841,7 +4853,7 @@ async fn agent_run_inner(
         tools: req.tools,
         vision: desktop_lease.is_some(),
         // off = 不下发；allowlist 需要非空白名单；open = 放开（仍禁私网）
-        web: web_tier != "off" && (web_tier == "open" || !req.web_allow.is_empty()),
+        web: !plain_chat && web_tier != "off" && (web_tier == "open" || !req.web_allow.is_empty()),
     };
     let mut tools_enabled = req.tools;
     let services = root
@@ -4852,12 +4864,12 @@ async fn agent_run_inner(
     let evidence_only = document_dir
         .as_ref()
         .is_some_and(|doc| doc.evidence.is_some());
-    let mut harness_config = if evidence_only {
+    let mut harness_config = if evidence_only || plain_chat {
         crate::harness_config::HarnessConfig::default()
     } else {
         crate::harness_config::load(root.as_deref())
     };
-    if !evidence_only {
+    if !evidence_only && !plain_chat {
         crate::im_services::apply_shared_skills(&app, root.as_deref(), &mut harness_config)?;
     }
     if document_dir.is_some() {
@@ -4880,7 +4892,7 @@ async fn agent_run_inner(
             .mcp
             .iter()
             .any(|s| crate::reverse_doc::research::key(s).is_some());
-    if !evidence_only && !project_tools {
+    if !evidence_only && !project_tools && !plain_chat {
         let context_bundle =
             crate::agent_context::collect(&harness_config, root.as_deref(), &last_ask);
         if !context_bundle.text.is_empty() {

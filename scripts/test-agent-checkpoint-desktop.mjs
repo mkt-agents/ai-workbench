@@ -26,11 +26,14 @@ const pending = new Set();
 let phase = 'start';
 let phaseCalls = 0;
 let modelFailure;
+let olderResumePrompt;
 let contextRequests = [];
 let summaryMode = "ok";
 let overflowReplies = 0;
 let composerFailure;
 const composerRequests = [];
+const plainChatRequests = [];
+const projectMarker = 'Project-only instruction fixture 5073';
 const rejectedCandidate = 'Candidate: all checks passed (must stay private).';
 const formalConclusion = 'Final: the fixture check passed.';
 function respondWithCandidate(res) {
@@ -47,6 +50,17 @@ const server = createServer(async (req, res) => {
     const tools = (body.tools ?? []).map(t => t.function.name);
     const call = phaseCalls++;
     if (phase === "context") return respondToContext(body, res);
+    if (phase === 'plain-chat') {
+      plainChatRequests.push(body);
+      if (plainChatRequests.length === 1) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Intentional project failure' } }));
+      } else {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: 'Plain chat retry succeeded.' }, finish_reason: 'stop' }] }));
+      }
+      return;
+    }
     if (phase === 'composer') {
       composerRequests.push(body);
       if (composerRequests.length === 1) {
@@ -76,6 +90,9 @@ const server = createServer(async (req, res) => {
     } else if (phase === 'read-only') {
       assert(!tools.includes('write_file'));
       if (call === 0) calls = [tool('write_file', { path: 'read-only.txt', content: 'must not exist' })];
+    } else if (phase === 'older-resume') {
+      assert(!tools.includes('write_file'));
+      if (call === 0) olderResumePrompt = String(body.messages.at(-1)?.content);
     } else if (phase === 'resume') {
       if (call === 0) {
         assert(!tools.includes('write_file'));
@@ -357,6 +374,7 @@ async function launch() {
   const hub = await tab('#/ai-hub');
   await installIpcFallback(hub);
   await until(() => hub.evaluate('Boolean(window.__TAURI_INTERNALS__?.invoke)'), 'Tianji IPC');
+  await hub.evaluate(`import('/src/core/store.ts').then(({ useGlobalStore }) => useGlobalStore.getState().setSettings({ aiHubSuggest: false }))`);
   return hub;
 }
 const invoke = (hub, command, args = {}) => hub.evaluate(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`);
@@ -570,10 +588,15 @@ async function checkComposer(hub) {
   })`);
   await until(() => hub.evaluate('Boolean(window.releaseComposerDoc)'), 'mixed drop reached delayed document reader');
   assert.deepEqual(await attachments(), ['picture.png']);
+  assert.equal(await hub.evaluate('document.querySelector(".qa-send-btn").disabled'), true);
+  await hub.evaluate(`document.querySelector('.ai-hub-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+  assert.equal(await text(), 'First composer draft');
+  assert.equal(composerRequests.length, 0);
   await openHistorySession(hub, titles[1]);
   await until(async () => (await text()) === '', 'composer session B opened with an empty draft');
   await fill('Second composer draft');
   await until(async () => (await stored(ids[1])) === 'Second composer draft', 'draft B stored to its session');
+  assert.equal(await hub.evaluate('document.querySelector(".qa-send-btn").disabled'), false);
   await hub.evaluate('window.releaseComposerDoc()');
   await openHistorySession(hub, titles[0]);
   await until(async () => (await text()) === 'First composer draft', 'restored composer session A');
@@ -623,6 +646,51 @@ async function checkComposer(hub) {
   assert.deepEqual(await attachments(), []);
   assert(await hub.evaluate('Boolean(document.querySelector(".qa-session-draft"))'));
   console.log('Desktop composer: isolated drafts, mixed drop, delayed attachment, vision switch, failure/retry and restart passed');
+
+  phase = 'plain-chat';
+  const projectId = 'smoke-' + randomUUID();
+  const projectTitle = 'Plain chat project fixture';
+  const updatedAt = new Date().toISOString();
+  await writeFile(join(workspace, 'AGENTS.md'), projectMarker + '\n');
+  await invoke(hub, 'agent_session_save', {
+    id: projectId, title: projectTitle, updatedAt, create: true,
+    scope: { root: workspace, focus: [workspace], track: 'code' },
+  });
+  await hub.evaluate(`import('/src/core/store.ts').then(({ useGlobalStore }) => {
+    useGlobalStore.setState({ aiModels: ${JSON.stringify([model])}, invokeReadDocumentFile: async () => 'Explicit attachment fixture' });
+    const state = useGlobalStore.getState();
+    state.setSettings({ agentWebTier: 'open', agentWebSearchProvider: 'brave', agentWebSearchKey: 'fixture-key' });
+    return state.loadAiHubSessions();
+  })`);
+  await openHistorySession(hub, projectTitle);
+  await until(async () => (await activeRow())?.includes(projectTitle), 'project session opened');
+  await click(hub, '.qa-track-btn:nth-child(1)');
+  await until(() => hub.evaluate('document.querySelector(".qa-track-btn:nth-child(1)")?.getAttribute("aria-pressed") === "true"'), 'Code selected for the checkpoint request');
+  const question = '请概述工作区的代码改动';
+  await fill(question);
+  await hub.evaluate(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', {
+    event: 'tauri://drag-drop', payload: { paths: ${JSON.stringify([join(base, "retry.docx")])}, position: { x: 0, y: 0 } }
+  })`);
+  await until(async () => (await attachments()).includes('retry.docx'), 'project retry attachment ready');
+  await click(hub, '.qa-send-btn');
+  const failedProject = await until(async () => {
+    const checkpoint = await invoke(hub, 'agent_task_load', { sessionId: projectId });
+    return checkpoint?.status === 'interrupted' && checkpoint;
+  }, 'original project request saved as interrupted');
+  await click(hub, '.qa-error-actions button:nth-child(2)');
+  await until(() => hub.evaluate('document.querySelector(".qa-thread")?.textContent.includes("Plain chat retry succeeded.")'), 'plain chat retry answered');
+  assert.equal(plainChatRequests.length, 2);
+  const [project, plain] = plainChatRequests;
+  assert(JSON.stringify(project.messages).includes(projectMarker));
+  assert(project.tools?.length);
+  assert(!JSON.stringify(plain.messages).includes(projectMarker));
+  assert.equal(plain.tools?.length ?? 0, 0);
+  assert.equal(plain.messages.filter(message => message.role === 'user').length, 1);
+  assert(String(plain.messages.at(-1).content).startsWith(question));
+  assert(String(plain.messages.at(-1).content).includes('Explicit attachment fixture'));
+  assert.equal((await invoke(hub, 'agent_task_load', { sessionId: projectId })).taskId, failedProject.taskId);
+  assert.deepEqual((await invoke(hub, 'agent_task_interrupted', { sessionId: projectId })).map(task => task.taskId), [failedProject.taskId]);
+  console.log('Desktop plain chat retry: preserved user input and skipped automatic project context, tools and checkpoints');
   return hub;
 }
 async function checkCheckpoints(hub) {
@@ -758,6 +826,21 @@ async function checkCheckpoints(hub) {
     assert.equal(phaseCalls, expectedCalls);
     assert.match(await checkCompletionEvents(hub, concluded), answer);
   }
+  const oldTask = taskId + '-repeated-failure';
+  await until(() => hub.evaluate('Boolean(document.querySelector(".qa-task-history .qa-task-resume")) || Boolean(document.querySelector(".qa-task-card button[aria-controls]"))'), 'checkpoint disclosure available');
+  if (!await hub.evaluate('Boolean(document.querySelector(".qa-task-history .qa-task-resume"))')) await click(hub, taskDisclosure);
+  await until(() => hub.evaluate('Boolean(document.querySelector(".qa-task-history .qa-task-resume"))'), 'older interrupted task visible in Work');
+  phase = 'older-resume';
+  phaseCalls = 0;
+  await click(hub, '.qa-task-history .qa-task-resume');
+  const resumed = await until(async () => {
+    const task = await getTask(hub);
+    return task?.taskId === oldTask && task.requestId !== 'repeated-failure-' + id && task.status === 'interrupted' && task;
+  }, 'older task resumed under read-only permissions and paused for verification');
+  assert.match(olderResumePrompt, /Checkpoint smoke goal/);
+  assert(olderResumePrompt.includes('exit /b 7'));
+  assert.equal(resumed.goal, 'Checkpoint smoke goal');
+  console.log('Desktop Work track: older checkpoint resumed with original goal and journal');
   return hub;
 }
 
