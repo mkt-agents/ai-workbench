@@ -192,6 +192,20 @@ pub(crate) struct CommandResult {
     pub exit_code: i32,
 }
 
+#[derive(Debug)]
+pub(crate) enum CommandError {
+    NotStarted(String),
+    OutcomeUnknown(String),
+}
+
+pub(crate) fn command_text(args: &Value) -> Result<&str, &'static str> {
+    args.get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .ok_or("命令为空")
+}
+
 #[cfg(test)]
 pub(crate) fn run_command(cwd: &Path, args: &Value, request_id: &str) -> Result<String, String> {
     run_command_result(cwd, args, request_id).map(|output| output.text)
@@ -202,23 +216,30 @@ pub(crate) fn run_command_result(
     args: &Value,
     request_id: &str,
 ) -> Result<CommandResult, String> {
-    let command = arg_str(args, "command");
-    if command.is_empty() {
-        return Err("命令为空".into());
-    }
-    if command_blocked(&command) {
-        return Err("这条命令被拒绝".into());
+    run_command_tracked(cwd, args, request_id).map_err(|error| match error {
+        CommandError::NotStarted(detail) | CommandError::OutcomeUnknown(detail) => detail,
+    })
+}
+
+pub(crate) fn run_command_tracked(
+    cwd: &Path,
+    args: &Value,
+    request_id: &str,
+) -> Result<CommandResult, CommandError> {
+    let command = command_text(args).map_err(|e| CommandError::NotStarted(e.into()))?;
+    if command_blocked(command) {
+        return Err(CommandError::NotStarted("这条命令被拒绝".into()));
     }
     let shell = Shell::parse(&arg_str(args, "shell"));
     let limit = args
         .get("timeout_secs")
         .and_then(|v| v.as_u64())
-        .unwrap_or_else(|| default_timeout(&command))
+        .unwrap_or_else(|| default_timeout(command))
         .clamp(1, TIMEOUT_MAX);
     // A credential dialog needs a real window. Hiding it makes push sit until the timeout.
-    let mut cmd = build(shell, &command, cwd, !git_network_command(&command));
+    let mut cmd = build(shell, command, cwd, !git_network_command(command));
     // Commit-page push injects the Windows system proxy; a bare git push here would not.
-    if git_network_command(&command) {
+    if git_network_command(command) {
         if let Some((http_proxy, https_proxy)) =
             crate::git_commands::git_proxy_env(&cwd.to_string_lossy())
         {
@@ -229,7 +250,10 @@ pub(crate) fn run_command_result(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    if is_cancelled(request_id) {
+        return Err(CommandError::NotStarted(cancelled_message()));
+    }
+    let mut child = cmd.spawn().map_err(|e| CommandError::NotStarted(e.to_string()))?;
     let read_all = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -254,23 +278,29 @@ pub(crate) fn run_command_result(
     let started = Instant::now();
     let code = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(Some(status)) => {
+                // A signal on Unix or an exception NTSTATUS on Windows is not a normal exit.
+                let code = status.code().filter(|&code| {
+                    !cfg!(windows) || !(0xC000_0000..=0xC000_FFFF).contains(&(code as u32))
+                });
+                break code;
+            }
             Ok(None) => {
                 if is_cancelled(request_id) {
                     kill_tree(&mut child);
                     let _ = (out_handle.join(), err_handle.join());
-                    return Err(cancelled_message());
+                    return Err(CommandError::OutcomeUnknown(cancelled_message()));
                 }
                 if started.elapsed() > Duration::from_secs(limit) {
                     kill_tree(&mut child);
                     let _ = (out_handle.join(), err_handle.join());
-                    return Err(format!(
+                    return Err(CommandError::OutcomeUnknown(format!(
                         "命令超过 {limit} 秒，已停止。长时间运行的服务请改用 start_process。"
-                    ));
+                    )));
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(CommandError::OutcomeUnknown(e.to_string())),
         }
     };
     let mut text = decode_output(&out_handle.join().unwrap_or_default());
@@ -281,6 +311,12 @@ pub(crate) fn run_command_result(
         }
         text.push_str(&err);
     }
+    let Some(code) = code else {
+        return Err(CommandError::OutcomeUnknown(format!(
+            "命令异常退出，执行结果需核对。{}",
+            clip_head_tail(&text, CMD_CAP),
+        )));
+    };
     if text.trim().is_empty() {
         text = format!("exit {code}");
     } else if code != 0 {
@@ -480,6 +516,22 @@ mod tests {
         assert_eq!(decode_output(&gbk), "中文");
     }
 
+    #[test]
+    fn invalid_command_arguments_never_start_a_process() {
+        let dir = std::env::temp_dir();
+        for args in [json!({}), json!({"command": 42}), json!({"command": "  	"})] {
+            assert!(matches!(
+                run_command_tracked(&dir, &args, "t-proc-invalid"),
+                Err(CommandError::NotStarted(_))
+            ));
+        }
+        let missing = dir.join("invalid\0cwd");
+        assert!(matches!(
+            run_command_tracked(&missing, &json!({"command": "echo fixture"}), "t-proc-invalid"),
+            Err(CommandError::NotStarted(_))
+        ));
+    }
+
     #[cfg(windows)]
     #[test]
     fn powershell_and_cmd_run_in_cwd() {
@@ -495,12 +547,12 @@ mod tests {
         assert!(ps.contains("x y") && ps.contains("中"), "{ps}");
         let fail = run_command(&dir, &json!({ "command": "exit 3" }), "t-proc").unwrap();
         assert!(fail.starts_with("exit 3"), "{fail}");
-        let slow = run_command(
+        let slow = run_command_tracked(
             &dir,
             &json!({ "command": "ping -n 5 127.0.0.1", "timeout_secs": 1 }),
             "t-proc",
         );
-        assert!(slow.unwrap_err().contains("start_process"));
+        assert!(matches!(slow, Err(CommandError::OutcomeUnknown(detail)) if detail.contains("start_process")));
     }
 
     #[cfg(windows)]

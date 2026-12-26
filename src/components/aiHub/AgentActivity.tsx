@@ -336,13 +336,15 @@ export function AgentApprovalBar({
   const { t } = useTranslation("aihub");
   const left = useDeadlineLeft(approval.deadlineAt);
   const { body, note } = splitSummary(approval.summary);
-  const waitsOnCard = approval.kind === "question" || approval.kind === "plan";
+  const waitsOnCard = approval.kind === "question" || approval.kind === "plan" || approval.kind === "task_review";
   return (
     <div className="qa-approve-dock" role="alert">
       <div className="qa-approve-dock-head">
         <ShieldAlert size={12} className="qa-approve-dock-icon" aria-hidden />
         <span className="qa-approve-dock-title">
-          {approval.kind === "plan"
+          {approval.kind === "task_review"
+            ? t("agent.taskReviewTitle")
+            : approval.kind === "plan"
             ? t("agent.planApproveTitle")
             : approval.kind === "question"
               ? t("agent.askTitle")
@@ -412,6 +414,7 @@ export function AgentApprovalCard({
   };
   const isPlan = approval.kind === "plan";
   const isQuestion = approval.kind === "question";
+  const isTaskReview = approval.kind === "task_review";
   const options = approval.options || [];
   const patches: AgentApprovalPatch[] | null =
     approval.patches && approval.patches.length > 1 ? approval.patches : null;
@@ -439,29 +442,34 @@ export function AgentApprovalCard({
     onDecide(decision, freeText.trim() || undefined);
   };
 
-  if (isPlan) {
+  if (isPlan || isTaskReview) {
+    const title = t(isTaskReview ? "agent.taskReviewTitle" : "agent.planApproveTitle");
     return (
-      <div className="qa-agent-approve is-question" role="group" aria-label={t("agent.planApproveTitle")}>
+      <div className="qa-agent-approve is-question" data-approval-kind={approval.kind} role="group" aria-label={title}>
         <div className="qa-agent-approve-title">
           <ShieldAlert size={12} className="qa-agent-approve-icon" aria-hidden />
-          <span className="qa-agent-approve-title-text">{t("agent.planApproveTitle")}</span>
+          <span className="qa-agent-approve-title-text">{title}</span>
         </div>
-        <div className="qa-agent-approve-question">{titleBody || approval.preview}</div>
+        <div className="qa-agent-approve-question">
+          {isTaskReview ? t("agent.taskReviewDescription") : titleBody || approval.preview}
+        </div>
         {approval.preview && approval.preview !== titleBody && (
           <DetailBlock text={approval.preview} />
         )}
-        <input
-          className="qa-agent-ask-input"
-          value={freeText}
-          onChange={(e) => setFreeText(e.target.value)}
-          placeholder={t("agent.planFeedbackPlaceholder")}
-        />
+        {!isTaskReview && (
+          <input
+            className="qa-agent-ask-input"
+            value={freeText}
+            onChange={(e) => setFreeText(e.target.value)}
+            placeholder={t("agent.planFeedbackPlaceholder")}
+          />
+        )}
         <div className="qa-agent-approve-actions">
           <button type="button" className="qa-agent-allow" onClick={() => submitPlan("once")}>
-            {t("agent.planApprove")}
+            {t(isTaskReview ? "agent.taskReviewConfirm" : "agent.planApprove")}
           </button>
           <button type="button" className="qa-agent-deny" onClick={() => submitPlan("deny")}>
-            {t("agent.planRevise")}
+            {t(isTaskReview ? "agent.taskReviewDefer" : "agent.planRevise")}
           </button>
         </div>
         <div className="qa-agent-approve-foot">

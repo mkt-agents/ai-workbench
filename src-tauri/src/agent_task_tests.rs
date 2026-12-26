@@ -217,6 +217,144 @@ fn record_check(conn: &Connection, request: &str, code: i32) {
     .unwrap();
 }
 
+#[test]
+fn resume_repairs_only_legacy_empty_commands() {
+    let dir = temp_workspace("legacy-empty-command");
+    let conn = Connection::open_in_memory().unwrap();
+    changed_task(&conn, &dir.0.to_string_lossy());
+    let record = |name, summary, paths: &[String], detail| {
+        let id = begin_action(&conn, "t", "r1", name, summary, paths, false).unwrap();
+        finish_action(&conn, "t", "r1", id, None, None, Some(detail)).unwrap();
+    };
+    record("run_command", "", &[], "命令为空");
+    record("run_command", "git push", &[], "命令超过 60 秒，已停止");
+    record("start_process", "", &[], "命令为空");
+    record("run_command", "", &[dir.0.join("file").to_string_lossy().into_owned()], "命令为空");
+    record("run_command", "", &[], "other error");
+    record_check(&conn, "r1", 0);
+    finish_task(&conn, "t", "r1", "completed").unwrap();
+    let interrupted = load(&conn, "s").unwrap().unwrap();
+    assert_eq!(interrupted.reason.as_deref(), Some("review_required"));
+    assert!(interrupted.needs_review);
+    assert_eq!(interrupted.verification.status, "passed");
+
+    let resumed = start(&conn, &TaskRequest::resume("s", "t"), "r2", "", "", &[]).unwrap();
+    assert_eq!(resumed.actions[1].status, "failed");
+    assert!(resumed.actions[2..6].iter().all(|action| action.status == "uncertain"));
+    assert!(resumed.needs_review);
+    assert_eq!(resumed.verification.status, "passed");
+}
+
+fn waiting_for_review(conn: &Connection, workspace: &str, verification_code: i32) {
+    changed_task(conn, workspace);
+    let action = begin_action(conn, "t", "r1", "run_command", "existing action", &[], false).unwrap();
+    finish_action(conn, "t", "r1", action, None, None, Some("outcome unknown")).unwrap();
+    record_check(conn, "r1", verification_code);
+    finish_task(conn, "t", "r1", "completed").unwrap();
+    let resumed = start(conn, &TaskRequest::resume("s", "t"), "r2", "", "", &[]).unwrap();
+    assert!(resumed.needs_review);
+    conn.execute("UPDATE agent_tasks SET status = 'waiting_approval' WHERE task_id = 't'", []).unwrap();
+}
+
+#[test]
+fn review_confirmation_checks_the_workspace_again() {
+    let dir = temp_workspace("review-changed");
+    let conn = Connection::open_in_memory().unwrap();
+    waiting_for_review(&conn, &dir.0.to_string_lossy(), 0);
+    std::fs::write(dir.0.join("external.txt"), "changed during confirmation").unwrap();
+
+    let (outcome, view) = complete_review(&conn, "t", "r2", "completed").unwrap();
+    assert_eq!(outcome, ReviewCompletion::WorkspaceChanged);
+    assert_eq!(view.status, "interrupted");
+    assert_eq!(view.reason.as_deref(), Some("review_workspace_changed"));
+    assert!(view.needs_review);
+    assert_eq!(view.actions[1].status, "uncertain");
+    assert_eq!(view.verification.status, "stale");
+}
+
+#[test]
+fn review_confirmation_saves_review_and_terminal_state_together() {
+    let dir = temp_workspace("review-atomic");
+    let conn = Connection::open_in_memory().unwrap();
+    waiting_for_review(&conn, &dir.0.to_string_lossy(), 0);
+    conn.execute_batch(
+        "CREATE TRIGGER fail_end BEFORE UPDATE OF status ON agent_tasks WHEN NEW.status = 'ended'
+         BEGIN SELECT RAISE(ABORT, 'disk failure'); END;",
+    ).unwrap();
+    assert!(complete_review(&conn, "t", "r2", "completed").is_err());
+    let unchanged = load(&conn, "s").unwrap().unwrap();
+    assert_eq!(unchanged.status, "waiting_approval");
+    assert!(unchanged.needs_review);
+    assert_eq!(unchanged.actions[1].status, "uncertain");
+
+    conn.execute_batch("DROP TRIGGER fail_end").unwrap();
+    let (outcome, view) = complete_review(&conn, "t", "r2", "completed").unwrap();
+    assert_eq!(outcome, ReviewCompletion::Completed);
+    assert_eq!(view.status, "ended");
+    assert!(!view.needs_review);
+    assert_eq!(view.actions[1].status, "reviewed");
+    assert_eq!(view.verification.status, "passed");
+}
+
+#[test]
+fn review_confirmation_does_not_override_failed_verification() {
+    use crate::agent_verify::GateDecision;
+    let dir = temp_workspace("review-failed-verification");
+    let conn = Connection::open_in_memory().unwrap();
+    waiting_for_review(&conn, &dir.0.to_string_lossy(), 7);
+
+    let (outcome, view) = complete_review(&conn, "t", "r2", "completed").unwrap();
+    assert_eq!(outcome, ReviewCompletion::VerificationRequired("failed".into()));
+    assert_eq!(view.status, "interrupted");
+    assert_eq!(view.reason.as_deref(), Some("verification_failed"));
+    assert!(!view.needs_review);
+    assert_eq!(view.actions[1].status, "reviewed");
+    assert_eq!(view.verification.exit_code, Some(7));
+
+    let resumed = start(&conn, &TaskRequest::resume("s", "t"), "r3", "", "", &[]).unwrap();
+    assert!(!resumed.needs_review);
+    let (completion, view) = complete_candidate(&conn, "t", "r3", 0, true, "completed").unwrap();
+    assert!(!completion.evidence.mutated);
+    assert_eq!(completion.decision, GateDecision::Nudge { repair: true });
+    assert_eq!(view.status, "running");
+    record_check(&conn, "r3", 0);
+    let (completion, view) = complete_candidate(&conn, "t", "r3", 1, true, "completed").unwrap();
+    assert_eq!(completion.decision, GateDecision::Pass);
+    assert_eq!(view.status, "ended");
+}
+
+#[test]
+fn a_workspace_change_before_resume_still_needs_verification_after_plan_approval() {
+    use crate::agent_verify::GateDecision;
+    let dir = temp_workspace("review-before-resume");
+    let conn = Connection::open_in_memory().unwrap();
+    changed_task(&conn, &dir.0.to_string_lossy());
+    recover(&conn).unwrap();
+    std::fs::write(dir.0.join("external.txt"), "edited before resume").unwrap();
+
+    let resumed = start(&conn, &TaskRequest::resume("s", "t"), "r2", "", "", &[]).unwrap();
+    assert!(resumed.needs_review);
+    approve_review(&conn, "t", "r2").unwrap();
+    record_check(&conn, "r2", 7);
+    let (completion, view) = complete_candidate(&conn, "t", "r2", 0, true, "completed").unwrap();
+    assert!(!completion.evidence.mutated);
+    assert_eq!(completion.decision, GateDecision::Nudge { repair: true });
+    assert_eq!(view.status, "running");
+}
+
+#[test]
+fn review_confirmation_distinguishes_interruption_from_completion() {
+    let dir = temp_workspace("review-tools-unavailable");
+    let conn = Connection::open_in_memory().unwrap();
+    waiting_for_review(&conn, &dir.0.to_string_lossy(), 0);
+
+    let (outcome, view) = complete_review(&conn, "t", "r2", "tools_unavailable").unwrap();
+    assert_eq!(outcome, ReviewCompletion::Interrupted("tools_unavailable".into()));
+    assert_eq!(view.status, "interrupted");
+    assert_eq!(view.reason.as_deref(), Some("tools_unavailable"));
+    assert!(!view.needs_review);
+}
+
 fn changed_task(conn: &Connection, workspace: &str) {
     init(conn).unwrap();
     start(

@@ -92,11 +92,12 @@ export default function AiHubHeader(props: Props) {
             </button>
           </div>
         )}
-        {mode === "tools" && busy && agentApproval && (agentApproval.kind === "question" || agentApproval.kind === "plan") && (
+        {mode === "tools" && busy && agentApproval && agentApproval.kind && agentApproval.kind !== "approval" && (
           <div className="qa-busy-pill is-approval" role="status">
             <Loader2 size={11} className="spin" />
             <span>
-              {agentApproval.kind === "plan" ? t("agent.planApproveTitle") : t("agent.askTitle")}
+              {agentApproval.kind === "task_review" ? t("agent.taskReviewTitle")
+                : agentApproval.kind === "plan" ? t("agent.planApproveTitle") : t("agent.askTitle")}
             </span>
           </div>
         )}

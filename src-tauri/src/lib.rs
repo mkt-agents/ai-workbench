@@ -243,6 +243,15 @@ pub fn run() {
         .manage(im_runtime::ImRuntimeState::new())
         .setup(|app| {
             let data_dir = app.path().app_data_dir().expect("failed to get app data dir");
+            // Windows resolves the roaming known folder independently of APPDATA.
+            #[cfg(debug_assertions)]
+            let data_dir = if app.config().identifier == "com.ai-workbench.checkpoint-test" {
+                std::env::var_os("AI_WORKBENCH_CHECKPOINT_TEST_DATA_DIR")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or(data_dir)
+            } else {
+                data_dir
+            };
             fs::create_dir_all(&data_dir).expect("failed to create app data dir");
             let db_path = data_dir.join("ai-workbench.db");
 

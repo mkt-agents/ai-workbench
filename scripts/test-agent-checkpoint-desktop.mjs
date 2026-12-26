@@ -36,6 +36,7 @@ const plainChatRequests = [];
 const projectMarker = 'Project-only instruction fixture 5073';
 const rejectedCandidate = 'Candidate: all checks passed (must stay private).';
 const formalConclusion = 'Final: the fixture check passed.';
+const reviewConclusion = 'The existing file was inspected. No further action is needed.';
 function respondWithCandidate(res) {
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   const packet = JSON.stringify({ choices: [{ index: 0, delta: { content: rejectedCandidate }, finish_reason: 'stop' }] });
@@ -93,6 +94,36 @@ const server = createServer(async (req, res) => {
     } else if (phase === 'older-resume') {
       assert(!tools.includes('write_file'));
       if (call === 0) olderResumePrompt = String(body.messages.at(-1)?.content);
+    } else if (phase === 'invalid-command') {
+      if (call === 0) {
+        calls = [tool('write_file', { path: 'sample.txt', content: 'verified change\n' })];
+      } else if (call === 1) {
+        calls = [tool('run_command', { command: 'type sample.txt', verification: true })];
+      } else if (call === 2) {
+        calls = [{}, { command: 42 }, { command: ' \t ' }].map((args, index) => ({
+          ...tool('run_command', args), id: 'invalid-command-' + index,
+        }));
+      } else {
+        const errors = body.messages.filter(m => m.role === 'tool' && String(m.content).includes('提供非空字符串'));
+        assert.equal(errors.length, 3);
+        content = formalConclusion;
+      }
+    } else if (phase === 'uncertain-command') {
+      if (call === 0) {
+        calls = [tool('run_command', { command: 'ping -n 5 127.0.0.1', timeout_secs: 1 })];
+      } else if (call === 1) {
+        calls = [tool('run_command', { command: 'type sample.txt', verification: true })];
+      } else {
+        content = reviewConclusion;
+      }
+    } else if (phase === 'review-result') {
+      assert(!tools.includes('write_file') && !tools.includes('run_command'));
+      if (call === 0) {
+        calls = [tool('read_file', { path: 'sample.txt' })];
+      } else {
+        assert(body.messages.some(m => m.role === 'tool' && String(m.content).includes('verified change')));
+        content = reviewConclusion;
+      }
     } else if (phase === 'resume') {
       if (call === 0) {
         assert(!tools.includes('write_file'));
@@ -361,8 +392,14 @@ let app;
 async function launch() {
   app = spawn(exe, [], {
     windowsHide: true,
-    env: { ...process.env, APPDATA: join(base, 'roaming'), WEBVIEW2_USER_DATA_FOLDER: join(base, 'webview2'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${ports.cdp}` },
-    stdio: 'ignore',
+    env: {
+      ...process.env,
+      APPDATA: join(base, 'roaming'),
+      AI_WORKBENCH_CHECKPOINT_TEST_DATA_DIR: join(base, 'app-data'),
+      WEBVIEW2_USER_DATA_FOLDER: join(base, 'webview2'),
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${ports.cdp}`,
+    },
+    stdio: 'inherit',
   });
   console.log('Started isolated fixture process', app.pid);
   const main = await tab('/');
@@ -764,8 +801,7 @@ async function checkCheckpoints(hub) {
   await assert.rejects(access(join(workspace, 'guarded.txt')));
   await startTask(hub, taskId, `duplicate-${id}`);
   await until(async () => /TASK_ALREADY_RUNNING/.test(await hub.evaluate('window.fixtureOutcome')), 'duplicate-start rejection');
-  await click(hub, '.qa-agent-approve.is-question .qa-agent-ask-opt');
-  await click(hub, '.qa-agent-approve.is-question .qa-agent-allow');
+  await click(hub, '[data-approval-kind=plan] .qa-agent-allow');
   await until(async () => (await getTask(hub))?.status === 'waiting_approval', 'fresh command approval');
   await click(hub, '.qa-agent-approve:not(.is-question) .qa-agent-allow');
   await until(() => badge(hub, 'failed'), 'failed verification rendered');
@@ -833,6 +869,7 @@ async function checkCheckpoints(hub) {
   phase = 'older-resume';
   phaseCalls = 0;
   await click(hub, '.qa-task-history .qa-task-resume');
+  await click(hub, '[data-approval-kind=task_review] .qa-agent-allow');
   const resumed = await until(async () => {
     const task = await getTask(hub);
     return task?.taskId === oldTask && task.requestId !== 'repeated-failure-' + id && task.status === 'interrupted' && task;
@@ -840,7 +877,64 @@ async function checkCheckpoints(hub) {
   assert.match(olderResumePrompt, /Checkpoint smoke goal/);
   assert(olderResumePrompt.includes('exit /b 7'));
   assert.equal(resumed.goal, 'Checkpoint smoke goal');
+  assert.equal(resumed.reason, 'verification_stale');
   console.log('Desktop Work track: older checkpoint resumed with original goal and journal');
+
+  phase = 'invalid-command';
+  phaseCalls = 0;
+  const invalidTask = taskId + '-invalid-command';
+  await startTask(hub, invalidTask, 'invalid-command-' + id, 'full');
+  const checked = await until(async () => {
+    const task = await getTask(hub);
+    return task?.taskId === invalidTask && task.status === 'ended' && task;
+  }, 'invalid commands do not interrupt a verified task');
+  assert.equal(checked.verification.status, 'passed');
+  assert.deepEqual(checked.actions.map(action => action.name), ['write_file', 'run_command']);
+  assert.equal(await checkCompletionEvents(hub, checked), formalConclusion);
+
+  phase = 'uncertain-command';
+  phaseCalls = 0;
+  const reviewTask = taskId + '-uncertain-command';
+  await startTask(hub, reviewTask, 'uncertain-command-' + id, 'full');
+  const needsReview = await until(async () => {
+    const task = await getTask(hub);
+    return task?.taskId === reviewTask && task.status === 'interrupted' && task;
+  }, 'a command started before timing out still needs review');
+  assert.equal(needsReview.reason, 'review_required');
+  assert.equal(needsReview.verification.status, 'passed');
+  assert.deepEqual(needsReview.actions.map(action => action.status), ['uncertain', 'done']);
+
+  const reviewCard = '[data-approval-kind=task_review]';
+  let previousRequest = needsReview.requestId;
+  for (const decision of ['deny', 'allow']) {
+    phase = 'review-result';
+    phaseCalls = 0;
+    await click(hub, '.qa-task-header .qa-task-resume');
+    const waiting = await until(async () => {
+      const task = await getTask(hub);
+      return task?.taskId === reviewTask && task.status === 'waiting_approval' && task;
+    }, 'host confirmation after a read-only conclusion');
+    assert.notEqual(waiting.requestId, previousRequest);
+    previousRequest = waiting.requestId;
+    await until(() => hub.evaluate('document.querySelector(' + JSON.stringify(reviewCard) + ')?.textContent.includes(' + JSON.stringify(reviewConclusion) + ')'), 'review result preview');
+    const beforeDecision = await hub.evaluate('window.checkpointEvents');
+    assert(!beforeDecision.some(event => event.id === waiting.requestId && event.event === 'generate-text-chunk'));
+    await click(hub, reviewCard + ' .qa-agent-' + decision);
+    const expected = decision === 'deny' ? 'interrupted' : 'ended';
+    const reviewed = await until(async () => {
+      const task = await getTask(hub);
+      return task?.requestId === waiting.requestId && task.status === expected && task;
+    }, 'persisted review decision');
+    const allowed = decision === 'allow';
+    assert.equal(reviewed.reason, allowed ? 'completed' : 'review_declined');
+    assert.equal(reviewed.needsReview, !allowed);
+    assert.equal(reviewed.verification.status, 'passed');
+    assert.deepEqual(reviewed.actions.map(action => action.status), [allowed ? 'reviewed' : 'uncertain', 'done']);
+    const reply = await checkCompletionEvents(hub, reviewed);
+    assert(allowed ? reply === reviewConclusion : reply.includes('核对结果尚未确认'));
+    assert.equal(phaseCalls, 2, 'confirming existing results must not start another model round');
+  }
+  console.log('Desktop command validation, review deferral, and read-only confirmation passed');
   return hub;
 }
 

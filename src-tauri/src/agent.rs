@@ -1685,6 +1685,62 @@ async fn wait_with_task(
     result
 }
 
+/// Final confirmation of a read-only review. It cannot reopen the tool gate or run Stop hooks.
+async fn confirm_review_completion(
+    app: &AppHandle,
+    request_id: &str,
+    task: &crate::agent_task::TaskRun,
+    candidate: &str,
+) -> Result<String, String> {
+    use crate::agent_task::ReviewCompletion;
+
+    const TOOL: &str = "task_review";
+    const CALL_ID: &str = "host:task-review-completion";
+    task.approval()?;
+    let waiter = register_waiter(request_id, CALL_ID)?;
+    emit_approval_ex(
+        app,
+        request_id,
+        CALL_ID,
+        TOOL,
+        "确认核对结果",
+        &clip(candidate, PREVIEW_CAP),
+        false,
+        "",
+        false,
+        &QuestionUi { kind: TOOL, ..Default::default() },
+    );
+    let decision = await_waiter(waiter, request_id).await;
+    set_attention(app, false);
+    let decision = decision?;
+    if is_cancelled(request_id) {
+        return Err(cancelled_message());
+    }
+    match decision {
+        Decision::Allow { .. } => match task.complete_review().await? {
+            ReviewCompletion::Completed => Ok(candidate.into()),
+            ReviewCompletion::WorkspaceChanged => Ok("确认期间工作区发生变化。任务已暂停，请继续任务并核对当前状态。".into()),
+            ReviewCompletion::VerificationRequired(status) => {
+                Ok(crate::agent_verify::interruption(&status).1.into())
+            }
+            ReviewCompletion::Interrupted(reason) if reason == "tools_unavailable" => {
+                Ok("核对结果已确认。当前模型不支持工具调用，任务已暂停，可切换模型后继续。".into())
+            }
+            ReviewCompletion::Interrupted(_) => {
+                Ok("任务仍处于暂停状态。可在任务详情中查看原因后继续。".into())
+            }
+        },
+        Decision::Deny { .. } => {
+            task.finish("review_declined").await?;
+            Ok("核对结果尚未确认。任务已暂停，可在任务详情中查看记录后继续。".into())
+        }
+        Decision::TimedOut => {
+            task.finish("review_timeout").await?;
+            Ok("等待确认核对结果超时。任务已暂停，可继续任务后重新核对。".into())
+        }
+    }
+}
+
 fn round_is_action(names: &[String]) -> bool {
     // 「算不算动作步」由 `agent_tools::TOOLS` 声明，别在这里再抄一份名字表。
     names
@@ -1901,6 +1957,31 @@ struct ToolOutput {
     text: String,
     image: Option<String>,
     exit_code: Option<i32>,
+}
+
+enum ToolExecutionError {
+    NotStarted(String),
+    OutcomeUnknown(String),
+}
+
+impl ToolExecutionError {
+    fn detail(&self) -> &str {
+        match self {
+            Self::NotStarted(detail) | Self::OutcomeUnknown(detail) => detail,
+        }
+    }
+}
+
+impl From<String> for ToolExecutionError {
+    fn from(detail: String) -> Self {
+        Self::OutcomeUnknown(detail)
+    }
+}
+
+impl From<&str> for ToolExecutionError {
+    fn from(detail: &str) -> Self {
+        detail.to_owned().into()
+    }
 }
 
 impl From<String> for ToolOutput {
@@ -2328,6 +2409,7 @@ async fn subagent_write_call(
     name: &str,
     args: &Value,
 ) -> Result<ToolOutput, String> {
+    validate_command_args(name, args)?;
     let gate_arg_str = gate_arg(name, args);
     let summary = call_summary(name, args);
     let arg_text = step_arg(args);
@@ -2568,6 +2650,13 @@ fn review_tool(name: &str) -> bool {
     )
 }
 
+fn validate_command_args(name: &str, args: &Value) -> Result<(), &'static str> {
+    if name == "run_command" && crate::agent_proc::command_text(args).is_err() {
+        return Err("run_command 未执行。请为 command 提供非空字符串，再重新调用。");
+    }
+    Ok(())
+}
+
 async fn dispatch_tool_result(
     ctx: &ToolCtx<'_>,
     config: &AIModelConfig,
@@ -2576,6 +2665,7 @@ async fn dispatch_tool_result(
     args: &Value,
     prefetched: Option<Result<ToolOutput, String>>,
 ) -> Result<ToolOutput, String> {
+    validate_command_args(name, args)?;
     let verification = name == "run_command"
         && args.get("verification").and_then(Value::as_bool) == Some(true);
     let entry = if let Some(task) = ctx.checkpoint {
@@ -2612,18 +2702,19 @@ async fn dispatch_tool_result(
         None
     };
     let result = match prefetched {
-        Some(result) => result,
+        Some(result) => result.map_err(ToolExecutionError::from),
         None => execute_tool(ctx, config, permission, name, args).await,
     };
     if let (Some(task), Some(entry)) = (ctx.checkpoint, entry) {
         let code = result.as_ref().ok().and_then(|out| out.exit_code);
-        let success = result
-            .as_ref()
-            .ok()
-            .map(|_| code.map_or(true, |code| code == 0));
+        let success = match &result {
+            Ok(_) => Some(code.map_or(true, |code| code == 0)),
+            Err(ToolExecutionError::NotStarted(_)) => Some(false),
+            Err(ToolExecutionError::OutcomeUnknown(_)) => None,
+        };
         // 失败验证的输出是后续修复的唯一依据：退出码非零时结果本身是 Ok，必须显式保留摘要。
         let detail = match &result {
-            Err(error) => Some(clip(error, DETAIL_CAP)),
+            Err(error) => Some(clip(error.detail(), DETAIL_CAP)),
             Ok(out) if verification && code.is_some_and(|value| value != 0) => {
                 Some(clip(&out.text, DETAIL_CAP))
             }
@@ -2631,7 +2722,7 @@ async fn dispatch_tool_result(
         };
         task.result(entry, success, code, detail.as_deref())?;
     }
-    finalize_tool_result(ctx, permission, name, result).await
+    finalize_tool_result(ctx, permission, name, result.map_err(|error| error.detail().to_owned())).await
 }
 
 async fn finalize_tool_result(
@@ -2697,7 +2788,7 @@ async fn execute_tool(
     permission: Permission,
     name: &str,
     args: &Value,
-) -> Result<ToolOutput, String> {
+) -> Result<ToolOutput, ToolExecutionError> {
     use crate::{agent_computer as pc, agent_fs as fs, agent_proc as proc, agent_sys as sys};
     // 项目 hooks：只读权限不跑（hooks 等于执行任意用户脚本）。
     // PreToolUse 非零退出 = 拒绝这次调用，把 hook 的输出回灌给模型。
@@ -2718,7 +2809,9 @@ async fn execute_tool(
             let payload = payload.clone();
             let outcome = checkpoint_hook(ctx.checkpoint, hook, cwd, payload).await?;
             if !outcome.ok {
-                return Err(format!("hook 拒绝执行 {name}：{}", outcome.output));
+                return Err(ToolExecutionError::NotStarted(format!(
+                    "hook 拒绝执行 {name}：{}", outcome.output
+                )));
             }
         }
     }
@@ -2739,7 +2832,7 @@ async fn execute_tool(
             | "table_query"
     );
     if needs_files && !ctx.scope.has_files() {
-        return Err("没有选择工作区，不能读写文件或执行命令。".into());
+        return Err(ToolExecutionError::NotStarted("没有选择工作区，不能读写文件或执行命令。".into()));
     }
     let out: String = match name {
         // 长期记忆：写项目或全局的 memory.md（闸门是 Change，编辑档先问一次）
@@ -2756,7 +2849,8 @@ async fn execute_tool(
         // 注意 `parallel: true` 的工具必须在这里实现，否则预取会拿到「不是只读工具」。
         "read_file" | "list_dir" | "find_files" | "grep" | "symbols" | "read_document"
         | "read_table" | "table_query" | "git_read" => {
-            return execute_readonly(ctx.scope, ctx.request_id, name, args, ctx.grep_ignore);
+            return execute_readonly(ctx.scope, ctx.request_id, name, args, ctx.grep_ignore)
+                .map_err(ToolExecutionError::from);
         }
         "write_file" | "edit_file" => {
             // 落盘前留一份原文件：这一轮的「撤销这次改动」靠它逐字节还原。
@@ -2790,20 +2884,23 @@ async fn execute_tool(
             fs::move_path(ctx.scope, args, ctx.protected)?
         }
         "run_command" => {
-            let cwd = command_cwd(ctx.scope, args)?;
+            let cwd = command_cwd(ctx.scope, args).map_err(ToolExecutionError::NotStarted)?;
             // shell 以前完全不受 `Protected` 约束：全权限下 `copy a C:\Windows\x` 是通的。
             // 受保护目录 / 凭证目录 / 网络共享在这里统一挡掉。
             if let Some(reason) = ctx
                 .protected
                 .command_write_guard(&fs::arg_str(args, "command"), &cwd)
             {
-                return Err(reason);
+                return Err(ToolExecutionError::NotStarted(reason));
             }
             let (args, rid) = (args.clone(), ctx.request_id.to_string());
-            let output =
-                tokio::task::spawn_blocking(move || proc::run_command_result(&cwd, &args, &rid))
-                    .await
-                    .map_err(|e| e.to_string())??;
+            let output = tokio::task::spawn_blocking(move || proc::run_command_tracked(&cwd, &args, &rid))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|error| match error {
+                    proc::CommandError::NotStarted(detail) => ToolExecutionError::NotStarted(detail),
+                    proc::CommandError::OutcomeUnknown(detail) => ToolExecutionError::OutcomeUnknown(detail),
+                })?;
             return Ok(ToolOutput {
                 text: output.text,
                 image: None,
@@ -2816,7 +2913,7 @@ async fn execute_tool(
                 .protected
                 .command_write_guard(&fs::arg_str(args, "command"), &cwd)
             {
-                return Err(reason);
+                return Err(reason.into());
             }
             let args = args.clone();
             // `spawn_blocking` 停不下来：这一轮被取消时它照样会把进程起起来。所以让它把编号
@@ -2835,7 +2932,7 @@ async fn execute_tool(
             match await_cancellable(rx, ctx.request_id).await {
                 Ok(Ok(started)) => started?.1,
                 Ok(Err(_)) => return Err("启动后台进程的线程异常退出".into()),
-                Err(cancelled) => return Err(cancelled),
+                Err(cancelled) => return Err(cancelled.into()),
             }
         }
         "process_output" => proc::process_output(args)?,
@@ -3074,7 +3171,7 @@ async fn execute_tool(
             .map_err(|e| e.to_string())??
         }
         "update_plan" => update_plan(ctx.app, ctx.request_id, args, ctx.checkpoint)?,
-        _ => return Err(format!("未知工具 {name}")),
+        _ => return Err(format!("未知工具 {name}").into()),
     };
     Ok(out.into())
 }
@@ -4832,9 +4929,8 @@ async fn agent_run_inner(
     let mut plan_locked = (req.plan_first && req.tools) || review_locked;
     let mut review_plan_ready = false;
     if review_locked {
-        system.push_str("\n\n【续跑核对】工作区已变化或动作结果不明。先在原工作区核对文件，再用 update_plan 和 exit_plan_mode 告诉用户你发现的情况和拟执行的新方案。批准前只可用本地只读与计划工具。");
-    }
-    if plan_locked {
+        system.push_str("\n\n【续跑核对】工作区已变化或动作结果不明。先在原工作区只读核对事实。如果只需确认已有结果，直接总结核对证据与尚不明确的事项，宿主会请用户确认收尾。确实需要新动作时，先用 update_plan 保存新计划，再用 exit_plan_mode 请求批准；批准前只可用本地只读与计划工具。");
+    } else if plan_locked {
         system.push_str(
             "\n\n【计划模式】这一轮先只读调研并调用 `update_plan` 列出步骤，再调用 `exit_plan_mode` 等用户批准。\
 批准前你没有写文件 / 跑命令 / 系统变更工具。一句话能答完的问题直接回答，不必出计划。",
@@ -5384,7 +5480,10 @@ async fn agent_run_inner(
                 report_error(msg);
                 return Err(msg.into());
             }
-            if let Some(task) = checkpoint {
+            if let Some(task) = checkpoint.filter(|_| review_locked) {
+                final_text = confirm_review_completion(&app, &request_id, task, &visible).await?;
+                emit_text(&app, &request_id, &final_text);
+            } else if let Some(task) = checkpoint {
                 use crate::agent_verify::{interruption, nudge_message, GateDecision};
                 if is_cancelled(&request_id) {
                     return Err(cancelled_message());
@@ -5618,6 +5717,12 @@ async fn agent_run_inner(
                     continue;
                 }
             };
+            if let Err(reason) = validate_command_args(&call.name, &args) {
+                emit_step(&app, &request_id, &call.name, "error", "命令参数错误", reason);
+                p.skip = Some(reason.into());
+                prepared.push(p);
+                continue;
+            }
             p.summary = call_summary(&call.name, &args);
             p.arg_text = step_arg(&args);
             p.args = args;

@@ -145,6 +145,8 @@ struct Verification {
     status: String,
     command: Option<String>,
     exit_code: Option<i32>,
+    #[serde(default)]
+    required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     workspace_state: Option<WorkspaceState>,
 }
@@ -155,6 +157,7 @@ impl Default for Verification {
             status: "unverified".into(),
             command: None,
             exit_code: None,
+            required: false,
             workspace_state: None,
         }
     }
@@ -357,12 +360,28 @@ fn start(
             &view.services,
             action_paths(&tx, &input.task_id)?,
         );
+        // The old dispatcher logged the intent before rejecting an empty command.
+        // Only repair entries that prove the command could never have started. Leave
+        // the task's review flag alone: older checkpoints did not record its origin.
+        tx.execute(
+            "UPDATE agent_task_actions SET status = 'failed'
+             WHERE task_id = ?1 AND status = 'uncertain' AND name = 'run_command'
+               AND summary = '' AND paths = '[]' AND exit_code IS NULL AND detail = '命令为空'",
+            [&input.task_id],
+        )?;
         let uncertain: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM agent_task_actions WHERE task_id = ?1 AND status IN ('uncertain', 'pending'))",
             [&input.task_id], |r| r.get(0),
         )?;
-        let review = view.needs_review || uncertain || !old.matches(&snapshot);
+        let workspace_changed = !old.matches(&snapshot);
+        let review = view.needs_review || uncertain || workspace_changed;
         let mut verification = view.verification;
+        // Resuming takes a fresh comparison baseline, but does not clear an
+        // outstanding check for work done during the previous run.
+        verification.required |= workspace_changed || matches!(
+            view.reason.as_deref(),
+            Some("verification_failed" | "verification_stale" | "verification_unverified")
+        );
         stale_if_changed(&mut verification, &snapshot);
         tx.execute(
             "UPDATE agent_tasks SET request_id = ?1, status = 'running', reason = NULL, needs_review = ?2,
@@ -515,6 +534,7 @@ fn finish_action(
             .into(),
             command: Some(command),
             exit_code,
+            required: view.verification.required,
             workspace_state: Some(snapshot),
         };
         tx.execute(
@@ -533,15 +553,20 @@ fn approve_review(conn: &Connection, task_id: &str, request_id: &str) -> DbResul
     if !old.matches(&now) {
         return Err("TASK_WORKSPACE_CHANGED_DURING_REVIEW".into());
     }
+    mark_reviewed(&tx, task_id, request_id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn mark_reviewed(tx: &Connection, task_id: &str, request_id: &str) -> DbResult<()> {
     let changed = tx.execute(
-        "UPDATE agent_tasks SET needs_review = 0 WHERE task_id = ?1 AND request_id = ?2 AND status = 'running' AND needs_review = 1",
+        "UPDATE agent_tasks SET needs_review = 0 WHERE task_id = ?1 AND request_id = ?2 AND status IN ('running', 'waiting_approval') AND needs_review = 1",
         params![task_id, request_id],
     )?;
     if changed != 1 {
         return Err("TASK_REVIEW_NOT_PENDING".into());
     }
     tx.execute("UPDATE agent_task_actions SET status = 'reviewed' WHERE task_id = ?1 AND status = 'uncertain'", [task_id])?;
-    tx.commit()?;
     Ok(())
 }
 
@@ -567,6 +592,14 @@ pub(crate) struct TaskCompletion {
     pub evidence: VerificationState,
     pub decision: crate::agent_verify::GateDecision,
     pub reason: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReviewCompletion {
+    Completed,
+    WorkspaceChanged,
+    VerificationRequired(String),
+    Interrupted(String),
 }
 
 fn assess_verification(
@@ -631,6 +664,10 @@ fn save_terminal(
         "interrupted"
     };
     let snapshot = if review { baseline } else { current };
+    let mut evidence = evidence.clone();
+    evidence.required = status == "interrupted"
+        && evidence.status != "passed"
+        && (evidence.required || !baseline.matches(current));
     let changed = tx.execute(
         "UPDATE agent_tasks SET status = ?1, reason = ?2, needs_review = ?3, workspace_state = ?4,
          verification = ?5, updated_at = ?6 WHERE task_id = ?7 AND request_id = ?8",
@@ -639,7 +676,7 @@ fn save_terminal(
             reason,
             review,
             serde_json::to_string(snapshot)?,
-            serde_json::to_string(evidence)?,
+            serde_json::to_string(&evidence)?,
             now(),
             view.task_id,
             view.request_id
@@ -679,7 +716,7 @@ fn complete_candidate(
     let current =
         WorkspaceState::capture(&view.workspace, &view.services, action_paths(&tx, task_id)?);
     let (evidence, state) = assess_verification(&tx, &view, &baseline, &current)?;
-    let decision = decide(state.mutated, &state.status, nudges);
+    let decision = decide(state.mutated || evidence.required, &state.status, nudges);
     let reason = match (finalizing, decision) {
         (true, GateDecision::Pass) => Some(stop_reason),
         (true, GateDecision::GiveUp) => Some(interruption(&state.status).0),
@@ -726,6 +763,47 @@ fn finish_task(
     let view = read_task(&tx, task_id)?.ok_or("TASK_NOT_FOUND")?.0;
     tx.commit()?;
     Ok(((), view))
+}
+
+fn complete_review(
+    conn: &Connection,
+    task_id: &str,
+    request_id: &str,
+    stop_reason: &str,
+) -> DbResult<(ReviewCompletion, TaskView)> {
+    let tx = conn.unchecked_transaction()?;
+    let (mut view, baseline) = active_task(&tx, task_id, request_id)?;
+    if !view.needs_review || view.status != "waiting_approval" {
+        return Err("TASK_REVIEW_NOT_PENDING".into());
+    }
+    let current =
+        WorkspaceState::capture(&view.workspace, &view.services, action_paths(&tx, task_id)?);
+    let mut evidence = view.verification.clone();
+    stale_if_changed(&mut evidence, &current);
+    let (outcome, reason) = if !baseline.matches(&current) {
+        (ReviewCompletion::WorkspaceChanged, "review_workspace_changed")
+    } else {
+        mark_reviewed(&tx, task_id, request_id)?;
+        view.needs_review = false;
+        if evidence.status != "passed"
+            && (evidence.required || matches!(evidence.status.as_str(), "failed" | "stale"))
+        {
+            evidence.required = true;
+            let (reason, _) = crate::agent_verify::interruption(&evidence.status);
+            (ReviewCompletion::VerificationRequired(evidence.status.clone()), reason)
+        } else {
+            (ReviewCompletion::Completed, stop_reason)
+        }
+    };
+    let persisted_reason = save_terminal(&tx, &view, &baseline, &current, &evidence, reason)?;
+    let outcome = if outcome == ReviewCompletion::Completed && persisted_reason != "completed" {
+        ReviewCompletion::Interrupted(persisted_reason)
+    } else {
+        outcome
+    };
+    let view = read_task(&tx, task_id)?.ok_or("TASK_NOT_FOUND")?.0;
+    tx.commit()?;
+    Ok((outcome, view))
 }
 
 fn with_db<T>(app: &AppHandle, f: impl FnOnce(&Connection) -> DbResult<T>) -> Result<T, String> {
@@ -918,6 +996,15 @@ impl TaskRun {
 
     pub(crate) fn approve_review(&self) -> Result<(), String> {
         self.update(|conn| approve_review(conn, &self.task_id, &self.request_id))
+    }
+
+    pub(crate) async fn complete_review(&self) -> Result<ReviewCompletion, String> {
+        self.check()?;
+        let stop_reason = self.stop_reason();
+        self.persist_terminal(move |conn, task_id, request_id| {
+            complete_review(conn, task_id, request_id, stop_reason)
+        })
+        .await
     }
 
     /// Recheck the workspace and, after Stop hooks, commit using that same snapshot.

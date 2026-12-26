@@ -89,8 +89,7 @@ export type AgentApproval = {
   patches?: AgentApprovalPatch[];
   /** All call ids answered together (merged card). */
   callIds?: string[];
-  /** `approval` (default) | `question` (`ask_user`) | `plan` (`exit_plan_mode`). */
-  kind?: "approval" | "question" | "plan";
+  kind?: "approval" | "question" | "plan" | "task_review";
   options?: string[];
   allowFreeText?: boolean;
   multi?: boolean;
@@ -833,7 +832,9 @@ export function useAskStream(opts: AskStreamOptions) {
         }>("agent-step", (event) => {
           const payload = event.payload;
           if (!payload || payload.id !== reqId || streamIdRef.current !== myGen) return;
-          if (payload.status !== "running") setAgentApproval(null);
+          if (payload.status !== "running") {
+            setAgentApproval((approval) => approval?.kind === "task_review" ? approval : null);
+          }
           if (payload.retry?.kind === "fallback" && payload.retry.nextModel) {
             const modelName = payload.retry.nextModel;
             setSource((previous) => previous ? { ...previous, modelName } : previous);
@@ -891,7 +892,8 @@ export function useAskStream(opts: AskStreamOptions) {
           const payload = event.payload;
           if (!payload || payload.id !== reqId || streamIdRef.current !== myGen) return;
           const kind =
-            payload.kind === "question" || payload.kind === "plan" ? payload.kind : "approval";
+            payload.kind === "question" || payload.kind === "plan" || payload.kind === "task_review"
+              ? payload.kind : "approval";
           setAgentApproval({
             callId: payload.callId,
             tool: payload.tool,
