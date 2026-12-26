@@ -54,6 +54,9 @@ export default function CapabilitySkillPackageImport({ revision, disabled, onIns
       <div className="cap-detail-section">
         <label htmlFor="cap-package-import-path">{t("package.folder")}</label>
         <div className="cap-package-actions">
+          <button type="button" className="btn btn-secondary btn-small" disabled={locked} onClick={() => void run(async () => {
+            setSourcePath("builtin:b1"); await scan("builtin:b1");
+          })}>{t("package.builtinB1")}</button>
           <input id="cap-package-import-path" className="input-field cap-detail-code" value={sourcePath} disabled={locked} onChange={event => {
             setSourcePath(event.target.value);
             setPending(null);

@@ -63,6 +63,23 @@ function validateB1Upload(config: ImConnector["config"]) {
   if (tenant && !/^[A-Za-z0-9_-]{1,64}$/.test(tenant)) return "b1.upload.invalidTenant";
   return "";
 }
+
+function b1EvidenceUrls(config: ImConnector["config"], production: boolean) {
+  const mode = config.evidenceMode || "auto";
+  const shared = parseB1Url(config.evidenceUrl);
+  if (mode === "external") return { primary: shared, secondary: shared, configured: Boolean(shared) };
+  if (mode === "local") {
+    const primary = parseB1Url(config[production ? "productionEvidenceUrl" : "preflightUrl"]);
+    const secondary = parseB1Url(config[production ? "verificationUrl" : "taskUrl"]);
+    return { primary, secondary, configured: Boolean(primary && secondary) };
+  }
+  // Automatic mode mirrors the host: a shared endpoint wins, otherwise both
+  // environment-specific endpoints must be present.
+  if (shared) return { primary: shared, secondary: shared, configured: true };
+  const primary = parseB1Url(config[production ? "productionEvidenceUrl" : "preflightUrl"]);
+  const secondary = parseB1Url(config[production ? "verificationUrl" : "taskUrl"]);
+  return { primary, secondary, configured: Boolean(primary && secondary) };
+}
 function newEntity(kind: CapabilityKind, connectorKind: NewWorkflowConnectorKind = "skywalking"): ResourceEntity {
   if (kind === "skill") return { name: "", description: "", body: "", source: "custom", enabled: true } satisfies ImSkill;
   if (kind === "connector") return { id: crypto.randomUUID(), name: "", kind: connectorKind, config: connectorKind === "skywalking" ? { env: "test" } : {} } satisfies ImConnector;
@@ -150,20 +167,17 @@ function DetailSession({ resource, snapshot, kind, initialConnectorKind, initial
     const config = connector.config;
     if (connector.kind === "b1-production") {
       const report = parseB1Url(config.addr);
-      const evidence = parseB1Url(config.evidenceUrl);
+      const evidence = b1EvidenceUrls(config, true);
       const reportPaths = ["/nlp/B1/steel/callback", "/pmys.saas.report.service/nlp/B1/steel/callback"];
       if (!report || report.loopback || !reportPaths.includes(report.url.pathname)) validation = t("b1.invalidReport");
-      else if (!evidence || evidence.loopback) validation = t("b1.invalidEvidence");
-      else if (!config.operators?.some(operator => operator.trim())) validation = t("b1.invalidOperators");
+      else if ((config.evidenceUrl || config.productionEvidenceUrl || config.verificationUrl) && (!evidence.configured || evidence.primary?.loopback || evidence.secondary?.loopback)) validation = t("b1.invalidEvidence");
     } else if (connector.kind === "b1-test") {
       const assistant = parseAssistantOrigin(config.addr);
-      const evidence = parseB1Url(config.evidenceUrl);
+      const evidence = b1EvidenceUrls(config, false);
       const host = config.resourceHost?.trim() || "";
       if (!assistant) validation = t("b1.invalidTest");
-      else if (!assistant.loopback && (!evidence || evidence.loopback || evidence.url.protocol !== "https:")) validation = t("b1.invalidRemoteEvidence");
-      else if (!evidence || (evidence.url.protocol === "http:" && config.header)) validation = t("b1.invalidEvidence");
-      else if (host.length > 253 || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(host) || !/[a-z]/i.test(host) || /^localhost$/i.test(host)) validation = t("b1.invalidResourceHost");
-      else if (!config.operators?.some(operator => operator.trim())) validation = t("b1.invalidOperators");
+      else if ((config.evidenceUrl || config.preflightUrl || config.taskUrl) && (!evidence.configured || (!assistant.loopback && (evidence.primary?.loopback || evidence.secondary?.loopback || evidence.primary?.url.protocol !== "https:" || evidence.secondary?.url.protocol !== "https:")))) validation = assistant.loopback ? t("b1.invalidEvidence") : t("b1.invalidRemoteEvidence");
+      else if (host && (host.length > 253 || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(host) || !/[a-z]/i.test(host) || /^localhost$/i.test(host))) validation = t("b1.invalidResourceHost");
       else {
         const uploadError = validateB1Upload(config);
         if (uploadError) validation = t(uploadError);
@@ -186,14 +200,20 @@ function DetailSession({ resource, snapshot, kind, initialConnectorKind, initial
     const next = { ...draft, name: draft.name.trim(), ...(mcp ? { command: mcp.command.trim() } : {}) };
     if (connector?.kind === "b1-test" || connector?.kind === "b1-production") {
       const config = connector.config;
+      const trimOptional = (value: string | undefined) => value?.trim() || undefined;
       Object.assign(next, {
         config: {
           ...config,
-          addr: config.addr?.trim(),
-          evidenceUrl: config.evidenceUrl?.trim() || undefined,
-          resourceHost: config.resourceHost?.trim(),
+          addr: trimOptional(config.addr),
+          evidenceUrl: trimOptional(config.evidenceUrl),
+          recognizePath: trimOptional(config.recognizePath),
+          preflightUrl: trimOptional(config.preflightUrl),
+          taskUrl: trimOptional(config.taskUrl),
+          productionEvidenceUrl: trimOptional(config.productionEvidenceUrl),
+          verificationUrl: trimOptional(config.verificationUrl),
+          resourceHost: trimOptional(config.resourceHost),
           operators: [...new Set(config.operators?.map(value => value.trim()).filter(Boolean))],
-          ...(connector.kind === "b1-test" ? { uploadAddr: config.uploadAddr?.trim() || undefined, uploadTenant: config.uploadTenant?.trim() || undefined } : {}),
+          ...(connector.kind === "b1-test" ? { uploadAddr: trimOptional(config.uploadAddr), uploadTenant: trimOptional(config.uploadTenant) } : {}),
         },
       });
     }

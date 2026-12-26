@@ -526,6 +526,14 @@ pub(crate) fn tool_specs() -> Value {
         { "name": "wecom_send_file",
           "description": "Send a local file back to the current WeChat Work chat. Text files are pasted as text; binary files are uploaded when the media endpoint is available, otherwise a note is sent. Use to deliver generated artifacts.",
           "parameters": obj(json!({ "path": s("Path to the file") }), &["path"]) },
+        { "name": "b1_test", "description": "Submit one isolated B1 test using the user's explicit complete B1联调 command. Never invent a URL.",
+          "parameters": obj(json!({ "command": s("Exact B1联调 command from the current user message") }), &["command"]) },
+        { "name": "b1_status", "description": "Query an existing B1 test by its request ID.",
+          "parameters": obj(json!({ "id": s("Request ID from the current user message") }), &["id"]) },
+        { "name": "b1_preview", "description": "Read a production compensation draft. This tool cannot send or confirm production callbacks.",
+          "parameters": obj(json!({ "id": s("Original message ID from the current user message") }), &["id"]) },
+        { "name": "b1_verify", "description": "Verify production compensation evidence without sending.",
+          "parameters": obj(json!({ "id": s("Original message ID from the current user message") }), &["id"]) },
         { "name": "skywalking_query",
           "description": "Query SkyWalking (APM) for production troubleshooting. Three modes, chain them across turns: (1) logs — give a service name and/or keyword to search logs in the last `minutes`, with optional exclude_keyword/level and page/page_size; results carry a summary of ERROR-level count and the traceIds worth following (error traces first), each line prefixed with its level and traceId; (2) trace — give a trace_id (omit `kind`) to fetch the full call trace rebuilt as a parent/child tree with error-span tags/logs; (3) metrics — set kind=metrics with a service to get endpoint response-time/throughput TopN and instance list (correlation evidence, not proven root cause). Recommended flow: search logs → read the ERROR lines and copy their traceId → fetch that trace → optionally metrics, together with reading the code.",
           "parameters": obj(json!({ "service": s("Service name, optional"), "endpoint": s("Endpoint name, optional"), "keyword": s("Keywords to match in log content; pass multiple comma-separated (e.g. 2024102812345,error) and they AND-narrow. Prefer business identifiers from the question: order id, user id, phone, requestId, merchant id."), "exclude_keyword": s("Substring to exclude from log content, optional"), "level": s("Log level tag to filter, e.g. ERROR, optional"), "trace_id": s("Trace id; alone returns the call trace tree"), "minutes": n("Look-back window in minutes (default 240 for logs, 60 for metrics)"), "start": s("Optional explicit RFC3339 start time, paired with end; overrides minutes"), "end": s("Optional explicit RFC3339 end time; reuse the same fixed range across pages"), "timezone_offset_minutes": n("OAP fixed UTC offset minutes; defaults to channel setting/local clock"), "page": n("Log page number, 1-based (default 1)"), "page_size": n("Logs per page, max 100 (default 40)"), "kind": s("logs to force log query even with a trace_id; metrics for endpoint/instance diagnosis") }), &[]) }
@@ -1999,6 +2007,8 @@ struct ToolCtx<'a> {
     scope: &'a Scope,
     protected: &'a Protected,
     request_id: &'a str,
+    b1_binding: Option<crate::b1_desktop::Binding>,
+    user_text: &'a str,
     desktop_lease: Option<crate::agent_computer::DesktopLease>,
     checkpoint: Option<&'a crate::agent_task::TaskRun>,
     /// `web_fetch` 只认这些域名（空 + open 档 = 放行公网）。
@@ -2651,8 +2661,10 @@ fn review_tool(name: &str) -> bool {
 }
 
 fn validate_command_args(name: &str, args: &Value) -> Result<(), &'static str> {
-    if name == "run_command" && crate::agent_proc::command_text(args).is_err() {
-        return Err("run_command 未执行。请为 command 提供非空字符串，再重新调用。");
+    if matches!(name, "run_command" | "start_process")
+        && crate::agent_proc::command_text(args).is_err()
+    {
+        return Err("命令未执行。请为 command 提供非空字符串，再重新调用。");
     }
     Ok(())
 }
@@ -2835,6 +2847,14 @@ async fn execute_tool(
         return Err(ToolExecutionError::NotStarted("没有选择工作区，不能读写文件或执行命令。".into()));
     }
     let out: String = match name {
+        "b1_test" | "b1_status" | "b1_preview" | "b1_verify" => {
+            let binding = ctx.b1_binding.as_ref().ok_or("当前回合未绑定桌面 B1 资源。")?;
+            await_cancellable(
+                crate::b1_desktop::call(ctx.app, binding, ctx.request_id, ctx.user_text,
+                    name, args, permission != Permission::Read),
+                ctx.request_id,
+            ).await??
+        }
         // 长期记忆：写项目或全局的 memory.md（闸门是 Change，编辑档先问一次）
         "remember" => {
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
@@ -4992,6 +5012,7 @@ async fn agent_run_inner(
     } else {
         tool_names.retain(|n| *n != "web_search");
     }
+    let mut b1_binding = None;
     // SkyWalking 排障工具：地址没配就不下发（企微渠道外的回合也没有这个 State 则直接去掉）。
     {
         use tauri::Manager;
@@ -5000,6 +5021,11 @@ async fn agent_run_inner(
         } else {
             None
         };
+        if bound_bot.is_none() && !req.request_id.starts_with("wecom-") && !req.request_id.starts_with("weixin-") {
+            b1_binding = crate::b1_desktop::context(&app).ok().flatten();
+        }
+        let b1_names = b1_binding.as_ref().map(|b| crate::b1_desktop::offered(&app, b, permission != Permission::Read)).unwrap_or_default();
+        tool_names.retain(|n| !n.starts_with("b1_") || b1_names.contains(n));
         let sky_ready = if let Some(bot) = &bound_bot {
             !bot.skywalking.lock().await.0.trim().is_empty()
         } else {
@@ -5103,6 +5129,8 @@ async fn agent_run_inner(
         scope: if review_locked { &review_scope } else { &scope },
         protected: &protected,
         request_id: &request_id,
+        b1_binding,
+        user_text: &req.user,
         desktop_lease,
         checkpoint,
         web_allow: &req.web_allow,
@@ -5551,13 +5579,17 @@ async fn agent_run_inner(
                     continue;
                 }
                 debug_assert!(completion.reason.is_some());
-                final_text = match completion.decision {
-                    GateDecision::GiveUp => interruption(&evidence.status).1.into(),
-                    _ if completion.reason.as_deref() == Some("review_required") => {
+                final_text = match (completion.decision, completion.reason.as_deref()) {
+                    (GateDecision::GiveUp, _) => interruption(&evidence.status).1.into(),
+                    (_, Some("review_required")) => {
                         "任务已暂停。有操作需要复核，请确认后继续。".into()
                     }
-                    GateDecision::Pass => visible,
-                    GateDecision::Nudge { .. } => unreachable!(),
+                    (_, Some("tools_unavailable")) => {
+                        "当前模型不支持工具调用，任务已暂停。请切换模型后继续。".into()
+                    }
+                    (GateDecision::Pass, Some("completed")) => visible,
+                    (GateDecision::Nudge { .. }, _) => unreachable!(),
+                    _ => "任务已暂停。请查看任务详情后继续。".into(),
                 };
                 emit_text(&app, &request_id, &final_text);
             } else {

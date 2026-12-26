@@ -1,6 +1,6 @@
 import type { CapabilityKind } from "./types";
 export type NewWorkflowConnectorKind = "skywalking" | "b1-test" | "b1-production";
-export interface CapabilityLocation { kind?: CapabilityKind; id?: string; guide?: "reverse-doc"; tool?: string; workspacePath?: string; view?: "resources" | "grants"; action?: "skill" | "import-skill" | "import-package" | "connector" | "mcp"; connectorKind?: NewWorkflowConnectorKind; returnTo?: string }
+export interface CapabilityLocation { kind?: CapabilityKind; id?: string; guide?: "reverse-doc"; tool?: string; workspacePath?: string; view?: "resources" | "grants" | "b1-binding"; action?: "skill" | "import-skill" | "import-package" | "connector" | "mcp"; connectorKind?: NewWorkflowConnectorKind; returnTo?: string }
 let leaveGuard: (() => Promise<boolean>) | null = null;
 export function registerCapabilityLeaveGuard(guard: () => Promise<boolean>) { leaveGuard = guard; return () => { if (leaveGuard === guard) leaveGuard = null; }; }
 export async function allowCapabilityNavigation() { return !leaveGuard || await leaveGuard(); }

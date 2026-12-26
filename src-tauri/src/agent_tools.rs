@@ -57,6 +57,10 @@ pub(crate) struct ToolDef {
 }
 
 pub(crate) const TOOLS: &[ToolDef] = &[
+    ToolDef { name: "b1_test", group: ToolGroup::Doc, gate: GateKind::Change, parallel: false, action: true },
+    ToolDef { name: "b1_status", group: ToolGroup::Doc, gate: GateKind::Look, parallel: false, action: false },
+    ToolDef { name: "b1_preview", group: ToolGroup::Doc, gate: GateKind::Look, parallel: false, action: false },
+    ToolDef { name: "b1_verify", group: ToolGroup::Doc, gate: GateKind::Look, parallel: false, action: false },
     // —— 规划 / 子代理 / 界面 ——
     ToolDef {
         name: "update_plan",

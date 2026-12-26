@@ -16,6 +16,7 @@ import CapabilityPackageDetail from "./capabilities/CapabilityPackageDetail";
 import CapabilitySkillPackageImport from "./capabilities/CapabilitySkillPackageImport";
 import ReverseDocBuiltinDetail from "./capabilities/ReverseDocBuiltinDetail";
 import RunToolReferenceLinks from "./capabilities/RunToolReferenceLinks";
+import B1DesktopBindingPanel from "./capabilities/B1DesktopBindingPanel";
 
 const UI_KEY = "capability-center-ui";
 const KINDS = ["all", "skill", "connector", "mcp"] as const;
@@ -59,7 +60,7 @@ export default function CapabilityCenter() {
   const snapshot = scope === snapshotWorkspacePath ? cached : null;
   const resources = useMemo(() => snapshot ? catalog : [], [catalog, snapshot]);
   const [guide, setGuide] = useState(() => guideFromLocation(readCapabilityLocation()));
-  const [view, setView] = useState<"resources" | "grants">(() => readCapabilityLocation().view === "grants" ? "grants" : "resources");
+  const [view, setView] = useState<"resources" | "grants" | "b1-binding">(() => readCapabilityLocation().view === "grants" ? "grants" : readCapabilityLocation().view === "b1-binding" ? "b1-binding" : "resources");
   const [draftKind, setDraftKind] = useState<ResourceDraft | null>(() => draftFromLocation(readCapabilityLocation()));
   const [connectorKind, setConnectorKind] = useState(() => readCapabilityLocation().connectorKind);
   const [initialImport, setInitialImport] = useState<"skill" | null>(() => readCapabilityLocation().action === "import-skill" ? "skill" : null);
@@ -111,7 +112,7 @@ export default function CapabilityCenter() {
         if (hash !== window.location.hash) return;
         const location = readCapabilityLocation();
         dirty.current = false; acceptedHash.current = hash;
-        setReturnTo(location.returnTo || ""); setView(location.view === "grants" ? "grants" : "resources");
+        setReturnTo(location.returnTo || ""); setView(location.view === "grants" ? "grants" : location.view === "b1-binding" ? "b1-binding" : "resources");
         setDraftKind(draftFromLocation(location)); setInitialImport(location.action === "import-skill" ? "skill" : null); setDraftSequence(value => value + 1);
         setConnectorKind(location.connectorKind);
         const nextGuide = guideFromLocation(location);
@@ -172,7 +173,7 @@ export default function CapabilityCenter() {
     setConnectorKind(undefined);
     dirty.current = false; setDraftKind(action === "import-skill" ? "skill" : action); setInitialImport(action === "import-skill" ? "skill" : null); setDraftSequence(value => value + 1); setView("resources"); setDetailOpen(true); setActionError(""); setNotice(""); setLocation({ action });
   };
-  const changeView = async (next: "resources" | "grants") => {
+  const changeView = async (next: "resources" | "grants" | "b1-binding") => {
     if (next === view || !await allowLeave()) return;
     setGuide(null);
     dirty.current = false; setView(next); setDraftKind(null); setInitialImport(null); setDetailOpen(false); setLocation({ view: next });
@@ -249,11 +250,11 @@ export default function CapabilityCenter() {
       <button type="button" className="btn btn-secondary btn-small cap-refresh" disabled={busy || loading} onClick={() => void refresh()} title={t("refresh")} aria-label={t("refresh")}><RefreshCw size={13} className={loading ? "spin" : ""} /></button>
       <div className="cap-add" ref={menuRef}><button type="button" className="btn btn-primary btn-small cap-add-trigger" disabled={busy || !snapshot} aria-expanded={menuOpen} aria-haspopup="menu" onClick={() => setMenuOpen(value => !value)}><Plus size={14} />{t("add")}<ChevronDown size={12} /></button>{menuOpen ? <div className="cap-add-menu" role="menu" aria-label={t("add")} onKeyDown={event => { if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return; event.preventDefault(); const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]")]; const index = items.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length; items[next]?.focus(); }}>{ACTIONS.map(action => { const Icon = action === "skill" ? BookOpen : action.startsWith("import-") ? Upload : action === "connector" ? Cable : Plug; return <button type="button" role="menuitem" key={action} onClick={() => void create(action)}><Icon size={14} /><span>{t(`addActions.${action}`)}</span></button>; })}</div> : null}</div>
     </div></header>
-    <nav className="cap-views" aria-label={t("navigation")}><div className="cap-view-switch"><button type="button" className={view === "resources" ? "is-active" : ""} aria-current={view === "resources" ? "page" : undefined} onClick={() => void changeView("resources")}><Layers3 size={14} />{t("resources")}<span>{resources.length}</span></button><button type="button" className={view === "grants" ? "is-active" : ""} aria-current={view === "grants" ? "page" : undefined} onClick={() => void changeView("grants")}><ShieldCheck size={14} />{t("grants")}</button></div><span className="cap-local-note"><ShieldCheck size={12} />{t("local")}</span></nav>
+    <nav className="cap-views" aria-label={t("navigation")}><div className="cap-view-switch"><button type="button" className={view === "resources" ? "is-active" : ""} aria-current={view === "resources" ? "page" : undefined} onClick={() => void changeView("resources")}><Layers3 size={14} />{t("resources")}<span>{resources.length}</span></button><button type="button" className={view === "b1-binding" ? "is-active" : ""} aria-current={view === "b1-binding" ? "page" : undefined} onClick={() => void changeView("b1-binding")}><ShieldCheck size={14} />{t("desktopBinding.tab")}</button><button type="button" className={view === "grants" ? "is-active" : ""} aria-current={view === "grants" ? "page" : undefined} onClick={() => void changeView("grants")}><ShieldCheck size={14} />{t("grants")}</button></div><span className="cap-local-note"><ShieldCheck size={12} />{t("local")}</span></nav>
     {actionError || error ? <div className="cap-alert" role="alert">{actionError || error}</div> : null}
     {notice ? <div className="cap-notice" role="status"><CheckCircle2 size={14} /><span>{notice}</span><button type="button" onClick={() => setNotice("")} aria-label={t("dismiss")}><X size={13} /></button></div> : null}
     {application ? <div className={`cap-application${application.failed.length ? " has-failures" : ""}`} role="status"><span>{application.applied.length ? t("application.appliedNames", { names: application.applied.map(accountName).join("、") }) : t("application.applied", { count: 0 })}</span>{application.notRunning.length ? <span>{t("application.notRunning", { names: application.notRunning.map(accountName).join("、") })}</span> : null}{application.failed.map(failure => <span key={failure.id}>{t("application.failed", { name: accountName(failure.id), message: failure.message })}</span>)}</div> : null}
-    {!snapshot && (loading || !error && !actionError) ? <div className="cap-empty"><RefreshCw size={25} className="spin" /><h2>{t("loading")}</h2></div> : !snapshot ? <div className="cap-empty"><Layers3 size={28} /><h2>{t("loadFailed")}</h2><button type="button" className="btn btn-primary btn-small" onClick={() => void refresh()}>{t("retry")}</button></div> : view === "grants" ? <main className="cap-grants"><ImMcpAccess workspace={snapshot.workspace} /></main> : <>
+    {!snapshot && (loading || !error && !actionError) ? <div className="cap-empty"><RefreshCw size={25} className="spin" /><h2>{t("loading")}</h2></div> : !snapshot ? <div className="cap-empty"><Layers3 size={28} /><h2>{t("loadFailed")}</h2><button type="button" className="btn btn-primary btn-small" onClick={() => void refresh()}>{t("retry")}</button></div> : view === "grants" ? <main className="cap-grants"><ImMcpAccess workspace={snapshot.workspace} /></main> : view === "b1-binding" ? <main className="cap-binding-main"><B1DesktopBindingPanel snapshot={snapshot} disabled={busy} onError={setActionError} onSaved={() => { void load(scope); }} /></main> : <>
       <main className="cap-workbench"><CapabilityList controls={resourceControls}
         footer={snapshot.reverseDocBuiltinTools && <RunToolReferenceLinks tools={snapshot.reverseDocBuiltinTools} query={ui.query} selected={!!guide} selectedTool={guide?.toolName} disabled={busy} onOpen={toolName => void openGuide(toolName)} />} resources={filtered} selectedKey={selected?.key || ""} total={resources.length} loading={loading} disabled={busy} onSelect={resource => void selectResource(resource)} onClearFilters={() => void clearFilters()} onCreate={() => void create("skill")} />
       <section className="cap-detail-pane" aria-label={t("detailLabel")}>

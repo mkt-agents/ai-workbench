@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
 use tokio::{
@@ -201,15 +201,24 @@ fn authorize(
     route: Route<'_>,
 ) -> Result<Authorization, String> {
     let result = (|| {
-        let workspace = crate::im_workspace::load(db)?.ok_or("IM 配置尚未初始化。")?;
-        authorize_route(
+        let workspace = if inbound.account_id == crate::b1_desktop::ID
+            && inbound.bot == crate::b1_desktop::ID && profile_id == crate::b1_desktop::ID {
+            crate::b1_desktop::workspace(db, binding_revision, inbound.user)?
+        } else {
+            crate::im_workspace::load(db)?.ok_or("IM 配置尚未初始化。")?
+        };
+        let mut authorization = authorize_route(
             &workspace,
             inbound,
             profile_id,
             binding_revision,
             route,
             |skill| crate::skill_packages::entry_document(skill).map(|_| ()),
-        )
+        )?;
+        if inbound.account_id == crate::b1_desktop::ID && matches!(route, Route::Production) {
+            authorization.write_allowed = false;
+        }
+        Ok(authorization)
     })();
     if matches!(route, Route::TestRun { .. }) {
         result.map_err(|_| TEST_AUTH_CHANGED.into())
@@ -437,8 +446,47 @@ fn report_endpoint(config: &Value) -> Result<Url, String> {
     Ok(url)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EvidenceMode {
+    Local,
+    External,
+}
+
+/// Resolve the evidence transport without making the common configuration
+/// repeat the same endpoint in several fields.  Existing explicit `local` and
+/// `external` values keep their meaning.  `auto` (and an omitted value) uses
+/// the shared endpoint when present, otherwise falls back to the pair of
+/// local endpoints for the selected environment.  It still fails closed when
+/// neither form is configured; an operation must never run without evidence.
+fn evidence_mode(config: &Value, kind: Kind) -> Result<EvidenceMode, String> {
+    match text(config, "evidenceMode") {
+        "local" => Ok(EvidenceMode::Local),
+        "external" => Ok(EvidenceMode::External),
+        "" | "auto" => {
+            if !text(config, "evidenceUrl").trim().is_empty() {
+                return Ok(EvidenceMode::External);
+            }
+            let (first, second) = match kind {
+                Kind::Test => ("preflightUrl", "taskUrl"),
+                Kind::Production => ("productionEvidenceUrl", "verificationUrl"),
+            };
+            if !text(config, first).trim().is_empty() && !text(config, second).trim().is_empty()
+            {
+                Ok(EvidenceMode::Local)
+            } else {
+                Err("请先在能力中心配置对应的 B1 证据服务。".into())
+            }
+        }
+        _ => Err("B1 查证方式无效，请选择自动、已有证据服务或本机查证接口。".into()),
+    }
+}
+
 fn evidence_endpoint(config: &Value, kind: Kind) -> Result<Url, String> {
-    let url = endpoint(text(config, "evidenceUrl"), matches!(kind, Kind::Test))
+    let mode = evidence_mode(config, kind)?;
+    let field = if mode == EvidenceMode::Local {
+        match kind { Kind::Test => "preflightUrl", Kind::Production => "productionEvidenceUrl" }
+    } else { "evidenceUrl" };
+    let url = endpoint(text(config, field), matches!(kind, Kind::Test))
         .map_err(|_| "请先在能力中心配置对应的 B1 证据服务。")?;
     if matches!(kind, Kind::Production) && local_host(&url) {
         return Err("生产证据服务必须是已授权的非回环 HTTPS 服务。".into());
@@ -489,6 +537,18 @@ pub(crate) fn check_connector(connector: &Value) -> Result<(), String> {
         _ => return Err("未知 B1 连接器类型。".into()),
     };
     evidence_endpoint(config, kind)?;
+    if evidence_mode(config, kind)? == EvidenceMode::Local {
+        let fields: &[&str] = match kind {
+            Kind::Test => &["taskUrl"],
+            Kind::Production => &["verificationUrl"],
+        };
+        for field in fields {
+            let url = endpoint(text(config, field), matches!(kind, Kind::Test))?;
+            if matches!(kind, Kind::Production) && local_host(&url) {
+                return Err("生产验收接口必须使用非回环 HTTPS 地址。".into());
+            }
+        }
+    }
     let operators = config["operators"]
         .as_array()
         .ok_or("B1 连接器需要配置操作员名单。")?;
@@ -541,7 +601,20 @@ async fn evidence<T: DeserializeOwned>(
     kind: Kind,
     body: &Value,
 ) -> Result<T, String> {
-    let url = evidence_endpoint(config, kind)?;
+    let url = if evidence_mode(config, kind)? == EvidenceMode::Local {
+        let field = match text(body, "operation") {
+            "testPreflight" => "preflightUrl",
+            "testStatus" => "taskUrl",
+            "lookup" => "productionEvidenceUrl",
+            "verify" => "verificationUrl",
+            _ => return Err("未知 B1 查证操作。".into()),
+        };
+        let url = endpoint(text(config, field), matches!(kind, Kind::Test))?;
+        if matches!(kind, Kind::Production) && local_host(&url) {
+            return Err("生产查证接口必须使用非回环 HTTPS 地址。".into());
+        }
+        url
+    } else { evidence_endpoint(config, kind)? };
     let mut request = client.post(url).json(body);
     if let Some(value) = authorization_header(config, "header")? {
         request = request.header(header::AUTHORIZATION, value);
@@ -1055,6 +1128,46 @@ async fn make_preview(
     result
 }
 
+// Tool calls may inspect a draft, but never create an IM confirmation token.
+pub(crate) async fn agent_call(
+    app: &AppHandle, inbound: &Inbound<'_>, profile: &str, binding: u64,
+    name: &str, args: &Value,
+) -> Result<String, String> {
+    if !inbound.real_scope() || !inbound.plain_private {
+        return Err("B1 工具仅支持已授权的私聊。".into());
+    }
+    match name {
+        "b1_test" => {
+            let command = text(args, "command");
+            let expected = inbound.text.trim().strip_prefix("请").unwrap_or(inbound.text.trim()).trim();
+            if command != expected { return Err("请用户明确发送完整的 B1联调 指令。".into()); }
+            let raw = b1_parameter(command, "B1联调").ok_or("联调指令无效。")?;
+            let parsed = TestCommand::parse(raw)?;
+            let media = parsed.attachment_id().map(|id| referenced_attachment(inbound, id)).transpose()?;
+            begin_test(app, inbound, profile, binding, parsed, media.as_ref())
+        }
+        "b1_status" | "b1_preview" | "b1_verify" => {
+            let id = text(args, "id");
+            if !identifier(id) || !inbound.text.contains(id) { return Err("请用户在当前消息中提供完整消息号或请求号。".into()); }
+            match name {
+                "b1_status" => test_status(app, inbound, profile, binding, id).await,
+                "b1_verify" => verify_production(app, inbound, profile, binding, id).await,
+                _ => {
+                    let auth = with_db(app, |db| authorize(db, inbound, profile, binding, Route::Production))?;
+                    let target = report_endpoint(&auth.config)?;
+                    let proof: ProductionEvidence = evidence(&client()?, &auth.config, Kind::Production,
+                        &json!({"operation":"lookup","messageId":id})).await?;
+                    let draft = draft(&proof, id, &target, now_ms())?;
+                    let current = with_db(app, |db| authorize(db, inbound, profile, binding, Route::Production))?;
+                    if current.fingerprint != auth.fingerprint { return Err("生产方案已变化，请重新预览。".into()); }
+                    Ok(format!("生产补偿只读预览 · {id}\n请求号 {}\n证据版本 {}\n报文 {}\n如需正式发送，请在私聊发送 补偿预览 {id}，再独立确认。", draft.request_id, proof.evidence_revision, draft.payload))
+                }
+            }
+        }
+        _ => Err("未知 B1 工具。".into()),
+    }
+}
+
 async fn verify_production(
     app: &AppHandle,
     inbound: &Inbound<'_>,
@@ -1268,7 +1381,7 @@ enum TestSource {
 
 enum TestInput<'a> {
     Url { kind: &'static str, url: &'a str },
-    Attachment,
+    Attachment(Option<&'a str>),
 }
 
 struct TestCommand<'a> {
@@ -1282,7 +1395,8 @@ impl<'a> TestCommand<'a> {
         let (arguments, selector) = connectors::split_selector(raw)?;
         let fields = arguments.split_whitespace().collect::<Vec<_>>();
         let (biz, input) = match fields.as_slice() {
-            &[biz, "上传附件"] => (biz, TestInput::Attachment),
+            &[biz, "上传附件"] => (biz, TestInput::Attachment(None)),
+            &[biz, "上传附件", id] if safe_label(id, 256) => (biz, TestInput::Attachment(Some(id))),
             &[biz, kind, url] => {
                 let kind = match kind {
                     "图片" => "IMAGE",
@@ -1301,7 +1415,11 @@ impl<'a> TestCommand<'a> {
     }
 
     fn is_attachment(&self) -> bool {
-        matches!(self.input, TestInput::Attachment)
+        matches!(self.input, TestInput::Attachment(_))
+    }
+
+    fn attachment_id(&self) -> Option<&'a str> {
+        match self.input { TestInput::Attachment(id) => id, _ => None }
     }
 
     fn source(
@@ -1315,9 +1433,9 @@ impl<'a> TestCommand<'a> {
                 kind,
                 url: material_url(url, config)?,
             })),
-            TestInput::Attachment => {
+            TestInput::Attachment(_) => {
                 let endpoint = upload_endpoint(config)?;
-                let media = attachment.ok_or("请在私聊指令中附上一个当前消息的图片或文件。")?;
+                let media = attachment.ok_or("请在私聊指令中附上文件，或填写此前文件的消息 ID。")?;
                 attachment_format(media)
                     .ok_or("联调附件仅支持 PNG、JPEG、WEBP、Excel、PDF、Word。")?;
                 Ok(TestSource::Attachment {
@@ -1442,7 +1560,14 @@ fn assistant_endpoint(config: &Value) -> Result<Url, String> {
         base.set_host(Some("localhost"))
             .map_err(|_| "Assistant 测试入口无效。")?;
     }
-    base.join("api/steel/ai/recognize")
+    let path = text(config, "recognizePath");
+    let path = if path.is_empty() { "/api/steel/ai/recognize" } else { path };
+    if !path.starts_with('/') || path.starts_with("//") || path.contains(['?', '#', '\\', '%'])
+        || path.split('/').any(|part| part == "." || part == "..")
+    {
+        return Err("识别接口须为站点内的绝对路径。".into());
+    }
+    base.join(path)
         .map_err(|_| "Assistant 测试入口无效。".into())
 }
 
@@ -1885,9 +2010,16 @@ async fn local_test_callback(
 }
 
 fn test_submission(rid: &str, material: &TestMaterial, callback_url: &str) -> Value {
-    json!({"requestId":rid,"bizType":material.biz,"inputType":material.kind,
+    let mut request = json!({"requestId":rid,"bizType":material.biz,"inputType":material.kind,
         "content":material.url.as_str(),"async":true,"callbackUrl":callback_url,
-        "callbackContext":{"msgId":rid,"requestId":rid,"source":"steel-b1-e2e-test"}})
+        "callbackContext":{"msgId":rid,"requestId":rid,"source":"steel-b1-e2e-test"}});
+    if material.biz == "INDUSTRIAL" {
+        request["msgId"] = json!(rid);
+        request["parserKind"] = json!("B1");
+        request["forceRefresh"] = json!(true);
+        request["inputPrepared"] = json!(false);
+    }
+    request
 }
 
 fn write_test_state(
@@ -1910,12 +2042,17 @@ async fn submit_test(client: &Client, assistant: Url, request: &Value) -> Option
         return None;
     }
     let body: Value = response_json(response).await.ok()?;
-    if body["success"] != true
-        || !matches!(
-            text(&body["data"], "status"),
-            "submitted" | "pending" | "running"
-        )
-    {
+    // Assistant forwards the NLP acceptance state verbatim.  Industrial B1
+    // currently returns `processing` (and older deployments may return
+    // `accepted`/`queued` or an upper-case `ACCEPTED`), all of which mean the
+    // request was accepted and should be tracked by requestId/taskId.
+    let status = text(&body["data"], "status");
+    let accepted = [
+        "submitted", "pending", "running", "processing", "accepted", "queued",
+    ]
+    .iter()
+    .any(|candidate| status.eq_ignore_ascii_case(candidate));
+    if body["success"] != true || !accepted {
         return None;
     }
     let task = &body["data"]["taskId"];
@@ -2334,6 +2471,35 @@ fn b1_parameter<'a>(input: &'a str, command: &str) -> Option<&'a str> {
         .map(str::trim)
 }
 
+// Only admitted private messages reach this store with an attachment. Keep platform
+// media references in memory; never accept a URL or file path supplied by the model.
+fn attachment_store() -> &'static Mutex<HashMap<(String, String), (Instant, crate::wecom_proto::MediaRef)>> {
+    static STORE: OnceLock<Mutex<HashMap<(String, String), (Instant, crate::wecom_proto::MediaRef)>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remember_attachment(inbound: &Inbound<'_>, media: &crate::wecom_proto::MediaRef) {
+    if attachment_format(media).is_none() { return; }
+    if let Ok(mut store) = attachment_store().lock() {
+        let now = Instant::now();
+        store.retain(|_, (at, _)| now.duration_since(*at) < Duration::from_secs(300));
+        if store.len() >= 256 {
+            if let Some(oldest) = store.iter().min_by_key(|(_, (at, _))| *at).map(|(key, _)| key.clone()) {
+                store.remove(&oldest);
+            }
+        }
+        store.insert((inbound.owner(), inbound.message_id.to_owned()), (now, media.clone()));
+    }
+}
+
+fn referenced_attachment(inbound: &Inbound<'_>, id: &str) -> Result<crate::wecom_proto::MediaRef, String> {
+    let store = attachment_store().lock().map_err(|_| "附件缓存不可用，请重新发送。")?;
+    store.get(&(inbound.owner(), id.to_owned()))
+        .filter(|(at, _)| at.elapsed() < Duration::from_secs(300))
+        .map(|(_, media)| media.clone())
+        .ok_or_else(|| "附件已过期或不属于当前私聊，请重新发送。".into())
+}
+
 pub(crate) async fn dispatch(
     app: &AppHandle,
     inbound: Inbound<'_>,
@@ -2344,6 +2510,7 @@ pub(crate) async fn dispatch(
     if !inbound.real_scope() {
         return None;
     }
+    if let Some(media) = attachment { remember_attachment(&inbound, media); }
     let input = inbound.text.trim();
     let is_confirmation = input.starts_with(CONFIRM_PREFIX) || input == "确认执行补偿";
     let command = ["补偿预览", "补偿核查", "B1联调状态", "B1联调"]
@@ -2403,6 +2570,14 @@ pub(crate) async fn dispatch(
         );
     }
     let test_command = (command == "B1联调").then(|| TestCommand::parse(args));
+    let referenced = match test_command.as_ref().and_then(|c| c.as_ref().ok()).and_then(|c| c.attachment_id()) {
+        Some(_) if attachment.is_some() => return Some("请只选择当前附件或此前的附件消息 ID。".into()),
+        Some(id) => match referenced_attachment(&inbound, id) {
+            Ok(media) => Some(media),
+            Err(error) => return Some(error),
+        },
+        None => None,
+    };
     let result = match (command, test_command) {
         (_, Some(Err(error))) => Err(error),
         (_, command)
@@ -2426,7 +2601,7 @@ pub(crate) async fn dispatch(
             profile_id,
             binding_revision,
             command,
-            attachment,
+            attachment.or(referenced.as_ref()),
         ),
         _ => Err(format!("请输入 {command} 和一个完整的消息号或请求号。")),
     };
@@ -2461,6 +2636,29 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         schema(&db).unwrap();
         db
+    }
+
+    #[test]
+    fn automatic_evidence_mode_prefers_shared_service_and_supports_legacy_local_pair() {
+        let shared = json!({"evidenceMode":"auto","evidenceUrl":"https://evidence.example.invalid/b1",
+            "preflightUrl":"http://127.0.0.1:8080/preflight","taskUrl":"http://127.0.0.1:8080/task"});
+        assert_eq!(evidence_mode(&shared, Kind::Test), Ok(EvidenceMode::External));
+
+        let local = json!({"evidenceMode":"auto",
+            "preflightUrl":"http://127.0.0.1:8080/preflight","taskUrl":"http://127.0.0.1:8080/task"});
+        assert_eq!(evidence_mode(&local, Kind::Test), Ok(EvidenceMode::Local));
+        assert_eq!(evidence_mode(&local, Kind::Production), Err("请先在能力中心配置对应的 B1 证据服务。".into()));
+    }
+
+    #[test]
+    fn automatic_evidence_mode_fails_closed_without_a_complete_transport() {
+        for config in [
+            json!({}),
+            json!({"evidenceMode":"auto","preflightUrl":"http://127.0.0.1:8080/preflight"}),
+            json!({"evidenceMode":"unsupported","evidenceUrl":"https://evidence.example.invalid/b1"}),
+        ] {
+            assert!(evidence_mode(&config, Kind::Test).is_err());
+        }
     }
 
     fn package_fixture(byte: char, name: &str, dependencies: &[&str]) -> Value {

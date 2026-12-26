@@ -36,6 +36,8 @@ export interface CapabilitySnapshot {
   missingSkillPaths?: string[];
   skillPackages?: ManagedSkill[];
 }
+export interface B1DesktopSkillBinding { skillId: string; version: string }
+export interface B1DesktopBinding { revision: number; operator: string; skills: B1DesktopSkillBinding[]; connectorIds: string[] }
 export interface CapabilityApplyResult { applied: string[]; failed: { id: string; message: string }[]; notRunning: string[] }
 export interface CapabilityMutationResult { snapshot: CapabilitySnapshot; application: CapabilityApplyResult }
 export interface CapabilityMutation {

@@ -379,11 +379,8 @@ pub(crate) fn start_process(cwd: &Path, args: &Value) -> Result<String, String> 
 /// aborted), the child is already registered, so the caller has to stop it by id or it
 /// outlives the turn with nobody knowing its number.
 pub(crate) fn start_process_id(cwd: &Path, args: &Value) -> Result<(u32, String), String> {
-    let command = arg_str(args, "command");
-    if command.is_empty() {
-        return Err("命令为空".into());
-    }
-    if command_blocked(&command) {
+    let command = command_text(args)?;
+    if command_blocked(command) {
         return Err("这条命令被拒绝".into());
     }
     let running = with_procs(|_, map| {
@@ -398,7 +395,7 @@ pub(crate) fn start_process_id(cwd: &Path, args: &Value) -> Result<(u32, String)
         ));
     }
     let shell = Shell::parse(&arg_str(args, "shell"));
-    let mut cmd = build(shell, &command, cwd, true);
+    let mut cmd = build(shell, command, cwd, true);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -418,7 +415,7 @@ pub(crate) fn start_process_id(cwd: &Path, args: &Value) -> Result<(u32, String)
             id,
             BgProc {
                 child,
-                command: command.clone(),
+                command: command.to_owned(),
                 output,
                 started: Instant::now(),
             },

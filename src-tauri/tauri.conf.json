@@ -39,7 +39,8 @@
     "active": true,
     "targets": "all",
     "resources": {
-      "resources/tesseract": "resources/tesseract"
+      "resources/tesseract": "resources/tesseract",
+      "resources/b1-skills": "resources/b1-skills"
     },
     "icon": [
       "icons/32x32.png",

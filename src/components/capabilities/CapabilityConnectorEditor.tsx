@@ -36,6 +36,11 @@ export default function CapabilityConnectorEditor({ draft, existing, disabled, o
   const sendingEnabled = enabled && draft.config.sendEnabled === true;
   const credentialPending = pendingSecret || (b1Production && pendingSecondarySecret);
   const credentialConfigured = !!(draft.config.header || (b1Production && draft.config.reportHeader));
+  const evidenceMode = draft.config.evidenceMode || "auto";
+  const b1EvidenceConfigured = evidenceMode === "local"
+    ? Boolean(b1Test ? draft.config.preflightUrl && draft.config.taskUrl : draft.config.productionEvidenceUrl && draft.config.verificationUrl)
+    : Boolean(draft.config.evidenceUrl || (evidenceMode === "auto" && (b1Test ? draft.config.preflightUrl && draft.config.taskUrl : draft.config.productionEvidenceUrl && draft.config.verificationUrl)));
+  const b1ServiceConfigured = b1EvidenceConfigured && Boolean(draft.config.operators?.some(operator => operator.trim())) && (!b1Test || Boolean(draft.config.resourceHost?.trim()));
   const toggleSend = async (sendEnabled: boolean) => {
     if (!sendEnabled || await confirm({ title: t("b1.sendConfirmTitle"), message: t("b1.sendConfirmMessage"), confirmText: t("b1.sendEnable"), icon: "warning" })) {
       patch({ sendEnabled });
@@ -61,15 +66,34 @@ export default function CapabilityConnectorEditor({ draft, existing, disabled, o
       <CapabilityField wide label={t(b1Production ? "b1.reportUrl" : "b1.testUrl")} hint={t(b1Production ? "b1.reportUrlHint" : "b1.testUrlHint")}>{id => (
         <input id={id} className="input-field cap-detail-code" required placeholder={b1Production ? "https://report.example.com/nlp/B1/steel/callback" : "http://127.0.0.1:8080"} value={draft.config.addr || ""} disabled={disabled} onChange={event => patch({ addr: event.target.value })} />
       )}</CapabilityField>
-      <CapabilityField wide label={t("b1.evidenceUrl")} hint={t(b1Production ? "b1.prodEvidenceHint" : "b1.testEvidenceHint")}>{id => (
-        <input id={id} className="input-field cap-detail-code" required placeholder="https://evidence.example.com/b1" value={draft.config.evidenceUrl || ""} disabled={disabled} onChange={event => patch({ evidenceUrl: event.target.value })} />
-      )}</CapabilityField>
-      {b1Test ? <CapabilityField wide label={t("b1.resourceHost")} hint={t("b1.resourceHostHint")}>{id => (
-        <input id={id} className="input-field cap-detail-code" required placeholder="materials.example.com" value={draft.config.resourceHost || ""} disabled={disabled} onChange={event => patch({ resourceHost: event.target.value })} />
-      )}</CapabilityField> : null}
-      <CapabilityField wide label={t("b1.operators")} hint={t("b1.operatorsHint")}>{id => (
-        <textarea id={id} className="input-field cap-detail-code cap-b1-operators" rows={2} required value={draft.config.operators?.join("\n") || ""} disabled={disabled} onChange={event => patch({ operators: event.target.value.split(/\r?\n/) })} />
-      )}</CapabilityField>
+      <details className="cap-detail-field-wide cap-package-card cap-b1-options cap-b1-services" open={false}>
+        <summary>
+          {t("b1.advancedServices")}
+          <span className="cap-b1-option-status" data-attention={!b1ServiceConfigured || undefined}>{t(b1ServiceConfigured ? "b1.advancedServicesConfigured" : "b1.advancedServicesNotConfigured")}</span>
+        </summary>
+        <p className="cap-detail-hint">{t("b1.advancedServicesHint")}</p>
+        <div className="cap-detail-form">
+          <CapabilityField wide label={t("b1.evidenceMode")}>{id => (
+            <Select id={id} value={draft.config.evidenceMode || "auto"} disabled={disabled} onValueChange={value => patch({ evidenceMode: value as "auto" | "local" | "external" })}>
+              <option value="auto">{t("b1.autoEvidence")}</option><option value="external">{t("b1.externalEvidence")}</option><option value="local">{t("b1.localEvidence")}</option>
+            </Select>
+          )}</CapabilityField>
+          {b1Test ? <CapabilityField wide label={t("b1.recognizePath")} hint={t("b1.recognizePathHint")}>{id => (
+            <input id={id} className="input-field cap-detail-code" placeholder="/api/steel/ai/recognize" value={draft.config.recognizePath || ""} disabled={disabled} onChange={event => patch({ recognizePath: event.target.value })} />
+          )}</CapabilityField> : null}
+          {evidenceMode === "local" ? (b1Test ? ["preflightUrl", "taskUrl"] as const : ["productionEvidenceUrl", "verificationUrl"] as const).map(field => (
+            <CapabilityField key={field} wide label={t(`b1.${field}`)}>{id => <input id={id} className="input-field cap-detail-code" placeholder="https://example.com/api" value={draft.config[field] || ""} disabled={disabled} onChange={event => patch({ [field]: event.target.value })} />}</CapabilityField>
+          )) : <CapabilityField wide label={t("b1.evidenceUrl")} hint={t(b1Production ? "b1.prodEvidenceHint" : "b1.testEvidenceHint")}>{id => (
+            <input id={id} className="input-field cap-detail-code" placeholder="https://evidence.example.com/b1" value={draft.config.evidenceUrl || ""} disabled={disabled} onChange={event => patch({ evidenceUrl: event.target.value })} />
+          )}</CapabilityField>}
+          {b1Test ? <CapabilityField wide label={t("b1.resourceHost")} hint={t("b1.resourceHostHint")}>{id => (
+            <input id={id} className="input-field cap-detail-code" placeholder="materials.example.com" value={draft.config.resourceHost || ""} disabled={disabled} onChange={event => patch({ resourceHost: event.target.value })} />
+          )}</CapabilityField> : null}
+          <CapabilityField wide label={t("b1.operators")} hint={t("b1.operatorsHint")}>{id => (
+            <textarea id={id} className="input-field cap-detail-code cap-b1-operators" rows={2} value={draft.config.operators?.join("\n") || ""} disabled={disabled} onChange={event => patch({ operators: event.target.value.split(/\r?\n/) })} />
+          )}</CapabilityField>
+        </div>
+      </details>
       <details className="cap-detail-field-wide cap-package-card cap-b1-options">
         <summary>
           {t("b1.credentials")}

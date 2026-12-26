@@ -423,9 +423,13 @@ pub(crate) fn offered_tools(permission: Permission, reach: Reach) -> Vec<&'stati
         "wecom_send_file",
         // SkyWalking 只读查询：排查线上问题取日志/调用链（agent.rs 按是否配置地址再滤一次）
         "skywalking_query",
+        "b1_status",
+        "b1_preview",
+        "b1_verify",
     ]);
     if writes {
         names.extend([
+            "b1_test",
             "launch_app",
             "open_target",
             "clipboard_write",

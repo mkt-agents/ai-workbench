@@ -46,6 +46,7 @@ mod im_profile_commands;
 mod im_runtime;
 mod im_services;
 mod im_b1;
+mod b1_desktop;
 pub mod im_skill_runtime;
 mod skill_sandbox;
 pub mod im_skywalking_mcp;
@@ -804,6 +805,8 @@ pub fn run() {
             agent_undo::agent_undo_files,
             im_workspace::im_workspace_load,
             capability_commands::capability_snapshot,
+            b1_desktop::b1_desktop_binding_get,
+            b1_desktop::b1_desktop_binding_save,
             capability_commands::capability_save,
             capability_commands::capability_delete,
             capability_commands::capability_check,

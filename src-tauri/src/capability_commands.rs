@@ -33,6 +33,28 @@ fn route_id(id: &str) -> String {
     url::form_urlencoded::byte_serialize(id.as_bytes()).collect()
 }
 
+/// Resolve symbolic package sources before scanning them. The bundled B1
+/// package is exposed to the UI as "builtin:b1" in both dev and packaged runs.
+fn resolve_skill_package_source(app: &tauri::AppHandle, source: &str) -> Result<String, String> {
+    if source != "builtin:b1" {
+        return Ok(source.to_owned());
+    }
+    let installed = app
+        .path()
+        .resource_dir()
+        .map_err(|error| error.to_string())?
+        .join("resources/b1-skills");
+    let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/b1-skills");
+    let path = if installed.is_dir() {
+        installed
+    } else if cfg!(debug_assertions) && dev.is_dir() {
+        dev
+    } else {
+        return Err("内置 B1 技能包不存在。".into());
+    };
+    Ok(path.to_string_lossy().into_owned())
+}
+
 fn im_resource_route(profile_id: &str, kind: &str) -> String {
     format!("im-bots?view=profiles&profile={}&pane=resources&kind={kind}", route_id(profile_id))
 }
@@ -778,6 +800,7 @@ pub async fn capability_skill_package_preview(
     source_path: String,
 ) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || {
+        let source_path = resolve_skill_package_source(&app, &source_path)?;
         let import = skill_packages::scan(&source_path)?;
         let state = app.state::<crate::DbState>();
         let conn = state.conn.lock().map_err(|e| e.to_string())?;
@@ -796,7 +819,12 @@ pub async fn capability_skill_package_install(
 ) -> Result<Value, String> {
     let handle = app.clone();
     let (snapshot, affected) = tokio::task::spawn_blocking(move || -> Result<_, String> {
-        let import = skill_packages::scan(&req.source_path)?;
+        let source_path = resolve_skill_package_source(&handle, &req.source_path)?;
+        let mut req = req;
+        // Stage and record the same resolved directory that was scanned. The
+        // package fingerprint is still pinned by skill_packages::install.
+        req.source_path = source_path.clone();
+        let import = skill_packages::scan(&source_path)?;
         let state = handle.state::<crate::DbState>();
         let mut conn = state.conn.lock().map_err(|e| e.to_string())?;
         if let Some(path) = req

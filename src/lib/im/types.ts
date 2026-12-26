@@ -57,6 +57,8 @@ export interface ImConnector {
     addr?: string; header?: string; timezoneOffsetMinutes?: number; env?: "test" | "prod";
     corpId?: string; corpSecret?: string; url?: string; service?: "wecom" | "feishu" | "dingtalk";
     evidenceUrl?: string; resourceHost?: string; operators?: string[]; sendEnabled?: boolean; reportHeader?: string;
+    evidenceMode?: "auto" | "local" | "external"; recognizePath?: string; preflightUrl?: string; taskUrl?: string;
+    productionEvidenceUrl?: string; verificationUrl?: string;
     uploadAddr?: string; uploadHeader?: string; uploadTenant?: string;
   };
 }

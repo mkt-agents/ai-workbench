@@ -15,7 +15,9 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
         id INTEGER PRIMARY KEY CHECK(id=1), schema_version INTEGER NOT NULL,
         created_at INTEGER NOT NULL, initial_revision INTEGER NOT NULL,
         legacy_settings_ciphertext TEXT NOT NULL,
-        imported_document_ciphertext TEXT NOT NULL);",
+        imported_document_ciphertext TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS b1_desktop_binding (
+        id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);",
     )
 }
 

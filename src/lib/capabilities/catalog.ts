@@ -39,12 +39,26 @@ export function buildCapabilityCatalog(snapshot: CapabilitySnapshot): Capability
         complete = Boolean(c.addr?.trim()); capabilities = ["logs", "trace", "metrics"]; break;
       case "wecom-business":
         complete = Boolean(c.corpId?.trim() && c.corpSecret?.trim()); capabilities = ["documents", "calendar", "sheets"]; break;
-      case "b1-test":
-        complete = Boolean(c.addr?.trim() && c.resourceHost?.trim() && c.evidenceUrl?.trim() && c.operators?.length);
+      case "b1-test": {
+        const evidenceMode = c.evidenceMode || "auto";
+        const evidenceConfigured = evidenceMode === "local"
+          ? c.preflightUrl?.trim() && c.taskUrl?.trim()
+          : evidenceMode === "auto"
+            ? (c.evidenceUrl?.trim() || c.preflightUrl?.trim() && c.taskUrl?.trim())
+            : c.evidenceUrl?.trim();
+        complete = Boolean(c.addr?.trim() && c.resourceHost?.trim() && evidenceConfigured && c.operators?.length);
         environment = "test"; capabilities = ["b1-test"]; break;
-      case "b1-production":
-        complete = Boolean(c.addr?.trim() && c.evidenceUrl?.trim() && c.operators?.length);
+      }
+      case "b1-production": {
+        const evidenceMode = c.evidenceMode || "auto";
+        const evidenceConfigured = evidenceMode === "local"
+          ? c.productionEvidenceUrl?.trim() && c.verificationUrl?.trim()
+          : evidenceMode === "auto"
+            ? (c.evidenceUrl?.trim() || c.productionEvidenceUrl?.trim() && c.verificationUrl?.trim())
+            : c.evidenceUrl?.trim();
+        complete = Boolean(c.addr?.trim() && evidenceConfigured && c.operators?.length);
         environment = "prod"; capabilities = c.sendEnabled ? ["b1-preview", "b1-send"] : ["b1-preview"]; break;
+      }
       default:
         complete = Boolean(c.url?.trim()); capabilities = [c.service || "wecom"];
     }

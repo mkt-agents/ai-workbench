@@ -1067,8 +1067,20 @@ fn update_at(
             .as_array_mut()
             .ok_or("能力方案配置损坏")?
         {
-            if let Some(bindings) = profile["skillPackageBindings"].as_array_mut() {
-                bindings.retain(|binding| binding["skillId"] != request.id);
+            // Older profiles may omit skillPackageBindings entirely. Using
+            // IndexMut here would insert a null field and make validation fail
+            // with "目录技能绑定必须是数组" while deleting an unused package.
+            match profile.get_mut("skillPackageBindings") {
+                Some(Value::Array(bindings)) => {
+                    bindings.retain(|binding| binding["skillId"] != request.id);
+                }
+                Some(Value::Null) => {
+                    profile
+                        .as_object_mut()
+                        .expect("profile must be an object")
+                        .remove("skillPackageBindings");
+                }
+                _ => {}
             }
         }
         all.remove(index);
@@ -1442,6 +1454,33 @@ mod tests {
         assert_eq!(deleted["profiles"][0]["skillPackageBindings"], json!([]));
         assert!(packages(&deleted).unwrap().is_empty());
         assert!(!fixture.store().join(edited.bundle).exists());
+    }
+
+    #[test]
+    fn remove_unbound_package_preserves_profiles_without_package_bindings() {
+        let fixture = Fixture::new();
+        fixture.skill("one", "Local contents.");
+        let mut db = database();
+        let import = fixture.import("").unwrap();
+        let install = request(&db, &import);
+        install_at(&mut db, &install, import, &fixture.store()).unwrap();
+        let installed = packages(&workspace(&db)).unwrap().remove(0);
+        assert!(workspace(&db)["profiles"][0].get("skillPackageBindings").is_none());
+
+        let remove = UpdateRequest {
+            id: installed.id,
+            version: installed.version,
+            expected_revision: workspace(&db)["revision"].as_u64().unwrap(),
+            enabled: None,
+            entries: None,
+            remove: true,
+            detach: false,
+            workspace_path: None,
+        };
+        update_at(&mut db, &remove, &fixture.store()).unwrap();
+        let deleted = workspace(&db);
+        assert!(deleted["profiles"][0].get("skillPackageBindings").is_none());
+        assert!(packages(&deleted).unwrap().is_empty());
     }
 
     #[test]

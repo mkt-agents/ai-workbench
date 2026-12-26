@@ -193,6 +193,23 @@ fn tools(resources: &Resources) -> Vec<Value> {
     let string = json!({"type":"string"});
     let mut items = vec![tool("read_reference", "Read a bound package SKILL.md or a relative references/ or agents/ text file. A sibling reference also requires an explicitly bound current sibling package.",
         json!({"skillId":string,"path":string}), &["skillId", "path"], true)];
+    let has_skill = |name: &str| resources.packages.iter().any(|s| s.name == name);
+    let has_connector = |kind: &str| resources.connectors().any(|c| c["kind"] == kind);
+    if has_skill("steel-b1-e2e-test") && has_connector("b1-test") {
+        if resources.may_run() {
+            items.push(tool("b1_test", "Submit an isolated B1 test only from the user's explicit complete B1联调 command. Never invent a material URL or attachment.",
+                json!({"command":string}), &["command"], false));
+        }
+        items.push(tool("b1_status", "Query an existing B1 test by the request ID supplied in the current private message.",
+            json!({"id":string}), &["id"], true));
+    }
+    if has_skill("steel-b1-prod-compensation") && has_skill(LOG_SKILL)
+        && has_connector("b1-production") && has_connector("skywalking") {
+        items.push(tool("b1_preview", "Read a production compensation draft for the message ID supplied by the user. This cannot send or authorize a production callback.",
+            json!({"id":string}), &["id"], true));
+        items.push(tool("b1_verify", "Verify production results for the message ID supplied in the current private message.",
+            json!({"id":string}), &["id"], true));
+    }
     for (index, skill) in resources.packages.iter().enumerate() {
         for (entry_index, entry) in skill.entries.iter().enumerate() {
             if resources.entry(skill, &entry.id).is_err() { continue; }
@@ -336,6 +353,31 @@ async fn call(app: &AppHandle, scope: &Arc<Scope>, resources: &Resources, name: 
     match name {
         "read_reference" => skill_packages::read_reference(&resources.packages, text(args,"skillId"), text(args,"path")),
         "query_logs" => query_logs(&scope.user_text, resources, args, &scope.budget).await,
+        "b1_test" | "b1_status" | "b1_preview" | "b1_verify" => {
+            // Both enterprise WeChat and personal WeChat use the shared IM
+            // engine.  The session key is deliberately opaque (and the
+            // Weixin adapter does not use the `wecom:dm:` prefix), so private
+            // scope must be decided from the account channel plus the
+            // admission owner rather than from a transport-specific key.
+            if !matches!(scope.channel.as_str(), "wecom" | "weixin")
+                || !scope.owner.chat.starts_with("dm:")
+                || scope.owner.session.is_empty()
+            {
+                return Err("B1 工具仅支持已授权的私聊。".into());
+            }
+            scope.verify(app).await?;
+            // `request` is the diagnostics/approval key (`wecom-<message>`),
+            // while the attachment cache is intentionally keyed by the raw
+            // platform message id. Keep both identities separate.
+            let message_id = scope.request.strip_prefix("wecom-").unwrap_or(scope.request.as_str());
+            let inbound = crate::im_b1::Inbound {
+                account_id: &scope.account, bot: &scope.owner.bot, session: &scope.owner.session,
+                user: &scope.owner.user, message_id, request_id: &scope.request,
+                text: &scope.user_text, plain_private: true, arrived_ms: chrono::Utc::now().timestamp_millis(),
+                previous_message_id: None,
+            };
+            crate::im_b1::agent_call(app, &inbound, &scope.profile, scope.binding, name, args).await
+        }
         _ => {
             let _run = scope.script.try_lock().map_err(|_| "本轮已有脚本在运行")?;
             let (skill_index, entry_index) = name.strip_prefix("run_").and_then(|s| s.split_once('_')).ok_or("入口索引无效")?;
