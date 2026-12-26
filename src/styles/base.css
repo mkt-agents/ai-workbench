@@ -156,7 +156,8 @@ input, select, textarea { font-family: inherit; }
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--space-4);
+  /* 横向间距由 .main-body 统一提供，避免页面之间出现双重留白。 */
+  padding: var(--space-3) 0 var(--space-4);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);

@@ -72,7 +72,7 @@ export default function AiHubHeader(props: Props) {
         </div>
         {/* 问答回合在后台执行时切到了工具箱：这里必须有停止入口，
             否则 agent_run 会一直跑完（停止按钮原本只在问答视图的输入框里） */}
-        {mode === "tools" && busy && agentApproval && (
+        {mode === "tools" && busy && agentApproval && (!agentApproval.kind || agentApproval.kind === "approval") && (
           <div className="qa-busy-pill is-approval" role="group" aria-label={t("busyApproval")}>
             <Loader2 size={11} className="spin" />
             <span>{t("busyApproval")}</span>
@@ -90,6 +90,14 @@ export default function AiHubHeader(props: Props) {
             <button type="button" className="qa-busy-act" onClick={() => onDecideAgent("deny")}>
               {t("agent.deny")}
             </button>
+          </div>
+        )}
+        {mode === "tools" && busy && agentApproval && (agentApproval.kind === "question" || agentApproval.kind === "plan") && (
+          <div className="qa-busy-pill is-approval" role="status">
+            <Loader2 size={11} className="spin" />
+            <span>
+              {agentApproval.kind === "plan" ? t("agent.planApproveTitle") : t("agent.askTitle")}
+            </span>
           </div>
         )}
         {mode === "tools" && busy && !agentApproval && (

@@ -11,12 +11,12 @@ import { useConfirm } from "../ConfirmModal";
 import Select from "../Select";
 import ImProfileEditor from "./ImProfileEditor";
 
-export default function ImProfiles({ workspace, disabled, selectedProfileId, onEditingChange }: { workspace: ImWorkspace; disabled: boolean; selectedProfileId?: string | null; onEditingChange: (value: boolean) => void }) {
+export default function ImProfiles({ workspace, disabled, onEditingChange }: { workspace: ImWorkspace; disabled: boolean; onEditingChange: (value: boolean) => void }) {
   const { t } = useTranslation("imBot");
   const confirm = useConfirm();
   const models = useGlobalStore(state => state.aiModels);
   const [editing, setEditing] = useState<ImProfile | null>(() => {
-    const id = selectedProfileId || new URLSearchParams(window.location.hash.split("?")[1]).get("profile");
+    const id = new URLSearchParams(window.location.hash.split("?")[1]).get("profile");
     return id ? editorMemory.get(id)?.draft || workspace.profiles.find(profile => profile.id === id) || null : null;
   });
   const [filters, setFilters] = useState(() => ({ ...profileListMemory }));
@@ -27,11 +27,6 @@ export default function ImProfiles({ workspace, disabled, selectedProfileId, onE
   useEffect(() => { if (error && !editing) setProfileLocation(); }, []);
   useEffect(() => { Object.assign(profileListMemory, filters); }, [filters]);
   useEffect(() => { onEditingChange(!!editing); return () => onEditingChange(false); }, [!!editing, onEditingChange]);
-  useEffect(() => {
-    if (!selectedProfileId || editing?.id === selectedProfileId) return;
-    const profile = editorMemory.get(selectedProfileId)?.draft || workspace.profiles.find(item => item.id === selectedProfileId);
-    if (profile) { setEditing(profile); setProfileLocation(profile.id); }
-  }, [selectedProfileId]);
   useEffect(() => {
     let generation = 0;
     const hash = () => {
@@ -89,7 +84,7 @@ export default function ImProfiles({ workspace, disabled, selectedProfileId, onE
         if (config.engine === "dsh") model = config.dshModel ? friendlyDshModel(config.dshModel) : t("engine.dshAutomatic");
         if (config.engine === "codex") model = config.codexModel || t("codex.defaultModel");
         return <article className="im-resource-card im-profile-card" key={profile.id}><div className="im-profile-card-top"><div className="im-resource-icon"><Layers3 size={19} /></div><div className="im-resource-main"><h3>{profile.name}</h3><p><span className="im-engine-tag">{engineLabel(config.engine, t("tianji"))}</span><span className="im-profile-permission"><ShieldCheck size={12} />{t(`permissions.${effectivePermission(config)}`)}</span></p></div><div className="ip-card-menu"><button id={`profile-menu-${profile.id}`} type="button" className="btn btn-ghost btn-small" aria-label={`${t("workbench.more")} ${profile.name}`} aria-expanded={menu === profile.id} onClick={() => setMenu(value => value === profile.id ? "" : profile.id)}><MoreHorizontal size={16} /></button>{menu === profile.id ? <div className="ip-card-popover"><button type="button" disabled={disabled || working} onClick={() => open({ ...structuredClone(profile), id: crypto.randomUUID(), revision: 0, name: t("profiles.copyName", { name: profile.name }) })}><Copy size={13} />{t("duplicate")}</button><button type="button" disabled={disabled || working || !!accounts.length} title={t(accounts.length ? "profiles.inUse" : "remove")} onClick={() => void remove(profile)}><Trash2 size={13} />{t("remove")}</button>{accounts.length ? <small>{t("profiles.inUse")}</small> : null}</div> : null}</div></div>
-          <div className="ip-card-model"><Cpu size={14} /><span title={model}>{model}</span></div><div className="im-profile-workspace"><FolderGit2 size={14} /><span className="im-path" title={profile.config.repoPath}>{profile.config.repoPath || t("profiles.noWorkspace")}</span></div><div className="im-profile-resources"><span><BookOpen size={13} />{t("tabs.skills")} <b>{profile.skillNames.length}</b></span><span><Cable size={13} />{t("tabs.connectors")} <b>{profile.connectorIds.length}</b></span><span><Plug size={13} />MCP <b>{profile.mcpServerIds.length}</b></span></div>
+          <div className="ip-card-model"><Cpu size={14} /><span title={model}>{model}</span></div><div className="im-profile-workspace"><FolderGit2 size={14} /><span className="im-path" title={profile.config.repoPath}>{profile.config.repoPath || t("profiles.noWorkspace")}</span></div><div className="im-profile-resources"><span><BookOpen size={13} />{t("tabs.skills")} <b>{profile.skillNames.length + (profile.skillPackageBindings?.length || 0)}</b></span><span><Cable size={13} />{t("tabs.connectors")} <b>{profile.connectorIds.length}</b></span><span><Plug size={13} />MCP <b>{profile.mcpServerIds.length}</b></span></div>
           <footer><div className="ip-card-users"><span title={accounts.map(account => account.name).join(" · ")}>{accounts.length ? accounts.map(account => account.name).join(" · ") : t("profiles.unused")}</span><small>v{profile.revision}</small></div><button type="button" className="btn btn-secondary btn-small" disabled={disabled || working} onClick={() => open(profile)}><Pencil size={12} />{t("edit")}<ArrowUpRight size={12} /></button></footer></article>;
       })}
     </div>}

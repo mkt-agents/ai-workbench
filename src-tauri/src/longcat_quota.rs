@@ -5,6 +5,7 @@
 //! 2. POST /api/pay/quota/metering/token-packs/summary (primary, best-effort)
 //! 3. Fallback GET /api/lc-platform/v1/tokenUsage when no usable lot
 //! 4. GET /api/lc-platform/v1/pending-fuel-packages (secondary, best-effort)
+//! 5. GET /api/pay/commercial/free-model/access (daily free models, best-effort)
 //!
 //! Full Cookie is stored in quota_accounts.access_token; subject prefers userId.
 
@@ -24,6 +25,7 @@ const USER_CURRENT: &str = "/api/v1/user-current";
 const TOKEN_PACKS_SUMMARY: &str = "/api/pay/quota/metering/token-packs/summary";
 const TOKEN_USAGE: &str = "/api/lc-platform/v1/tokenUsage";
 const PENDING_FUEL: &str = "/api/lc-platform/v1/pending-fuel-packages";
+const FREE_MODEL_ACCESS: &str = "/api/pay/commercial/free-model/access";
 const LOGIN_ENTRY: &str = "https://longcat.chat/platform/";
 const WINDOW_LABEL: &str = "longcat-login";
 const CLOSE_DELAY: Duration = Duration::from_millis(250);
@@ -31,6 +33,14 @@ const CLOSE_DELAY: Duration = Duration::from_millis(250);
 const SESSION_EXPIRED: &str = "登录已过期，请重新登录或粘贴 Cookie";
 const EMPTY_COOKIE: &str = "Cookie 为空";
 const USER_MISMATCH: &str = "登录的 LongCat 账号与这张卡片不是同一个，请换回原账号";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LongcatFreeModelQuotaDto {
+    pub model_id: String,
+    pub remaining_token: f64,
+    pub total_token: Option<f64>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +56,7 @@ pub struct LongcatQuotaDto {
     pub fuel_total: Option<f64>,
     pub fuel_available: Option<f64>,
     pub fuel_expire_at: Option<i64>,
+    pub free_models: Vec<LongcatFreeModelQuotaDto>,
     pub needs_reauth: bool,
     pub at: i64,
 }
@@ -69,6 +80,7 @@ impl LongcatQuotaDto {
             fuel_total: None,
             fuel_available: None,
             fuel_expire_at: None,
+            free_models: Vec::new(),
             needs_reauth,
             at: now_unix(),
         }
@@ -87,6 +99,7 @@ impl LongcatQuotaDto {
             fuel_total: snap.fuel_total,
             fuel_available: snap.fuel_available,
             fuel_expire_at: snap.fuel_expire_at,
+            free_models: snap.free_models,
             needs_reauth: false,
             at: now_unix(),
         }
@@ -103,6 +116,7 @@ struct QuotaSnapshot {
     fuel_total: Option<f64>,
     fuel_available: Option<f64>,
     fuel_expire_at: Option<i64>,
+    free_models: Vec<LongcatFreeModelQuotaDto>,
 }
 
 fn strip_cookie_prefix(raw: &str) -> &str {
@@ -324,6 +338,37 @@ pub fn parse_fuel_packages(body: &Value) -> Option<(f64, f64, Option<i64>)> {
     Some((total, remaining, nearest))
 }
 
+pub fn parse_free_model_access(body: &Value) -> Option<Vec<LongcatFreeModelQuotaDto>> {
+    let data = envelope_data(body);
+    let has_permission = data.get("hasPermission")?.as_bool()?;
+    if !has_permission {
+        return Some(Vec::new());
+    }
+    let models = data.get("models")?.as_array()?;
+    Some(
+        models
+            .iter()
+            .filter_map(|model| {
+                let model_id =
+                    json_str(model, "modelId").or_else(|| json_str(model, "model_id"))?;
+                let remaining_token = json_f64(model, "remainingQuota")
+                    .or_else(|| json_f64(model, "remaining_quota"))?
+                    .max(0.0);
+                let total_token =
+                    json_f64(model, "totalQuota").or_else(|| json_f64(model, "total_quota"));
+                if matches!(total_token, Some(total) if total <= 0.0) {
+                    return None;
+                }
+                Some(LongcatFreeModelQuotaDto {
+                    model_id,
+                    remaining_token,
+                    total_token,
+                })
+            })
+            .collect(),
+    )
+}
+
 async fn fetch_snapshot(client: &reqwest::Client, cookie: &str) -> Result<QuotaSnapshot, String> {
     let cookie = normalize_cookie_header(cookie)?;
     let (status, account_body) =
@@ -387,6 +432,20 @@ async fn fetch_snapshot(client: &reqwest::Client, cookie: &str) -> Result<QuotaS
         }
     }
 
+    let mut free_models = Vec::new();
+    if let Ok((st, body)) =
+        request_json(client, reqwest::Method::GET, FREE_MODEL_ACCESS, &cookie).await
+    {
+        if is_auth_failure(st, &body) {
+            return Err(SESSION_EXPIRED.to_string());
+        }
+        if (200..300).contains(&st) {
+            if let Some(models) = parse_free_model_access(&body) {
+                free_models = models;
+            }
+        }
+    }
+
     Ok(QuotaSnapshot {
         account_name,
         subject,
@@ -396,6 +455,7 @@ async fn fetch_snapshot(client: &reqwest::Client, cookie: &str) -> Result<QuotaS
         fuel_total,
         fuel_available,
         fuel_expire_at,
+        free_models,
     })
 }
 
@@ -761,6 +821,51 @@ mod tests {
         assert_eq!(total, 300.0);
         assert_eq!(avail, 150.0);
         assert!(exp.is_some());
+    }
+
+    #[test]
+    fn parse_free_model_daily_quotas() {
+        let body = json!({
+            "code": 0,
+            "data": {
+                "hasPermission": true,
+                "models": [
+                    {
+                        "modelId": "LongCat-2.6-Flash-Preview",
+                        "remainingQuota": 5000000,
+                        "totalQuota": 5000000
+                    },
+                    {
+                        "modelId": "LongCat-Exhausted",
+                        "remainingQuota": -10,
+                        "totalQuota": 2000
+                    },
+                    {
+                        "modelId": "LongCat-Disabled",
+                        "remainingQuota": 0,
+                        "totalQuota": 0
+                    }
+                ]
+            }
+        });
+        let models = parse_free_model_access(&body).unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].model_id, "LongCat-2.6-Flash-Preview");
+        assert_eq!(models[0].remaining_token, 5_000_000.0);
+        assert_eq!(models[0].total_token, Some(5_000_000.0));
+        assert_eq!(models[1].model_id, "LongCat-Exhausted");
+        assert_eq!(models[1].remaining_token, 0.0);
+        assert_eq!(models[1].total_token, Some(2000.0));
+    }
+
+    #[test]
+    fn parse_free_model_access_without_permission() {
+        let body = json!({
+            "code": 0,
+            "data": { "hasPermission": false }
+        });
+        assert_eq!(parse_free_model_access(&body).unwrap().len(), 0);
+        assert!(parse_free_model_access(&json!({ "code": 0, "data": {} })).is_none());
     }
 
     #[test]

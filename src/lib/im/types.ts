@@ -36,15 +36,29 @@ export interface ImProfile {
   revision: number;
   config: ImAnswerConfig;
   skillNames: string[];
+  skillPackageBindings?: ImSkillPackageBinding[];
   mcpServerIds: string[];
   connectorIds: string[];
+}
+
+export interface ImSkillPackageBinding {
+  skillId: string;
+  version: string;
+  entryIds: string[];
 }
 
 export interface ImConnector {
   id: string;
   name: string;
-  kind: "skywalking" | "wecom-business" | "notification";
-  config: { addr?: string; header?: string; timezoneOffsetMinutes?: number; env?: "test" | "prod"; corpId?: string; corpSecret?: string; url?: string; service?: "wecom" | "feishu" | "dingtalk" };
+  kind: "skywalking" | "wecom-business" | "notification" | "b1-test" | "b1-production";
+  enabled?: boolean;
+  config: {
+    enabled?: boolean;
+    addr?: string; header?: string; timezoneOffsetMinutes?: number; env?: "test" | "prod";
+    corpId?: string; corpSecret?: string; url?: string; service?: "wecom" | "feishu" | "dingtalk";
+    evidenceUrl?: string; resourceHost?: string; operators?: string[]; sendEnabled?: boolean; reportHeader?: string;
+    uploadAddr?: string; uploadHeader?: string; uploadTenant?: string;
+  };
 }
 
 export interface ImSkill {

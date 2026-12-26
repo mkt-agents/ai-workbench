@@ -4,8 +4,16 @@
 
 /* Mid-narrow: reduce padding, wrap toolbars, stack plugin layout */
 @media (max-width: 960px) {
+  :root {
+    --page-gutter: 8px;
+  }
+
   .main-body {
-    padding: 12px 14px;
+    padding: 12px var(--page-gutter);
+  }
+
+  .main-body.is-flush {
+    padding: 6px var(--page-gutter) 8px;
   }
 
   .main-header {
@@ -13,7 +21,7 @@
   }
 
   .page-scrollable {
-    padding: 12px 14px;
+    padding: var(--space-3) 0 var(--space-4);
   }
 
   .plugin-list {

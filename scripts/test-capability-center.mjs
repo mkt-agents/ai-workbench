@@ -50,11 +50,88 @@ assert.deepEqual(catalog.filterCapabilityResources(withBuiltin, { kind: 'mcp' })
 const builtinDetail = loadModule('../src/components/capabilities/ReverseDocBuiltinDetail.tsx', 'tsx').default;
 const referenceLinks = loadModule('../src/components/capabilities/RunToolReferenceLinks.tsx', 'tsx').default;
 const mcpTools = loadModule('../src/components/capabilities/CapabilityMcpTools.tsx', 'tsx').default;
+const packageImport = loadModule('../src/components/capabilities/CapabilitySkillPackageImport.tsx', 'tsx', {
+  '../../core/store': { useGlobalStore: () => () => Promise.resolve(null) },
+  '../../lib/capabilities/api': { capabilityApi: {} },
+}).default;
+const capabilityField = loadModule('../src/components/capabilities/CapabilityField.tsx', 'tsx').default;
+const confirmModal = { useConfirm: () => () => Promise.resolve(true) };
+const secretField = loadModule('../src/components/capabilities/CapabilitySecretField.tsx', 'tsx', {
+  '../ConfirmModal': confirmModal,
+  './CapabilityField': capabilityField,
+}).default;
+const { default: connectorEditor, setConnectorEnabled } = loadModule('../src/components/capabilities/CapabilityConnectorEditor.tsx', 'tsx', {
+  '../ConfirmModal': confirmModal,
+  '../Select': () => null,
+  './CapabilityField': capabilityField,
+  './CapabilitySecretField': secretField,
+});
+const packageDetail = loadModule('../src/components/capabilities/CapabilityPackageDetail.tsx', 'tsx', {
+  '../../lib/capabilities/api': { capabilityApi: {} },
+  '../../lib/capabilities/packageConnectors': load('packageConnectors'),
+  '../ConfirmModal': confirmModal,
+  './CapabilityPackageEntries': () => null,
+}).default;
+const productionEnabled = { id: 'prod', kind: 'b1-production', config: { sendEnabled: true } };
+const productionDisabled = setConnectorEnabled(productionEnabled, false);
+assert.equal(productionDisabled.config.sendEnabled, false);
+assert.equal(productionDisabled.enabled, false);
+assert.equal(setConnectorEnabled(productionDisabled, true).config.sendEnabled, false);
+const legacyDisabled = setConnectorEnabled({ ...productionEnabled, config: { enabled: false, sendEnabled: true } }, true);
+assert.deepEqual(legacyDisabled.config, { sendEnabled: false });
+const disabledSnapshot = { ...snapshot, workspace: { ...snapshot.workspace, connectors: [{ ...snapshot.workspace.connectors[0], enabled: false }] } };
+assert.equal(catalog.buildCapabilityCatalog(disabledSnapshot).find(r => r.id === 'c1').status, 'disabled');
 for (const language of ['en-US', 'zh-CN']) {
   const labels = JSON.parse(readFileSync(new URL(`../src/locales/${language}/capabilities.json`, import.meta.url), 'utf8'));
   const i18n = createInstance();
   await i18n.init({ lng: language, resources: { [language]: { capabilities: labels } } });
   const render = (component, props) => renderToStaticMarkup(createElement(I18nextProvider, { i18n }, createElement(component, props)));
+  const importPage = render(packageImport, { revision: 4, disabled: false });
+  assert.ok(importPage.includes(labels.package.importTitle) && importPage.includes(labels.package.importFooter));
+  assert.match(importPage, /<button[^>]*disabled=""[^>]*>/, 'installation requires a preview');
+  const connectorProps = {
+    existing: true, disabled: false, onPendingChange() {}, onPendingSecondarySecretChange() {}, onChange() {},
+    draft: { id: 'b1', name: 'B1 fixture', kind: 'b1-test', config: {
+      uploadAddr: 'https://isolated.example.test', uploadTenant: 'tenant-a', uploadHeader: 'enc:v1:fixture-secret',
+    } },
+  };
+  const testConnector = render(connectorEditor, connectorProps);
+  assert.ok(testConnector.includes(labels.detail.connector.enabled));
+  assert.ok(testConnector.includes(labels.b1.quickTest));
+  assert.equal((testConnector.match(/ required=""/g) || []).length, 4);
+  assert.equal((testConnector.match(/<details[ >]/g) || []).length, 2);
+  assert.doesNotMatch(testConnector, /<details[^>]* open/);
+  assert.ok(testConnector.includes(labels.b1.upload.title) && testConnector.includes(labels.b1.upload.header));
+  assert.ok(testConnector.includes('https://isolated.example.test') && testConnector.includes('tenant-a'));
+  assert.ok(!testConnector.includes(labels.b1.reportHeader));
+  assert.doesNotMatch(testConnector, /fixture-secret/, 'stored credentials are masked');
+  const productionConnector = render(connectorEditor, { ...connectorProps, draft: {
+    ...connectorProps.draft, kind: 'b1-production', config: {
+      ...connectorProps.draft.config, reportHeader: 'enc:v1:report-fixture-secret', header: 'enc:v1:evidence-fixture-secret',
+    },
+  } });
+  assert.ok(!productionConnector.includes(labels.b1.upload.title) && !productionConnector.includes('https://isolated.example.test'));
+  assert.ok(productionConnector.includes(labels.b1.quickPreview) && productionConnector.includes(labels.b1.sendingOff));
+  assert.equal((productionConnector.match(/ required=""/g) || []).length, 3);
+  assert.equal((productionConnector.match(/<details[ >]/g) || []).length, 2);
+  assert.doesNotMatch(productionConnector, /<details[^>]* open/);
+  assert.ok(productionConnector.includes(labels.b1.reportHeader) && productionConnector.includes(labels.b1.reportHeaderHint));
+  assert.ok(productionConnector.includes(labels.b1.evidenceHeader));
+  assert.doesNotMatch(productionConnector, /fixture-secret/, 'stored Report and evidence credentials are masked');
+  const pendingCredential = render(connectorEditor, { ...connectorProps, pendingSecondarySecret: true });
+  assert.ok(pendingCredential.includes(labels.b1.credentialPending));
+  const enabledProductionMarkup = render(connectorEditor, { ...connectorProps, draft: productionEnabled });
+  assert.ok(enabledProductionMarkup.includes(labels.b1.sendingEnabled));
+  const disabledProductionMarkup = render(connectorEditor, { ...connectorProps, draft: productionDisabled });
+  assert.match(disabledProductionMarkup, /<input type="checkbox" disabled=""\/>/);
+  assert.ok(disabledProductionMarkup.includes(labels.b1.disableConnectorHint));
+  const logSkill = { id: 'logs-fixture', name: 'pmys-skywalking-logs', version: 'fixture', enabled: true, dependencies: [], files: ['agents/openai.yaml', 'agents/runtime.exe'], entries: [] };
+  const logPackage = render(packageDetail, { resource: { status: 'available', usage: [] }, skill: logSkill,
+    snapshot: { ...snapshot, workspace: { ...snapshot.workspace, connectors: [...snapshot.workspace.connectors, { id: 'legacy', name: 'legacy-fixture', kind: 'skywalking', config: {} }] } } });
+  assert.ok(logPackage.includes(labels.package.workflowConnectorTypes) && logPackage.includes(labels.package.skywalkingEnvironmentRequired));
+  assert.ok(logPackage.includes('生产日志') && !logPackage.includes('legacy-fixture'));
+  assert.match(logPackage, /<button[^>]*><code>agents\/openai\.yaml<\/code><\/button>/);
+  assert.match(logPackage, /<li><code>agents\/runtime\.exe<\/code><\/li>/);
   const builtin = render(builtinDetail, { tools: reverseDocBuiltinTools });
   assert.doesNotMatch(builtin, /<button|<input|<form/);
   assert.equal((builtin.match(/<summary>/g) || []).length, 4);
@@ -103,12 +180,18 @@ const state = { snapshot, snapshotWorkspacePath: 'D:/repo', resources, busy: fal
 const storedUi = { workspacePath: 'D:/old', selectedKey: 'skill:docs', query: 'stale filter', source: 'builtin', status: 'disabled' };
 globalThis.localStorage = { getItem: () => JSON.stringify(storedUi) };
 globalThis.window = { location: { hash: '' } };
+window.location.hash = '#capability-center?kind=connector&action=connector&connectorKind=b1-test&returnTo=im-bots%3Fview%3Dprofiles%26profile%3Dp%26pane%3Dresources%26kind%3Dskill';
+assert.deepEqual(nav.readCapabilityLocation(), { kind:'connector', action:'connector', connectorKind:'b1-test', returnTo:'im-bots?view=profiles&profile=p&pane=resources&kind=skill' });
+window.location.hash = '#capability-center?kind=skill&connectorKind=b1-test';
+assert.equal(nav.readCapabilityLocation().connectorKind, undefined);
 const Center = loadModule('../src/components/CapabilityCenter.tsx', 'tsx', {
   '../lib/capabilities/catalog': catalog, '../lib/capabilities/navigation': nav,
   '../lib/capabilities/store': { useCapabilityStore: () => state },
   './ConfirmModal': { useConfirm: () => () => true }, './Select': () => null, './imBot/ImMcpAccess': () => null,
   './capabilities/CapabilityList': props => createElement('output', {}, props.resources.map(row => row.key).join(',')),
-  './capabilities/CapabilityDetail': props => createElement('article', {}, props.resource?.name),
+  './capabilities/CapabilityDetail': props => createElement('article', {}, props.resource?.name || props.initialConnectorKind),
+  './capabilities/CapabilityPackageDetail': props => createElement('article', {}, props.skill.version),
+  './capabilities/CapabilitySkillPackageImport': packageImport,
   './capabilities/ReverseDocBuiltinDetail': builtinDetail, './capabilities/RunToolReferenceLinks': referenceLinks,
 }).default;
 const renderRoute = hash => {
@@ -130,3 +213,15 @@ assert.ok(renderRoute('#/capability-center?guide=reverse-doc&tool=fixture_write'
 const skillView = renderRoute('#/capability-center?kind=skill&id=reverse-doc' + scoped);
 assert.ok(skillView.includes('<article>reverse-doc</article>') && !skillView.includes('cap-guide-access'));
 console.log('Legacy guide, search deep links and the same-name skill resolve independently');
+
+const pkg = { id: 'package-fixture', name: 'docs', description: 'Managed skill', enabled: true, version: 'version1', files: ['SKILL.md', 'references/example.md'], dependencies: [], entries: [] };
+const pkgCheck = { ...check, kind: 'skill', id: pkg.id, fingerprint: pkg.version, ok: false };
+state.snapshot = { ...snapshot, skillPackages: [pkg], checks: [pkgCheck] };
+state.resources = catalog.buildCapabilityCatalog(state.snapshot);
+assert.equal(state.resources.find(item => item.id === pkg.id).status, 'failed');
+assert.equal(catalog.buildCapabilityCatalog({ ...state.snapshot, skillPackages: [{ ...pkg, version: 'version2' }] }).find(item => item.id === pkg.id).status, 'available');
+assert.ok(renderRoute('#/capability-center?action=import-package' + scoped).includes(labels.package.importTitle));
+assert.ok(renderRoute('#/capability-center?action=connector&connectorKind=b1-production' + scoped).includes('<article>b1-production</article>'));
+assert.ok(renderRoute('#/capability-center?kind=skill&id=' + pkg.id + scoped).includes('<article>version1</article>'));
+assert.ok(renderRoute('#/capability-center?kind=skill&id=docs' + scoped).includes('<article>docs</article>'));
+console.log('Directory skill import, legacy skill routing and package check versioning passed');

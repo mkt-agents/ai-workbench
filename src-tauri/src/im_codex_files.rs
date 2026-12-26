@@ -473,7 +473,10 @@ impl ReadTools {
         if crate::agent_tools::is_computer(name) {
             return crate::agent_policy::tool_gate(self.permission, name, "");
         }
-        if self.mcp.iter().any(|binding| binding.full_name == name) {
+        if let Some(binding) = self.mcp.iter().find(|binding| binding.full_name == name) {
+            if crate::im_skill_runtime::is_bridge(&binding.server) {
+                return Gate::Allow;
+            }
             return crate::agent_policy::tool_gate(self.permission, name, "");
         }
         if matches!(name, "update_plan" | "hosts" | "runtime" | "tunnel" | "clipboard_read" | "clipboard_write" | "kill_process" | "kill_port" | "launch_app" | "open_target") {

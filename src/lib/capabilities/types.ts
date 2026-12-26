@@ -24,6 +24,7 @@ export interface CapabilityResourceSummary {
   source: string; workspacePath?: string; environment?: string; status: CapabilityStatus;
   usage: CapabilityUsage[]; capabilities: string[]; check?: CapabilityCheck;
   skill?: ImSkill; connector?: ImConnector; mcp?: McpServer;
+  packageSkill?: ManagedSkill;
 }
 export interface CapabilitySnapshot {
   workspace: ImWorkspace;
@@ -33,6 +34,7 @@ export interface CapabilitySnapshot {
   checks: CapabilityCheck[];
   usages: Record<string, CapabilityUsage[]>;
   missingSkillPaths?: string[];
+  skillPackages?: ManagedSkill[];
 }
 export interface CapabilityApplyResult { applied: string[]; failed: { id: string; message: string }[]; notRunning: string[] }
 export interface CapabilityMutationResult { snapshot: CapabilitySnapshot; application: CapabilityApplyResult }
@@ -40,4 +42,56 @@ export interface CapabilityMutation {
   kind: CapabilityKind; id: string; expectedRevision: number; resource?: ImSkill | ImConnector | McpServer;
   expectedUpdatedAt?: string; detach?: boolean; workspacePath?: string;
   expectedFingerprint?: string;
+}
+
+export type SkillParameterKind = "text" | "integer" | "boolean" | "inputFile" | "outputFile";
+export interface SkillParameter {
+  name: string;
+  kind: SkillParameterKind;
+  required: boolean;
+}
+export interface SkillScriptEntry {
+  id: string;
+  label: string;
+  scriptPath: string;
+  pythonPath: string;
+  fixedArgs: string[];
+  parameters: SkillParameter[];
+  connectorIds: string[];
+}
+interface SkillPackageInfo {
+  name: string;
+  description: string;
+  version: string;
+  files: string[];
+  dependencies: string[];
+}
+export interface ManagedSkill extends SkillPackageInfo {
+  id: string;
+  enabled: boolean;
+  missing?: boolean;
+  entries: SkillScriptEntry[];
+}
+export interface SkillPackagePreview {
+  sourcePath: string;
+  fingerprint: string;
+  manifestVerified: boolean;
+  skills: (SkillPackageInfo & { conflict?: { id: string; version: string } })[];
+}
+export interface InstallSkillPackage {
+  sourcePath: string;
+  expectedFingerprint: string;
+  expectedRevision: number;
+  replaceIds: string[];
+  workspacePath?: string;
+}
+export interface UpdateSkillPackage {
+  id: string;
+  version: string;
+  expectedRevision: number;
+  enabled?: boolean;
+  entries?: SkillScriptEntry[];
+  remove?: boolean;
+  detach?: boolean;
+  workspacePath?: string;
 }

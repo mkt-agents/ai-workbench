@@ -88,6 +88,8 @@
   "longcatLoginDone": "完成",
   "longcatLoginNotReady": "还没有登录完成：请在打开的窗口里登录 LongCat 账号",
   "longcatTokenQuota": "Token 额度",
+  "longcatFreeModelQuota": "免费额度",
+  "longcatFreeModelUsage": "已用 {{used}} / {{total}} · 剩余 {{remaining}}",
   "longcatFuelPack": "燃料包",
   "longcatUsage": "已用 {{used}} / {{limit}} · 剩余 {{remaining}}",
   "longcatFuelUsage": "剩余 {{remaining}} / {{total}}",

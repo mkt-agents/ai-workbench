@@ -213,6 +213,7 @@
     "planApproveTitle": "Approve plan",
     "planApprove": "Approve & run",
     "planRevise": "Keep planning",
+    "planFeedbackPlaceholder": "Describe requested changes (optional)…",
     "askTitle": "Needs your choice",
     "askSubmit": "Submit",
     "askSkip": "Skip",

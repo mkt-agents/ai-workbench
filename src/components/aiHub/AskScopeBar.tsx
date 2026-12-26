@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ChevronDown, Code2, FileText, Folder } from "lucide-react";
+import { Code2, FileText, Folder } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { HarnessTrack } from "./harness";
 
@@ -29,7 +29,6 @@ export default function AskScopeBar({
           aria-controls="qa-workspace-sidebar"
         >
           <Folder size={14} /><span className="qa-current-workspace-name">{label}</span>
-          <ChevronDown size={13} className="qa-current-workspace-caret" />
         </button>
         {repoControl}
         {modeChip}

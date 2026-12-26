@@ -364,7 +364,13 @@ export default function AskThread(props: Props) {
             )}
             <AgentPlanCard plan={agentPlan} />
             <AgentLiveSteps steps={agentSteps} />
-            {agentApproval && <AgentApprovalCard approval={agentApproval} onDecide={onDecideAgent} />}
+            {agentApproval && (
+              <AgentApprovalCard
+                key={agentApproval.callId}
+                approval={agentApproval}
+                onDecide={onDecideAgent}
+              />
+            )}
             {tailLine && answer && <SourceLine line={tailLine} mode={source?.mode} />}
           </div>
         )}
@@ -378,7 +384,11 @@ export default function AskThread(props: Props) {
         )}
       </div>
       {agentApproval && !atBottom && (
-        <AgentApprovalBar approval={agentApproval} onDecide={onDecideAgent} />
+        <AgentApprovalBar
+          approval={agentApproval}
+          onDecide={onDecideAgent}
+          onLocate={jumpToLatest}
+        />
       )}
       {showJump && !agentApproval && (
         <button type="button" className="qa-jump-latest" onClick={jumpToLatest}>

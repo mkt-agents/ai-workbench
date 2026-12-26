@@ -5,7 +5,8 @@ import { useGlobalStore } from "../../core/store";
 import { useImStore } from "../../lib/im/store";
 import { imApi } from "../../lib/im/api";
 import type { ImAnswerConfig, ImProfile, ImProfileApplication, ImWorkspace } from "../../lib/im/types";
-import { editorMemory, preserveProfileNavigation, profileContent, registerProfileLeaveGuard, requiresFullConfirmation, retainApplication, runtimeChanged, validJobs, type ProfilePane } from "../../lib/im/profileEditor";
+import { editorMemory, preserveProfileNavigation, profileContent, readProfileLocation, registerProfileLeaveGuard, requiresFullConfirmation, retainApplication, runtimeChanged, setProfileLocation, validJobs, type ProfilePane } from "../../lib/im/profileEditor";
+import type { CapabilityKind } from "../../lib/capabilities/types";
 import { useConfirm } from "../ConfirmModal";
 import ImField from "./ImField";
 import ImEngineSettings from "./ImEngineSettings";
@@ -22,9 +23,11 @@ export default function ImProfileEditor({ profile, workspace, onClose }: { profi
   const pickDirectory = useGlobalStore(state => state.invokePickDirectory);
   const statuses = useImStore(state => state.status);
   const [initial] = useState(() => editorMemory.get(profile.id));
+  const [location] = useState(() => readProfileLocation(window.location.hash));
   const [draft, setDraft] = useState(() => initial?.draft || structuredClone(profile));
   const [baseline, setBaseline] = useState(() => initial?.baseline || structuredClone(profile));
-  const [pane, setPane] = useState<ProfilePane>(() => PANES.some(item => item.id === initial?.pane) ? initial!.pane : "common");
+  const [pane, setPane] = useState<ProfilePane>(() => location.pane || initial?.pane || "common");
+  const [resourceKind, setResourceKind] = useState<CapabilityKind>(() => location.kind || initial?.resourceKind || "skill");
   const [jobs, setJobs] = useState(initial?.jobs ?? String(profile.config.maxJobs ?? 2));
   const [busy, setBusy] = useState(false);
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
@@ -33,7 +36,7 @@ export default function ImProfileEditor({ profile, workspace, onClose }: { profi
   const [application, setApplication] = useState<ImProfileApplication | null>(initial?.application || null);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [usersOpen, setUsersOpen] = useState(false);
-  const [resourceVisited, setResourceVisited] = useState(initial?.pane === "resources");
+  const [resourceVisited, setResourceVisited] = useState(pane === "resources");
   const scroll = useRef(initial?.scroll || {});
   const scroller = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -48,7 +51,7 @@ export default function ImProfileEditor({ profile, workspace, onClose }: { profi
   const affected = workspace.accounts.filter(account => account.profileId === draft.id);
   const live = affected.filter(account => account.enabled && statuses?.bots.some(bot => bot.accountId === account.id && ["connected", "connecting", "reconnecting"].includes(bot.state)));
   const patch = (config: Partial<ImAnswerConfig>) => setDraft(value => ({ ...value, config: { ...value.config, ...config } }));
-  const remember = useCallback(() => { if (!departing.current) editorMemory.put({ draft, baseline, pane, jobs, application, scroll: { ...scroll.current, [pane]: scroller.current?.scrollTop || 0 } }); }, [draft, baseline, pane, jobs, application]);
+  const remember = useCallback(() => { if (!departing.current) editorMemory.put({ draft, baseline, pane, resourceKind, jobs, application, scroll: scroll.current }); }, [draft, baseline, pane, resourceKind, jobs, application]);
   useEffect(() => { remember(); return remember; }, [remember]);
   const allowLeave = useCallback(async () => {
     if (departing.current) return true;
@@ -58,14 +61,32 @@ export default function ImProfileEditor({ profile, workspace, onClose }: { profi
     if (window.location.hash !== requestedHash) return false;
     departing.current = true; editorMemory.clear(profile.id); return true;
   }, [confirm, dirty, maintenanceBusy, profile.id, t]);
-  useEffect(() => registerProfileLeaveGuard(allowLeave), [allowLeave]);
   const leave = async () => { if (await allowLeave()) onClose(); };
-  const goPane = (next: ProfilePane, focus?: string) => {
+  const showPane = useCallback((next: ProfilePane, focus?: string) => {
     scroll.current[pane] = scroller.current?.scrollTop || 0;
     if (next === "resources") setResourceVisited(true);
     setPane(next);
     requestAnimationFrame(() => { if (scroller.current) scroller.current.scrollTop = scroll.current[next] || 0; if (focus) panel.current?.querySelector<HTMLElement>(`[name="${focus}"]`)?.focus(); });
+  }, [pane]);
+  const goPane = (next: ProfilePane, focus?: string) => {
+    showPane(next, focus);
+    setProfileLocation(profile.id, next, resourceKind);
   };
+  const goResourceKind = (kind: CapabilityKind) => {
+    setResourceKind(kind);
+    setProfileLocation(profile.id, "resources", kind);
+  };
+  useEffect(() => {
+    const sync = () => {
+      if (!/^#\/?im-bots(?:\?|$)/.test(window.location.hash)) return;
+      const next = readProfileLocation(window.location.hash);
+      if (next.id !== profile.id || !next.pane) return;
+      showPane(next.pane);
+      if (next.kind) setResourceKind(next.kind);
+    };
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, [profile.id, showPane]);
   useEffect(() => { if (scroller.current) scroller.current.scrollTop = scroll.current[pane] || 0; }, [pane]);
   const refreshWorkspace = useCallback(async () => {
     try { const next = await imApi.load(); if (next && mounted.current && next.revision >= (useImStore.getState().workspace?.revision ?? 0)) useImStore.setState({ workspace: next }); }
@@ -124,8 +145,15 @@ export default function ImProfileEditor({ profile, workspace, onClose }: { profi
     if (current) { setDraft(structuredClone(current)); setBaseline(structuredClone(current)); setJobs(String(current.config.maxJobs ?? 2)); setError(""); setApplication(null); }
     else { departing.current = true; editorMemory.clear(profile.id); onClose(); }
   };
-  const manage = async () => { if (blocked) return false; remember(); preserveProfileNavigation(); return true; };
-  const changedPane = (id: ProfilePane) => id === "common" ? draft.name !== baseline.name || COMMON.some(key => draft.config[key] !== baseline.config[key]) || jobs !== String(baseline.config.maxJobs ?? 2) : id === "answers" ? ANSWERS.some(key => draft.config[key] !== baseline.config[key]) : ["skillNames", "connectorIds", "mcpServerIds"].some(key => JSON.stringify(draft[key as "skillNames"]) !== JSON.stringify(baseline[key as "skillNames"]));
+  const manage = useCallback(async () => {
+    if (blocked || dirty && !await confirm({ title: t("workbench.unsavedTitle"), message: t("workbench.manageDraftMessage"), confirmText: t("workbench.manageDraftContinue") })) return false;
+    remember();
+    preserveProfileNavigation();
+    return true;
+  }, [blocked, dirty, confirm, remember, t]);
+  const workspacePath = draft.config.repoPath;
+  useEffect(() => registerProfileLeaveGuard(allowLeave, async () => await manage() ? { workspacePath } : false), [allowLeave, manage, workspacePath]);
+  const changedPane = (id: ProfilePane) => id === "common" ? draft.name !== baseline.name || COMMON.some(key => draft.config[key] !== baseline.config[key]) || jobs !== String(baseline.config.maxJobs ?? 2) : id === "answers" ? ANSWERS.some(key => draft.config[key] !== baseline.config[key]) : (["skillNames", "connectorIds", "mcpServerIds", "skillPackageBindings"] as const).some(key => JSON.stringify(draft[key] || []) !== JSON.stringify(baseline[key] || []));
   const stateLabel = maintenanceBusy ? "engine.syncing" : busy ? "saving" : dirty ? "workbench.unsaved" : application?.failed.length ? "workbench.savedPartial" : application?.applied.length ? "workbench.savedApplied" : "workbench.saved";
   return <div className="ip-editor" ref={panel}>
     <header className="ip-editor-header"><button type="button" className="btn btn-ghost ip-back" disabled={blocked} onClick={() => void leave()}><ArrowLeft size={15} />{t("workbench.back")}</button><span className="ip-header-divider" /><div className="ip-editor-name"><span>{t(baseline.revision ? "profiles.editTitle" : "profiles.add")}</span><input name="profileName" aria-label={t("profiles.name")} placeholder={t("profiles.namePlaceholder")} value={draft.name} disabled={blocked} onChange={event => setDraft(value => ({ ...value, name: event.target.value }))} /></div><button type="button" className="ip-users-button" aria-expanded={usersOpen} onClick={() => setUsersOpen(value => !value)}><Users size={14} />{t("workbench.usedBy", { count: affected.length })}</button></header>
@@ -142,7 +170,7 @@ export default function ImProfileEditor({ profile, workspace, onClose }: { profi
           <ImEngineSettings profileId={draft.id} config={draft.config} jobs={jobs} onJobsChange={setJobs} disabled={blocked} onChange={patch} refreshVersion={refreshVersion} />
           {draft.config.engine === "dsh" ? <ImProfileMaintenance disabled={busy} onBusyChange={setMaintenanceBusy} onSynced={() => setRefreshVersion(value => value + 1)} /> : null}
         </div>
-        <div hidden={pane !== "resources"}>{resourceVisited ? <ImProfileResources draft={draft} disabled={blocked} onChange={value => setDraft(before => ({ ...before, ...value }))} onManage={manage} /> : null}</div>
+        <div hidden={pane !== "resources"}>{resourceVisited ? <ImProfileResources draft={draft} active={pane === "resources"} kind={resourceKind} onKindChange={goResourceKind} disabled={blocked} onChange={value => setDraft(before => ({ ...before, ...value }))} onManage={manage} /> : null}</div>
         <div hidden={pane !== "answers"}><ImProfileAnswers config={draft.config} disabled={blocked} patch={patch} /></div>
       </div></div>
     </div>

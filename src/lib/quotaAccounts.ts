@@ -291,6 +291,12 @@ export const customAddKey = (apiKey: string, baseUrl: string, label?: string) =>
   invoke<QuotaAccount>("custom_add_key", { apiKey, baseUrl, label: label ?? null });
 export const customQuotaFetch = (id: number) => invoke<CustomQuotaDto>("custom_quota_fetch", { id });
 
+export interface LongcatFreeModelQuotaDto {
+  modelId: string;
+  remainingToken: number;
+  totalToken: number | null;
+}
+
 export interface LongcatQuotaDto {
   id: number;
   ok: boolean;
@@ -304,6 +310,7 @@ export interface LongcatQuotaDto {
   fuelAvailable: number | null;
   /** 最近燃料包过期时刻（epoch 毫秒）。 */
   fuelExpireAt: number | null;
+  freeModels?: LongcatFreeModelQuotaDto[];
   needsReauth: boolean;
   at: number;
 }

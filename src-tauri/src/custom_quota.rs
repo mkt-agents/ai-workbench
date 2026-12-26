@@ -385,10 +385,10 @@ async fn try_gateway_usage(
         return Ok(Attempt::Auth);
     }
     let mut balances = vec![money_in("账户余额", g.remaining, &g.currency)];
-    if let Some(used) = g.total_cost.filter(|n| *n > 0.0) {
+    if let Some(used) = g.total_cost {
         balances.push(money("已用", used));
     }
-    if let Some(today) = g.today_cost.filter(|n| *n > 0.0) {
+    if let Some(today) = g.today_cost {
         balances.push(money("今日已用", today));
     }
     Ok(Attempt::Hit(CustomQuotaBody {
@@ -826,6 +826,13 @@ mod tests {
         assert_eq!(g.plan.as_deref(), Some("Pro 套餐"));
         assert_eq!(g.today_cost, Some(1.2));
         assert_eq!(g.total_cost, Some(30.0));
+
+        // 零值也属于有效用量，前端需要显示“今日已用 0”。
+        let zero = r#"{"isValid":true,"remaining":12.34,"unit":"USD",
+            "usage":{"today":{"cost":0},"total":{"cost":0}}}"#;
+        let g = parse_gateway_usage(zero).unwrap();
+        assert_eq!(g.today_cost, Some(0.0));
+        assert_eq!(g.total_cost, Some(0.0));
 
         // 失效 Key：网关也可能回 200 + isValid:false
         assert!(

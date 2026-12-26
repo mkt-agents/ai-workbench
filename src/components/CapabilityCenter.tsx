@@ -6,19 +6,22 @@ import type { ImConnector, ImSkill } from "../lib/im/types";
 import { filterCapabilityResources, resourceFingerprint } from "../lib/capabilities/catalog";
 import { navigateCapabilityRoute, readCapabilityLocation, registerCapabilityLeaveGuard, type CapabilityLocation } from "../lib/capabilities/navigation";
 import { useCapabilityStore } from "../lib/capabilities/store";
-import type { CapabilityKind, CapabilityResourceSummary, CapabilityStatus } from "../lib/capabilities/types";
+import type { CapabilityKind, CapabilityResourceSummary, CapabilityStatus, SkillPackagePreview } from "../lib/capabilities/types";
 import { useConfirm } from "./ConfirmModal";
 import Select from "./Select";
 import ImMcpAccess from "./imBot/ImMcpAccess";
 import CapabilityDetail from "./capabilities/CapabilityDetail";
 import CapabilityList from "./capabilities/CapabilityList";
+import CapabilityPackageDetail from "./capabilities/CapabilityPackageDetail";
+import CapabilitySkillPackageImport from "./capabilities/CapabilitySkillPackageImport";
 import ReverseDocBuiltinDetail from "./capabilities/ReverseDocBuiltinDetail";
 import RunToolReferenceLinks from "./capabilities/RunToolReferenceLinks";
 
 const UI_KEY = "capability-center-ui";
 const KINDS = ["all", "skill", "connector", "mcp"] as const;
 const STATUSES: CapabilityStatus[] = ["available", "configured", "verified", "unverified", "disabled", "incomplete", "missing", "failed"];
-const ACTIONS = ["skill", "import-skill", "connector", "mcp"] as const;
+const ACTIONS = ["skill", "import-skill", "import-package", "connector", "mcp"] as const;
+type ResourceDraft = CapabilityKind | "import-package";
 type UiState = { query: string; kind: typeof KINDS[number]; source: string; status: string; workspacePath: string; selectedKey: string };
 const EMPTY_UI: UiState = { query: "", kind: "all", source: "all", status: "all", workspacePath: "all", selectedKey: "" };
 function uiForLocation(current: UiState, location: CapabilityLocation): UiState {
@@ -37,7 +40,7 @@ function initialUi(): UiState {
   if (next.selectedKey === "builtin:reverse-doc") next.selectedKey = "";
   return uiForLocation(next, readCapabilityLocation());
 }
-function draftFromLocation(location: CapabilityLocation): CapabilityKind | null {
+function draftFromLocation(location: CapabilityLocation): ResourceDraft | null {
   return location.action === "import-skill" ? "skill" : location.action && ACTIONS.includes(location.action) ? location.action : null;
 }
 
@@ -48,14 +51,17 @@ function guideFromLocation(location: CapabilityLocation) {
 export default function CapabilityCenter() {
   const { t } = useTranslation("capabilities");
   const confirm = useConfirm();
-  const { snapshot: cached, snapshotWorkspacePath, resources: catalog, loading, busy, error, application, load, save, remove, check } = useCapabilityStore();
+  const { snapshot: cached, snapshotWorkspacePath, resources: catalog, loading, busy: storeBusy, error, application, load, save, remove, check, installSkillPackage, updateSkillPackage } = useCapabilityStore();
+  const [importBusy, setImportBusy] = useState(false);
+  const busy = storeBusy || importBusy;
   const [ui, setUi] = useState(initialUi);
   const scope = ui.workspacePath === "all" ? undefined : ui.workspacePath;
   const snapshot = scope === snapshotWorkspacePath ? cached : null;
   const resources = useMemo(() => snapshot ? catalog : [], [catalog, snapshot]);
   const [guide, setGuide] = useState(() => guideFromLocation(readCapabilityLocation()));
   const [view, setView] = useState<"resources" | "grants">(() => readCapabilityLocation().view === "grants" ? "grants" : "resources");
-  const [draftKind, setDraftKind] = useState<CapabilityKind | null>(() => draftFromLocation(readCapabilityLocation()));
+  const [draftKind, setDraftKind] = useState<ResourceDraft | null>(() => draftFromLocation(readCapabilityLocation()));
+  const [connectorKind, setConnectorKind] = useState(() => readCapabilityLocation().connectorKind);
   const [initialImport, setInitialImport] = useState<"skill" | null>(() => readCapabilityLocation().action === "import-skill" ? "skill" : null);
   const [returnTo, setReturnTo] = useState(() => readCapabilityLocation().returnTo || "");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -107,6 +113,7 @@ export default function CapabilityCenter() {
         dirty.current = false; acceptedHash.current = hash;
         setReturnTo(location.returnTo || ""); setView(location.view === "grants" ? "grants" : "resources");
         setDraftKind(draftFromLocation(location)); setInitialImport(location.action === "import-skill" ? "skill" : null); setDraftSequence(value => value + 1);
+        setConnectorKind(location.connectorKind);
         const nextGuide = guideFromLocation(location);
         setGuide(nextGuide); setDetailOpen(!!nextGuide || !!location.id || !!location.action);
         setUi(current => uiForLocation({ ...current, selectedKey: "" }, location));
@@ -162,6 +169,7 @@ export default function CapabilityCenter() {
   const create = async (action: typeof ACTIONS[number]) => {
     setMenuOpen(false); if (!await allowLeave()) return;
     setGuide(null);
+    setConnectorKind(undefined);
     dirty.current = false; setDraftKind(action === "import-skill" ? "skill" : action); setInitialImport(action === "import-skill" ? "skill" : null); setDraftSequence(value => value + 1); setView("resources"); setDetailOpen(true); setActionError(""); setNotice(""); setLocation({ action });
   };
   const changeView = async (next: "resources" | "grants") => {
@@ -178,7 +186,7 @@ export default function CapabilityCenter() {
   const saveResource = async (entity: ImSkill | ImConnector | McpServer): Promise<boolean> => {
     if (!snapshot) return false;
     const kind = draftKind || selected?.kind;
-    if (!kind) return false;
+    if (!kind || kind === "import-package") return false;
     const expected = { ...baseline.current };
     if (expected.revision !== snapshot.workspace.revision || expected.updatedAt !== selected?.mcp?.updatedAt || expected.fingerprint !== selectedFingerprint) { setActionError(t("staleDraft")); return false; }
     const id = kind === "skill" ? (entity as ImSkill).name : (entity as ImConnector | McpServer).id;
@@ -205,7 +213,20 @@ export default function CapabilityCenter() {
   const checkResource = async () => {
     if (!selected) return;
     setActionError("");
-    await check(selected.kind, selected.id, selected.workspacePath || scope);
+    try { await check(selected.kind, selected.id, selected.workspacePath || scope); }
+    catch (cause) { setActionError(String(cause)); }
+  };
+  const installPackage = async (preview: SkillPackagePreview, revision: number) => {
+    const result = await installSkillPackage({
+      sourcePath: preview.sourcePath, expectedFingerprint: preview.fingerprint, expectedRevision: revision, workspacePath: scope,
+      replaceIds: preview.skills.flatMap(skill => skill.conflict ? [skill.conflict.id] : []),
+    });
+    const installed = result.snapshot.skillPackages?.find(pkg => pkg.name === preview.skills[0]?.name);
+    dirty.current = false;
+    setDraftKind(null);
+    setUi(current => ({ ...current, kind: "skill", selectedKey: installed ? `skill:${installed.id}` : "" }));
+    setNotice(t("package.installed", { count: preview.skills.length }));
+    setLocation({ kind: "skill", id: installed?.id });
   };
   const accountName = (id: string) => snapshot?.workspace.accounts.find(account => account.id === id)?.name || id;
   const selectedOutsideFilter = !!selected && !filtered.some(resource => resource.key === selected.key);
@@ -226,7 +247,7 @@ export default function CapabilityCenter() {
     <header className="cap-page-head"><div className="cap-page-mark" aria-hidden="true"><Layers3 size={23} /></div><div className="cap-page-heading"><h1>{t("title")}</h1><p>{t("polish.subtitle")}</p></div><div className="cap-head-actions">
       {returnTo && !/^#?\/?capability-center(?:\?|$)/.test(returnTo) ? <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={() => void navigate(returnTo)}><ArrowLeft size={13} />{t("return")}</button> : null}
       <button type="button" className="btn btn-secondary btn-small cap-refresh" disabled={busy || loading} onClick={() => void refresh()} title={t("refresh")} aria-label={t("refresh")}><RefreshCw size={13} className={loading ? "spin" : ""} /></button>
-      <div className="cap-add" ref={menuRef}><button type="button" className="btn btn-primary btn-small cap-add-trigger" disabled={busy || !snapshot} aria-expanded={menuOpen} aria-haspopup="menu" onClick={() => setMenuOpen(value => !value)}><Plus size={14} />{t("add")}<ChevronDown size={12} /></button>{menuOpen ? <div className="cap-add-menu" role="menu" aria-label={t("add")} onKeyDown={event => { if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return; event.preventDefault(); const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]")]; const index = items.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length; items[next]?.focus(); }}>{ACTIONS.map(action => { const Icon = action === "skill" ? BookOpen : action === "import-skill" ? Upload : action === "connector" ? Cable : Plug; return <button type="button" role="menuitem" key={action} onClick={() => void create(action)}><Icon size={14} /><span>{t(`addActions.${action}`)}</span></button>; })}</div> : null}</div>
+      <div className="cap-add" ref={menuRef}><button type="button" className="btn btn-primary btn-small cap-add-trigger" disabled={busy || !snapshot} aria-expanded={menuOpen} aria-haspopup="menu" onClick={() => setMenuOpen(value => !value)}><Plus size={14} />{t("add")}<ChevronDown size={12} /></button>{menuOpen ? <div className="cap-add-menu" role="menu" aria-label={t("add")} onKeyDown={event => { if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return; event.preventDefault(); const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]")]; const index = items.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length; items[next]?.focus(); }}>{ACTIONS.map(action => { const Icon = action === "skill" ? BookOpen : action.startsWith("import-") ? Upload : action === "connector" ? Cable : Plug; return <button type="button" role="menuitem" key={action} onClick={() => void create(action)}><Icon size={14} /><span>{t(`addActions.${action}`)}</span></button>; })}</div> : null}</div>
     </div></header>
     <nav className="cap-views" aria-label={t("navigation")}><div className="cap-view-switch"><button type="button" className={view === "resources" ? "is-active" : ""} aria-current={view === "resources" ? "page" : undefined} onClick={() => void changeView("resources")}><Layers3 size={14} />{t("resources")}<span>{resources.length}</span></button><button type="button" className={view === "grants" ? "is-active" : ""} aria-current={view === "grants" ? "page" : undefined} onClick={() => void changeView("grants")}><ShieldCheck size={14} />{t("grants")}</button></div><span className="cap-local-note"><ShieldCheck size={12} />{t("local")}</span></nav>
     {actionError || error ? <div className="cap-alert" role="alert">{actionError || error}</div> : null}
@@ -235,7 +256,22 @@ export default function CapabilityCenter() {
     {!snapshot && (loading || !error && !actionError) ? <div className="cap-empty"><RefreshCw size={25} className="spin" /><h2>{t("loading")}</h2></div> : !snapshot ? <div className="cap-empty"><Layers3 size={28} /><h2>{t("loadFailed")}</h2><button type="button" className="btn btn-primary btn-small" onClick={() => void refresh()}>{t("retry")}</button></div> : view === "grants" ? <main className="cap-grants"><ImMcpAccess workspace={snapshot.workspace} /></main> : <>
       <main className="cap-workbench"><CapabilityList controls={resourceControls}
         footer={snapshot.reverseDocBuiltinTools && <RunToolReferenceLinks tools={snapshot.reverseDocBuiltinTools} query={ui.query} selected={!!guide} selectedTool={guide?.toolName} disabled={busy} onOpen={toolName => void openGuide(toolName)} />} resources={filtered} selectedKey={selected?.key || ""} total={resources.length} loading={loading} disabled={busy} onSelect={resource => void selectResource(resource)} onClearFilters={() => void clearFilters()} onCreate={() => void create("skill")} />
-      <section className="cap-detail-pane" aria-label={t("detailLabel")}>{selectedOutsideFilter ? <div className="cap-selection-note"><Search size={13} /><span>{t("polish.outsideFilter")}</span></div> : null}<button type="button" className="btn btn-ghost btn-small cap-back-list" disabled={busy} onClick={() => setDetailOpen(false)}><ArrowLeft size={13} />{t("backToList")}</button>{guide ? <ReverseDocBuiltinDetail key={draftSequence} tools={snapshot.reverseDocBuiltinTools || []} toolName={guide.toolName} /> : selected || draftKind ? <CapabilityDetail key={`${selected?.key || draftKind}:${draftSequence}`} resource={selected} draftKind={draftKind} initialImport={initialImport} snapshot={snapshot} busy={busy} onDirtyChange={value => { dirty.current = value; }} onSave={saveResource} onDelete={deleteResource} onCheck={checkResource} onRefresh={refresh} onNavigate={route => void navigate(route)} /> : <div className="cap-welcome">
+      <section className="cap-detail-pane" aria-label={t("detailLabel")}>
+        {selectedOutsideFilter ? <div className="cap-selection-note"><Search size={13} /><span>{t("polish.outsideFilter")}</span></div> : null}
+        <button type="button" className="btn btn-ghost btn-small cap-back-list" disabled={busy} onClick={() => setDetailOpen(false)}><ArrowLeft size={13} />{t("backToList")}</button>
+        {guide ? <ReverseDocBuiltinDetail key={draftSequence} tools={snapshot.reverseDocBuiltinTools || []} toolName={guide.toolName} />
+          : draftKind === "import-package" ? <CapabilitySkillPackageImport key={draftSequence} revision={snapshot.workspace.revision} disabled={storeBusy} onInstall={installPackage} onBusyChange={setImportBusy} onDirtyChange={value => { dirty.current = value; }} />
+          : selected?.packageSkill ? <CapabilityPackageDetail key={`${detailIdentity}:${selected.packageSkill.version}`} resource={selected} skill={selected.packageSkill} snapshot={snapshot} disabled={busy} onDirtyChange={value => { dirty.current = value; }} onUpdate={request => updateSkillPackage({ ...request, workspacePath: scope })} onReplace={() => void create("import-package")} onCheck={checkResource} onNavigate={route => void navigate(route)} onOpenConnector={location => {
+              const query = new URLSearchParams({ kind: "connector" });
+              for (const [key, value] of Object.entries({ ...location, workspacePath: scope, returnTo })) if (value) query.set(key, value);
+              navigateCapabilityRoute("capability-center?" + query);
+            }} onRemoved={() => {
+              dirty.current = false;
+              setUi(current => ({ ...current, selectedKey: "" }));
+              setDetailOpen(false); setNotice(t("deleted")); setLocation({ view: "resources" });
+            }} />
+          : selected || draftKind ? <CapabilityDetail key={detailIdentity} resource={selected} draftKind={draftKind} initialConnectorKind={connectorKind} initialImport={initialImport} snapshot={snapshot} busy={busy} onDirtyChange={value => { dirty.current = value; }} onSave={saveResource} onDelete={deleteResource} onCheck={checkResource} onRefresh={refresh} onNavigate={route => void navigate(route)} />
+          : <div className="cap-welcome">
   <div className="cap-welcome-graphic" aria-hidden="true"><span><BookOpen size={23} /></span><span><Cable size={23} /></span><span><Plug size={23} /></span></div>
   <span className="cap-welcome-kicker">{t("polish.welcomeKicker")}</span><h2>{t(ui.selectedKey ? "empty.missingTitle" : "polish.welcomeTitle")}</h2><p>{t(ui.selectedKey ? "empty.missingHint" : "polish.welcomeHint")}</p>
   <div className="cap-welcome-actions">{(["skill", "connector", "mcp"] as const).map(kind => { const Icon = kind === "skill" ? BookOpen : kind === "connector" ? Cable : Plug; return <button type="button" key={kind} disabled={busy} onClick={() => void create(kind)}><Icon size={17} /><span><strong>{t(`addActions.${kind}`)}</strong><small>{t(`kindDescription.${kind}`)}</small></span><ArrowUpRight size={14} /></button>; })}</div>

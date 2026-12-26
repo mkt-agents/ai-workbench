@@ -177,6 +177,9 @@
     }
   },
   "accounts": {
+    "openProfileResources": "Open skills and tools for this profile",
+    "noBoundResources": "This profile has no bound skills or connectors.",
+    "bindingStatusUnavailable": "Could not load the status of bound resources.",
     "description": "Each bot has its own connection and access rules, with a shared capability profile.",
     "add": "Add bot",
     "search": "Search bots, Bot IDs or profiles…",
@@ -311,6 +314,8 @@
     "promptCount": "{{count}} / {{max}} characters"
   },
   "connectorKinds": {
+    "b1-test": "B1 isolated test",
+    "b1-production": "B1 production compensation",
     "skywalking": "SkyWalking logs and traces",
     "wecom-business": "WeCom business API",
     "notification": "Group notifications"
@@ -520,6 +525,44 @@
     "reverseDocHint": "Document previews require write authorization and selected profiles with edit permission and absolute workspace paths. The backend verifies the repository and Git state, then generates in a separate worktree without pushing or notifying."
   },
   "workbench": {
+    "manageDraftMessage": "Your unsaved changes will be kept in this window while you manage capabilities.",
+    "manageDraftContinue": "Keep draft and continue",
+    "packages": {
+      "openPackage": "Open in Capability Center",
+      "chooseConnectors": "Choose connectors for this profile",
+      "configureConnector": "Configure {{name}}",
+      "entriesReadOnly": "Script entry points require a profile with at least edit permissions.",
+      "workflows": {
+        "logs": {
+          "usage": "Specify test or production. If multiple log sources are bound for that environment, append the chosen connector selector to the end of the original message.",
+          "missing": "Bind a SkyWalking connector with an explicit test or production environment."
+        },
+        "test": {
+          "usage": "In private chat, send B1联调 <工业材|建材> <图片|文件> <HTTPS material URL>. If multiple test sources are bound, append the chosen connector selector to the end of the original message. Use B1联调状态 <request ID> to check the result.",
+          "missing": "Configure and bind a B1 isolated test connector.",
+          "uploadUsage": "To upload an attachment, send B1联调 <工业材|建材> 上传附件 with one image or file in the same private message.",
+          "readOnly": "Submitting an isolated test requires at least edit permissions."
+        },
+        "production": {
+          "usage": "In private chat, send 补偿预览 <original message ID> or 补偿核查 <original message ID>.",
+          "missing": "Configure and bind a B1 production compensation connector.",
+          "previewOnly": "The current configuration permits read-only evidence and previews."
+        }
+      },
+      "stale": "Version review needed",
+      "review": "This package was updated. Review the current version in Capability Center before authorizing it again. Previous entry point approvals will be cleared.",
+      "reviewButton": "Bind current version",
+      "depsMissing": "Required packages are missing or disabled: {{names}}.",
+      "depsUnbound": "Bind the current version of each required package: {{names}}.",
+      "entries": "Approved entry points",
+      "connectorMissing": "Bind or configure the required connectors: {{names}}.",
+      "missing": "This directory package is missing."
+    },
+    "skywalkingEnvironments": {
+      "test": "Test",
+      "prod": "Production",
+      "legacy": "Legacy (no environment set)"
+    },
     "back": "Back to profiles",
     "usedBy": "Used by {{count}} bots",
     "configNavigation": "Profile configuration",
@@ -580,7 +623,9 @@
     "resourceSearch": "Search resource names, descriptions or tools…",
     "selectedOnly": "Selected only",
     "unbind": "Unbind",
-    "connectorSlots": "Choose one per purpose: a log source, a WeCom business connector, and one connector per notification platform.",
+    "connectorSlots": "The SkyWalking test and production groups and the B1 isolated test group allow multiple bindings. If you bind multiple connectors in a group, append the chosen selector to the end of the original message. Other groups allow one binding each.",
+    "copyConnectorSelector": "Copy connector selector for {{name}}",
+    "removeUnavailableFirst": "Unbind the unavailable connector in this group first.",
     "outsideWorkspace": "Outside this workspace and unused at runtime; you can unbind it.",
     "searchProfiles": "Search names, workspaces, models or bots…",
     "allEngines": "All engines",

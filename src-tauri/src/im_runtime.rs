@@ -123,6 +123,12 @@ pub(crate) async fn diagnostic_scope_for_bot(app: &AppHandle, bot_id: &str) -> O
     )
 }
 
+pub(crate) async fn runtime_bot_for_skill(app: &AppHandle, bot_id: &str) -> Option<Arc<crate::wecom_channel::BotRuntime>> {
+    let state = app.try_state::<ImRuntimeState>()?;
+    let accounts = state.accounts.lock().await;
+    accounts.values().find(|account| account.runtime_id == bot_id).map(|account| account.bot.clone())
+}
+
 fn task_profile_id(origin: &str) -> String {
     serde_json::from_str::<(String, String)>(origin)
         .map(|(profile, _)| profile)

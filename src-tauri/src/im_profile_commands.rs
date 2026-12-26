@@ -53,7 +53,7 @@ fn save_one(
         }
     }
     let changed = previous.as_ref().is_none_or(|old| {
-        ["config", "skillNames", "mcpServerIds", "connectorIds"]
+        ["config", "skillNames", "skillPackageBindings", "mcpServerIds", "connectorIds"]
             .iter()
             .any(|key| old[key] != profile[key])
     });

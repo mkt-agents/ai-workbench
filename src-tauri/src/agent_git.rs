@@ -117,9 +117,171 @@ pub(crate) fn safe_read_command(sub: &str, args: &str) -> bool {
     ALLOWED_SUBS.contains(&sub)
         && sub != "file"
         && args.len() <= 1200
-        && crate::mcp::split_args(args).iter().all(|token| {
-            !denied_arg(token) && (token.starts_with('-') || !token.contains(':'))
+        && crate::mcp::split_args(args)
+            .iter()
+            .all(|token| !denied_arg(token) && (token.starts_with('-') || !token.contains(':')))
+}
+
+fn safe_operand(token: &str) -> bool {
+    !token.contains(':')
+        && !token.starts_with(['/', '\\'])
+        && !token.split(['/', '\\']).any(|part| {
+            // Windows strips trailing dots/spaces, so `.. ` or `file.` alias a different path.
+            part == ".."
+                || part.ends_with(['.', ' '])
+                || part.eq_ignore_ascii_case(".git")
         })
+}
+
+fn safe_command_args(args: &[String]) -> bool {
+    args.iter().all(|token| {
+        if token.starts_with('-') {
+            !denied_arg(token)
+        } else {
+            safe_operand(token)
+        }
+    })
+}
+
+/// Parse one shell-looking `git ...` command without asking a shell to interpret it.
+/// Only separators outside quotes are rejected; quoteless commands still cannot smuggle
+/// a second command, and the argv returned here is executed directly by `Command`.
+fn git_command_tokens(command: &str) -> Option<Vec<String>> {
+    if command.trim().is_empty() || command.chars().any(|ch| matches!(ch, '\r' | '\n' | '\0')) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote = None;
+    let mut has = false;
+    for ch in command.chars() {
+        match quote {
+            Some(q) if ch == q => {
+                quote = None;
+                has = true;
+            }
+            Some(_) => cur.push(ch),
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                has = true;
+            }
+            None if matches!(ch, '&' | '|' | ';' | '<' | '>' | '(' | ')' | '`') => return None,
+            None if ch.is_whitespace() => {
+                if has || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    has = false;
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if has || !cur.is_empty() {
+        out.push(cur);
+    }
+    Some(out)
+}
+
+fn branch_readonly(args: &[String]) -> bool {
+    const QUERY_FLAGS: &[&str] = &[
+        "-a",
+        "-v",
+        "-vv",
+        "-r",
+        "-av",
+        "-avv",
+        "-q",
+        "-l",
+        "--all",
+        "--list",
+        "--verbose",
+        "--show-current",
+        "--no-color",
+        "--quiet",
+    ];
+    const VALUE_FLAGS: &[&str] = &[
+        "--contains",
+        "--no-contains",
+        "--merged",
+        "--no-merged",
+        "--points-at",
+        "--sort",
+        "--format",
+    ];
+    let listing = args.iter().any(|t| t == "--list" || t == "-l");
+    let mut expect_value = false;
+    args.iter().all(|t| {
+        if t.starts_with('-') {
+            expect_value = VALUE_FLAGS.contains(&t.as_str());
+            QUERY_FLAGS.contains(&t.as_str())
+                || expect_value
+                || VALUE_FLAGS.iter().any(|f| t.starts_with(&format!("{f}=")))
+        } else if expect_value {
+            expect_value = false;
+            safe_operand(t)
+        } else {
+            listing && safe_operand(t)
+        }
+    })
+}
+
+/// A strict, shell-free read-only Git invocation for `run_command`.
+///
+/// The returned vector is ready to pass to `Command::new("git").args(...)`; callers must
+/// not execute it through cmd/PowerShell. It rejects output flags, external helpers,
+/// alternate repos, escaped paths and anything that is not an unambiguous read query.
+pub(crate) fn readonly_git_args(command: &str) -> Option<Vec<String>> {
+    let tokens = git_command_tokens(command)?;
+    let program = tokens.first()?.to_ascii_lowercase();
+    if program != "git" && program != "git.exe" {
+        return None;
+    }
+    let sub = tokens.get(1)?.to_ascii_lowercase();
+    let args = &tokens[2..];
+    let standard = matches!(
+        sub.as_str(),
+        "status" | "diff" | "log" | "show" | "rev-parse" | "ls-files" | "ls-remote"
+    );
+    let allowed = if standard {
+        safe_command_args(args)
+    } else {
+        match sub.as_str() {
+            "branch" => branch_readonly(args),
+            "remote" => {
+                args.is_empty()
+                    || (args.len() == 1
+                        && matches!(args[0].as_str(), "-v" | "--verbose"))
+            }
+            "config" => {
+                (args.len() == 2
+                    && matches!(args[0].as_str(), "--get" | "--get-all")
+                    && safe_operand(&args[1]))
+                    || matches!(args, [flag] if flag == "--list")
+            }
+            _ => false,
+        }
+    };
+    if !allowed {
+        return None;
+    }
+
+    let mut argv = vec!["--no-pager".to_string()];
+    if sub != "config" {
+        argv.push("--literal-pathspecs".into());
+        if sub != "remote" {
+            argv.extend(["-c".into(), "core.fsmonitor=false".into()]);
+        }
+    }
+    argv.push(sub.clone());
+    if matches!(sub.as_str(), "diff" | "log" | "show") {
+        argv.extend(["--no-ext-diff".into(), "--no-textconv".into()]);
+    } else if sub == "blame" {
+        argv.push("--no-textconv".into());
+    }
+    argv.extend(args.iter().cloned());
+    Some(argv)
 }
 
 fn relative_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
@@ -367,6 +529,50 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("拒绝参数"), "{err}");
+    }
+
+    #[test]
+    fn readonly_git_commands_become_shell_free_safe_argv() {
+        for command in [
+            "git status",
+            "git log --format=\"%h %s\"",
+            "git branch --list",
+            "git remote -v",
+            "git config --get user.name",
+        ] {
+            let args = readonly_git_args(command).unwrap_or_else(|| panic!("{command} 应该放行"));
+            assert!(args
+                .iter()
+                .all(|arg| !arg.contains('\n') && !arg.contains('\r')));
+        }
+
+        let log = readonly_git_args("git log --format=\"%h %s\"").unwrap();
+        assert!(log.contains(&"--no-ext-diff".into()));
+        assert!(log.contains(&"--no-textconv".into()));
+        assert!(log.contains(&"--format=%h %s".into()));
+
+        for command in [
+            "git status\nmkdir x",
+            "git status \"--output=x\"",
+            "git diff --no-index a b",
+            "git diff --ext-diff",
+            "git diff --textconv",
+            "git config --get --file=C:\\secret key",
+            "git status \"unterminated",
+            "git status; mkdir x",
+            "git status | more",
+            "git status & mkdir x",
+            "git status > out.txt",
+            "git diff -- ../secret.txt",
+            "git status file.",
+            "git status \".. \\secret\"",
+            "git diff -- .git/config",
+        ] {
+            assert!(
+                readonly_git_args(command).is_none(),
+                "{command:?} 不应被判为只读"
+            );
+        }
     }
 
     #[test]

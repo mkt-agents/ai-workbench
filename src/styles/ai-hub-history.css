@@ -116,7 +116,6 @@
   border-color: var(--accent-border);
   background: var(--accent-dim);
 }
-.qa-current-workspace-caret { margin-left: auto; }
 /* Anchor the context popup to the scope bar so it stays inside narrow chats. */
 .qa-context-settings { position: static; }
 .qa-context-settings-trigger {

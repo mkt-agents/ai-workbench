@@ -18,7 +18,7 @@ pub(crate) enum GateDecision {
 
 /// `status` 来自 `agent_task::Verification`：`unverified` / `passed` / `failed` / `stale`。
 pub(crate) fn decide(mutated: bool, status: &str, nudges: u8) -> GateDecision {
-    if status == "passed" || (!mutated && status == "unverified") {
+    if !mutated || status == "passed" {
         return GateDecision::Pass;
     }
     if nudges >= MAX_VERIFICATION_NUDGES {
@@ -83,10 +83,8 @@ mod tests {
     #[test]
     fn no_mutation_or_passed_evidence_finishes_normally() {
         assert_eq!(decide(false, "unverified", 0), GateDecision::Pass);
-        assert_eq!(
-            decide(false, "failed", 0),
-            GateDecision::Nudge { repair: true }
-        );
+        assert_eq!(decide(false, "failed", 0), GateDecision::Pass);
+        assert_eq!(decide(false, "stale", 0), GateDecision::Pass);
         assert_eq!(decide(true, "passed", 0), GateDecision::Pass);
         assert_eq!(decide(true, "passed", 2), GateDecision::Pass);
     }

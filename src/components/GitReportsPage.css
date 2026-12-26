@@ -14,7 +14,7 @@
   /* The repos/commit pages get this inset from .git-manager-body
      .page-scrollable; this page isn't scrollable-page shaped, so match it here
      to keep the tree aligned with the subnav instead of pressed against it. */
-  padding: 12px 16px 16px;
+  padding: 12px 0 16px;
 }
 
 .tr-split {

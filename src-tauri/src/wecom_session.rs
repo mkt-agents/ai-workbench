@@ -164,6 +164,18 @@ pub fn append_codex_turn(
     request: &str,
     memories: &[String],
 ) -> Result<(), String> {
+    append_scoped_turn(key, scope, user, assistant, request, memories, "codex")
+}
+
+pub(crate) fn append_scoped_turn(
+    key: &SessionKey,
+    scope: &str,
+    user: &str,
+    assistant: &str,
+    request: &str,
+    memories: &[String],
+    engine: &str,
+) -> Result<(), String> {
     let dir = sidecar_dir().ok_or("session directory unavailable")?;
     let k = key.as_str();
     let mut guard = store();
@@ -173,7 +185,7 @@ pub fn append_codex_turn(
         &serde_json::json!({
             "ts": chrono::Utc::now().to_rfc3339(),
             "requestId": request,
-            "engine": "codex",
+            "engine": engine,
             "codexScope": scope,
             "user": crate::wecom_sanitize::redact_credentials(user).chars().take(2000).collect::<String>(),
             "assistant": crate::wecom_sanitize::redact_credentials(assistant).chars().take(4000).collect::<String>(),

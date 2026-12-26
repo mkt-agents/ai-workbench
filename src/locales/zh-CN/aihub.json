@@ -213,6 +213,7 @@
     "planApproveTitle": "批准计划",
     "planApprove": "批准执行",
     "planRevise": "继续改方案",
+    "planFeedbackPlaceholder": "写下修改意见（可选）…",
     "askTitle": "需要你选择",
     "askSubmit": "提交",
     "askSkip": "跳过",

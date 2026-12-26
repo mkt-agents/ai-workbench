@@ -3,7 +3,7 @@ import { useGlobalStore } from "../../core/store";
 import { useImStore } from "../im/store";
 import { capabilityApi } from "./api";
 import { buildCapabilityCatalog } from "./catalog";
-import type { CapabilityApplyResult, CapabilityKind, CapabilityMutation, CapabilityMutationResult, CapabilityResourceSummary, CapabilitySnapshot } from "./types";
+import type { CapabilityApplyResult, CapabilityKind, CapabilityMutation, CapabilityMutationResult, CapabilityResourceSummary, CapabilitySnapshot, InstallSkillPackage, UpdateSkillPackage } from "./types";
 
 interface CapabilityState {
   snapshot: CapabilitySnapshot | null; resources: CapabilityResourceSummary[];
@@ -13,6 +13,8 @@ interface CapabilityState {
   save: (req: CapabilityMutation) => Promise<CapabilityMutationResult>;
   remove: (req: CapabilityMutation) => Promise<CapabilityMutationResult>;
   check: (kind: CapabilityKind, id: string, workspacePath?: string) => Promise<void>;
+  installSkillPackage: (req: InstallSkillPackage) => Promise<CapabilityMutationResult>;
+  updateSkillPackage: (req: UpdateSkillPackage) => Promise<CapabilityMutationResult>;
 }
 let currentScope: string | undefined;
 let generation = 0;
@@ -27,7 +29,29 @@ async function refreshAfterMutation(fallback: CapabilitySnapshot, fallbackScope?
   try { return { snapshot: await capabilityApi.snapshot(workspacePath), workspacePath }; }
   catch { return { snapshot: fallback, workspacePath: fallbackScope }; }
 }
-export const useCapabilityStore = create<CapabilityState>((set, get) => ({
+export const useCapabilityStore = create<CapabilityState>((set, get) => {
+  const mutate = async <T extends { workspacePath?: string }>(req: T, invoke: (request: T) => Promise<CapabilityMutationResult>) => {
+    ++generation;
+    set({ busy: true, loading: false, error: "", application: null });
+    try {
+      const workspacePath = req.workspacePath || currentScope;
+      const result = await invoke({ ...req, workspacePath });
+      const version = generation;
+      const refreshed = await refreshAfterMutation(result.snapshot, workspacePath);
+      if (version === generation) {
+        ++generation;
+        set({ ...adopt(refreshed.snapshot, refreshed.workspacePath), loading: false });
+      }
+      set({ application: result.application });
+      return { ...result, snapshot: refreshed.snapshot };
+    } catch (error) {
+      set({ error: String(error) });
+      throw error;
+    } finally {
+      set({ busy: false });
+    }
+  };
+  return {
   snapshot: null, resources: [], loading: false, busy: false, error: "", application: null,
   load: async workspacePath => {
     const version = ++generation; currentScope = workspacePath;
@@ -39,36 +63,10 @@ export const useCapabilityStore = create<CapabilityState>((set, get) => ({
     } catch (error) { if (version === generation) set({ error: String(error) }); throw error; }
     finally { if (version === generation) set({ loading: false }); }
   },
-  save: async req => {
-    ++generation;
-    set({ busy: true, loading: false, error: "", application: null });
-    try {
-      const workspacePath = req.workspacePath || currentScope;
-      const result = await capabilityApi.save({ ...req, workspacePath });
-      const version = generation;
-      const refreshed = await refreshAfterMutation(result.snapshot, workspacePath);
-      if (version === generation) {
-        ++generation; set({ ...adopt(refreshed.snapshot, refreshed.workspacePath), loading: false });
-      }
-      set({ application: result.application }); return { ...result, snapshot: refreshed.snapshot };
-    } catch (error) { set({ error: String(error) }); throw error; }
-    finally { set({ busy: false }); }
-  },
-  remove: async req => {
-    ++generation;
-    set({ busy: true, loading: false, error: "", application: null });
-    try {
-      const workspacePath = req.workspacePath || currentScope;
-      const result = await capabilityApi.remove({ ...req, workspacePath });
-      const version = generation;
-      const refreshed = await refreshAfterMutation(result.snapshot, workspacePath);
-      if (version === generation) {
-        ++generation; set({ ...adopt(refreshed.snapshot, refreshed.workspacePath), loading: false });
-      }
-      set({ application: result.application }); return { ...result, snapshot: refreshed.snapshot };
-    } catch (error) { set({ error: String(error) }); throw error; }
-    finally { set({ busy: false }); }
-  },
+  save: req => mutate(req, capabilityApi.save),
+  remove: req => mutate(req, capabilityApi.remove),
+  installSkillPackage: req => mutate(req, capabilityApi.installSkillPackage),
+  updateSkillPackage: req => mutate(req, capabilityApi.updateSkillPackage),
   check: async (kind, id, workspacePath) => {
     set({ busy: true, error: "" });
     try {
@@ -78,4 +76,5 @@ export const useCapabilityStore = create<CapabilityState>((set, get) => ({
     } catch (error) { set({ error: String(error) }); throw error; }
     finally { set({ busy: false }); }
   },
-}));
+  };
+});

@@ -4,9 +4,13 @@ import { ArrowUpRight, Bot, Check, CircleAlert, Copy, Layers3, Pencil, Plus, Ref
 import type { ImAccount, ImRuntimeStatus, ImWorkspace } from "../../lib/im/types";
 import { engineLabel } from "../../lib/im/profileEditor";
 import { imApi } from "../../lib/im/api";
+import { capabilityApi } from "../../lib/capabilities/api";
+import { buildCapabilityCatalog } from "../../lib/capabilities/catalog";
+import type { CapabilityKind, CapabilityResourceSummary } from "../../lib/capabilities/types";
 import { useConfirm } from "../ConfirmModal";
 import Select from "../Select";
 import ImAccountEditor from "./ImAccountEditor";
+import ImAccountResourceSummary from "./ImAccountResourceSummary";
 import { useGlobalStore } from "../../core/store";
 import wecomIcon from "../../assets/im/wecom.svg";
 import weixinIcon from "../../assets/im/wechat.svg";
@@ -14,7 +18,7 @@ import weixinIcon from "../../assets/im/wechat.svg";
 export default function ImAccounts({ workspace, status, save, disabled, refresh, onOpenProfile }: {
   workspace: ImWorkspace; status: ImRuntimeStatus | null; save: (workspace: ImWorkspace) => Promise<void>;
   disabled: boolean; refresh: () => Promise<void>;
-  onOpenProfile: (id: string) => void;
+  onOpenProfile: (id: string, kind: CapabilityKind) => void;
 }) {
   const { t } = useTranslation("imBot");
   const confirm = useConfirm();
@@ -42,6 +46,26 @@ export default function ImAccounts({ workspace, status, save, disabled, refresh,
   };
   const statuses = useMemo(() => new Map(status?.bots.map(bot => [bot.accountId, bot]) ?? []), [status]);
   const profiles = useMemo(() => new Map(workspace.profiles.map(profile => [profile.id, profile])), [workspace.profiles]);
+  const summaryScopes = JSON.stringify([...new Set(workspace.accounts.flatMap(account => {
+    const profile = profiles.get(account.profileId);
+    return profile && (profile.skillNames.length || profile.skillPackageBindings?.length || profile.connectorIds.length) ? [profile.config.repoPath || ""] : [];
+  }))].sort());
+  const [resourceSummaries, setResourceSummaries] = useState(new Map<string, CapabilityResourceSummary[] | null>());
+  useEffect(() => {
+    let active = true;
+    const scopes = JSON.parse(summaryScopes) as string[];
+    const load = () => {
+      for (const scope of scopes) {
+        const receive = (rows: CapabilityResourceSummary[] | null) => {
+          if (active) setResourceSummaries(current => new Map(current).set(scope, rows));
+        };
+        void capabilityApi.snapshot(scope || undefined).then(snapshot => receive(buildCapabilityCatalog(snapshot))).catch(() => receive(null));
+      }
+    };
+    load();
+    window.addEventListener("focus", load);
+    return () => { active = false; window.removeEventListener("focus", load); };
+  }, [summaryScopes, workspace.revision]);
   const filtered = workspace.accounts.filter(account => {
     const state = account.enabled ? statuses.get(account.id)?.state || "stopped" : "disabled";
     return (!channel || account.channel === channel) && (!stateFilter || (stateFilter === "enabled" ? account.enabled : stateFilter === "disabled" ? !account.enabled : state === stateFilter))
@@ -72,7 +96,8 @@ export default function ImAccounts({ workspace, status, save, disabled, refresh,
         const accountBusy = disabled || !!working;
         return <article className={`im-account-card${state === "connected" ? " is-connected" : !account.enabled ? " is-disabled" : ""}`} key={account.id}>
           <div className="im-account-top"><div className={`im-channel-mark is-${account.channel}`}><img src={account.channel === "wecom" ? wecomIcon : weixinIcon} alt="" /></div><div className="im-account-title"><h3 title={account.name}>{account.name}</h3><span>{t(`channels.${account.channel}`)}</span></div><span className={`im-state is-${state === "connected" ? "online" : state === "degraded" || state === "error" ? "error" : "idle"}`} title={runtime?.detail}><i />{t(`states.${state}`, { defaultValue: state })}</span></div>
-          <button type="button" className="im-profile-binding" disabled={!profile || accountBusy} onClick={() => profile && onOpenProfile(profile.id)}><Layers3 size={15} /><span><small>{t("accounts.profile")}</small><strong>{profile?.name || t("accounts.missingProfile")}</strong></span><ArrowUpRight size={13} /></button>
+          <button type="button" className="im-profile-binding" disabled={!profile || accountBusy} title={t("accounts.openProfileResources")} onClick={() => profile && onOpenProfile(profile.id, profile.skillNames.length || profile.skillPackageBindings?.length || !profile.connectorIds.length ? "skill" : "connector")}><Layers3 size={15} /><span><small>{t("accounts.profile")}</small><strong>{profile?.name || t("accounts.missingProfile")}</strong></span><ArrowUpRight size={13} /></button>
+          {profile ? <ImAccountResourceSummary profile={profile} resources={resourceSummaries.get(profile.config.repoPath || "") || undefined} failed={resourceSummaries.get(profile.config.repoPath || "") === null} /> : null}
           <dl className="im-account-details"><div><dt>{t("accounts.access")}</dt><dd title={t(`policies.${account.access.dmPolicy}`)}>{t(`policies.${account.access.dmPolicy}`, { defaultValue: account.access.dmPolicy })}{account.channel === "wecom" ? ` · ${t("accounts.group")} ${t(`policies.${account.access.groupPolicy}`, { defaultValue: account.access.groupPolicy })}` : ""}</dd></div><div><dt>{t("accounts.identity")}</dt><dd className="im-account-identity"><code title={account.credentials.botId}>{account.credentials.botId || t("accounts.unbound")}</code><button type="button" disabled={!account.credentials.botId} title={t(copied === account.id ? "copied" : "polish.copyIdentity")} aria-label={`${t("polish.copyIdentity")} ${account.name}`} onClick={() => void copyIdentity(account)}>{copied === account.id ? <Check size={12} /> : <Copy size={12} />}</button></dd></div></dl>
           {runtime?.lastError ? <p className="im-card-error"><CircleAlert size={13} />{runtime.lastError}</p> : null}
           <div className="im-account-capacity"><div><span>{t("accounts.jobs")}</span><strong>{runtime?.activeJobs ?? 0}<small> / {runtime?.maxJobs ?? profile?.config.maxJobs ?? 2}</small></strong></div><div><span>{t("accounts.waiting")}</span><strong>{runtime?.waitingJobs ?? 0}</strong></div>{(runtime?.engine || profile) && <span className="im-engine-tag">{engineLabel(runtime?.engine || profile?.config.engine, t("tianji"))}</span>}</div>

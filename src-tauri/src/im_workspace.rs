@@ -129,6 +129,30 @@ pub(crate) fn validate(workspace: &Value) -> Result<(), String> {
                 return Err("能力方案引用了不存在的连接器".into());
             }
         }
+        if let Some(bindings) = profile.get("skillPackageBindings") {
+            let bindings = bindings.as_array().ok_or("目录技能绑定必须是数组")?;
+            let mut skills = HashSet::new();
+            if bindings.len() > 64 {
+                return Err("目录技能绑定超过上限".into());
+            }
+            for binding in bindings {
+                let id = binding["skillId"].as_str().filter(|s| !s.is_empty() && s.len() <= 96)
+                    .ok_or("目录技能绑定缺少资源 ID")?;
+                if !skills.insert(id) {
+                    return Err("目录技能重复绑定".into());
+                }
+                binding["version"].as_str().filter(|s| !s.is_empty() && s.len() <= 96)
+                    .ok_or("目录技能绑定缺少版本")?;
+                let entries = binding["entryIds"].as_array().ok_or("脚本入口绑定必须是数组")?;
+                let mut unique = HashSet::new();
+                if entries.len() > 32 || entries.iter().any(|entry| {
+                    entry.as_str().is_none_or(|s| s.is_empty() || s.len() > 96 || !unique.insert(s))
+                }) {
+                    return Err("脚本入口绑定无效或重复".into());
+                }
+            }
+        }
+        let mut connector_ids = HashSet::new();
         let mut roles = HashSet::new();
         for id in profile["connectorIds"]
             .as_array()
@@ -136,33 +160,49 @@ pub(crate) fn validate(workspace: &Value) -> Result<(), String> {
             .flatten()
             .filter_map(Value::as_str)
         {
+            if !connector_ids.insert(id) {
+                return Err("能力方案重复绑定了同一个连接器".into());
+            }
             let connector = items(workspace, "connectors")?
                 .iter()
                 .find(|c| c["id"] == id)
                 .ok_or("能力方案引用了不存在的连接器")?;
             let kind = connector["kind"].as_str().unwrap_or("");
+            let environment = connector["config"]["env"].as_str().unwrap_or("");
+            if kind == "b1-test" || (kind == "skywalking" && matches!(environment, "test" | "prod")) {
+                continue;
+            }
             let role = if kind == "notification" {
                 format!(
                     "notification:{}",
                     connector["config"]["service"].as_str().unwrap_or("wecom")
                 )
+            } else if kind == "skywalking" {
+                "skywalking:legacy".to_string()
             } else {
                 kind.to_string()
             };
             if !roles.insert(role) {
-                return Err("一个能力方案只能绑定一个日志源、一个企微业务连接器，以及每个平台一个通知连接器".into());
+                return Err("旧版日志、生产补偿、企微业务和每个通知平台各只能绑定一个连接器".into());
             }
         }
     }
     for connector in items(workspace, "connectors")? {
         if !matches!(
             connector.get("kind").and_then(Value::as_str),
-            Some("skywalking" | "wecom-business" | "notification")
+            Some("skywalking" | "wecom-business" | "notification" | "b1-test" | "b1-production")
         ) {
             return Err("未知连接器类型".into());
         }
         if !connector.get("config").is_some_and(Value::is_object) {
             return Err("连接器 config 必须是对象".into());
+        }
+        if connector["kind"] == "skywalking"
+            && connector["config"].get("env").is_some_and(|env| {
+                !env.is_null() && !matches!(env.as_str(), Some("" | "test" | "prod"))
+            })
+        {
+            return Err("SkyWalking 环境须为测试、生产或旧版默认环境".into());
         }
         if connector["kind"] == "notification"
             && connector["config"]
@@ -216,6 +256,8 @@ fn seal_secrets(value: &mut Value) -> Result<(), String> {
                         | "webhookFeishu"
                         | "webhookDingtalk"
                         | "header"
+                        | "reportHeader"
+                        | "uploadHeader"
                         | "apiKey"
                         | "webSearchKey"
                 ) {
@@ -265,8 +307,39 @@ fn effective_profile(workspace: &Value, profile: &Value) -> Value {
             })
             .collect::<Vec<_>>()
     };
-    serde_json::json!({"config":profile["config"],"skillNames":profile["skillNames"],"mcpServerIds":profile["mcpServerIds"],"connectorIds":profile["connectorIds"],"boundConnectors":selected("connectorIds","connectors","id"),"boundSkills":selected("skillNames","skills","name")})
+    let packages: Vec<_> = profile["skillPackageBindings"].as_array().into_iter().flatten()
+        .map(|binding| {
+            workspace["skillPackages"].as_array().into_iter().flatten()
+                .find(|item| item["id"] == binding["skillId"]).cloned().unwrap_or(Value::Null)
+        }).collect();
+    serde_json::json!({
+        "config": profile["config"], "skillNames": profile["skillNames"],
+        "mcpServerIds": profile["mcpServerIds"], "connectorIds": profile["connectorIds"],
+        "boundConnectors": selected("connectorIds", "connectors", "id"),
+        "boundSkills": selected("skillNames", "skills", "name"),
+        "skillPackageBindings": profile["skillPackageBindings"], "boundSkillPackages": packages,
+    })
 }
+
+#[cfg(windows)]
+pub(crate) fn installation_host() -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use windows::core::w;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY};
+    let mut raw = [0u16; 64];
+    let mut bytes = std::mem::size_of_val(&raw) as u32;
+    let result = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, w!("SOFTWARE\\Microsoft\\Cryptography"), w!("MachineGuid"),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, None, Some(raw.as_mut_ptr().cast()), Some(&mut bytes))
+    };
+    if result.is_err() { return None; }
+    let guid = String::from_utf16(&raw[..raw.iter().position(|v| *v == 0)?]).ok()?;
+    if guid.len() != 36 { return None; }
+    Some(format!("{:x}", Sha256::digest(guid.as_bytes())))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn installation_host() -> Option<String> { None }
 
 fn advance_profile_revisions(workspace: &mut Value, previous: &Value) -> Result<(), String> {
     let updates = items(workspace, "profiles")?
@@ -416,13 +489,29 @@ pub fn im_workspace_load(state: tauri::State<'_, crate::DbState>) -> Result<Opti
 
 #[tauri::command]
 pub fn im_workspace_save(
-    workspace: Value,
+    mut workspace: Value,
     state: tauri::State<'_, crate::DbState>,
 ) -> Result<Value, String> {
-    save(
-        &mut *state.conn.lock().map_err(|e| e.to_string())?,
-        workspace,
-    )
+    let mut conn = state.conn.lock().map_err(|e| e.to_string())?;
+    if let Some(object) = workspace.as_object_mut() {
+        let existing = load(&conn)?;
+        if let Some(packages) = existing.as_ref().and_then(|doc| doc.get("skillPackages")) {
+            object.insert("skillPackages".into(), packages.clone());
+        } else {
+            object.remove("skillPackages");
+        }
+        if let Some(connectors) = object.get_mut("connectors").and_then(Value::as_array_mut) {
+            for connector in connectors.iter_mut().filter(|c| c["kind"] == "b1-production") {
+                let previous = existing.as_ref().and_then(|saved| saved["connectors"].as_array())
+                    .and_then(|saved| saved.iter().find(|old| old["id"] == connector["id"] && old["kind"] == "b1-production"));
+                if previous != Some(&*connector) {
+                    connector["config"]["sendEnabled"] = false.into();
+                    if let Some(config) = connector["config"].as_object_mut() { config.remove("sendHost"); }
+                }
+            }
+        }
+    }
+    save(&mut conn, workspace)
 }
 
 #[cfg(test)]
@@ -543,6 +632,37 @@ mod tests {
         assert!(validate(&workspace).is_err());
         workspace["profiles"][0]["connectorIds"] = json!(["n1", "n3"]);
         assert!(validate(&workspace).is_ok());
+        workspace["connectors"] = json!([
+            {"id":"prod-one","kind":"b1-production","config":{}},
+            {"id":"prod-two","kind":"b1-production","config":{}}
+        ]);
+        workspace["profiles"][0]["connectorIds"] = json!(["prod-one", "prod-two"]);
+        assert!(validate(&workspace).is_err());
+    }
+
+    #[test]
+    fn saves_and_reloads_multiple_sources_for_each_selectable_route() {
+        let mut db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        let mut workspace = configured();
+        workspace["connectors"] = json!([
+            {"id":"test-a","kind":"skywalking","config":{"env":"test"}},
+            {"id":"test-b","kind":"skywalking","config":{"env":"test"}},
+            {"id":"prod-a","kind":"skywalking","config":{"env":"prod"}},
+            {"id":"prod-b","kind":"skywalking","config":{"env":"prod"}},
+            {"id":"legacy","kind":"skywalking","config":{}},
+            {"id":"b1-a","kind":"b1-test","config":{}},
+            {"id":"b1-b","kind":"b1-test","config":{}},
+            {"id":"b1-prod","kind":"b1-production","config":{}}
+        ]);
+        let ids = json!(["test-b", "test-a", "prod-a", "prod-b", "legacy", "b1-a", "b1-b", "b1-prod"]);
+        workspace["profiles"][0]["connectorIds"] = ids.clone();
+        save(&mut db, workspace).unwrap();
+        let mut reloaded = load(&db).unwrap().unwrap();
+        assert_eq!(reloaded["profiles"][0]["connectorIds"], ids);
+        reloaded["profiles"][0]["connectorIds"].as_array_mut().unwrap().push(json!("b1-a"));
+        assert!(save(&mut db, reloaded).is_err());
+        assert_eq!(load(&db).unwrap().unwrap()["profiles"][0]["connectorIds"], ids);
     }
     #[test]
     fn profile_revision_tracks_effective_resources_and_never_regresses() {

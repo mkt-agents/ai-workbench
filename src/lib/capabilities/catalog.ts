@@ -22,21 +22,44 @@ export function buildCapabilityCatalog(snapshot: CapabilitySnapshot): Capability
   for (const skill of skills.values()) rows.push({ key: `skill:${skill.name}`, id: skill.name, kind: "skill", name: skill.name, description: skill.description,
     source: skill.source, workspacePath: projectRoot(skill), status: !skill.enabled ? "disabled" : skill.path && snapshot.missingSkillPaths?.includes(skill.path) ? "missing" : "available",
     usage: snapshot.usages[`skill:${skill.name}`] || [], capabilities: skill.allowedTools || [], skill });
+  for (const skill of snapshot.skillPackages || []) {
+    const key = `skill:${skill.id}`;
+    rows.push({ key, id: skill.id, kind: "skill", name: skill.name, description: skill.description,
+      source: "package", status: !skill.enabled ? "disabled" : skill.missing ? "missing" : "available",
+      usage: snapshot.usages[key] || [], capabilities: skill.entries.map(entry => entry.label || entry.id), packageSkill: skill });
+  }
   for (const connector of snapshot.workspace.connectors) {
     const c = connector.config;
-    const complete = connector.kind === "skywalking" ? Boolean(c.addr?.trim()) : connector.kind === "wecom-business" ? Boolean(c.corpId?.trim() && c.corpSecret?.trim()) : Boolean(c.url?.trim());
+    let complete: boolean;
+    let capabilities: string[];
+    let environment: string | undefined = c.env;
+    switch (connector.kind) {
+      case "skywalking":
+        environment = c.env || "legacy";
+        complete = Boolean(c.addr?.trim()); capabilities = ["logs", "trace", "metrics"]; break;
+      case "wecom-business":
+        complete = Boolean(c.corpId?.trim() && c.corpSecret?.trim()); capabilities = ["documents", "calendar", "sheets"]; break;
+      case "b1-test":
+        complete = Boolean(c.addr?.trim() && c.resourceHost?.trim() && c.evidenceUrl?.trim() && c.operators?.length);
+        environment = "test"; capabilities = ["b1-test"]; break;
+      case "b1-production":
+        complete = Boolean(c.addr?.trim() && c.evidenceUrl?.trim() && c.operators?.length);
+        environment = "prod"; capabilities = c.sendEnabled ? ["b1-preview", "b1-send"] : ["b1-preview"]; break;
+      default:
+        complete = Boolean(c.url?.trim()); capabilities = [c.service || "wecom"];
+    }
     rows.push({ key: `connector:${connector.id}`, id: connector.id, kind: "connector", name: connector.name, description: connector.kind,
-      source: connector.kind, environment: c.env, status: complete ? "configured" : "incomplete", usage: snapshot.usages[`connector:${connector.id}`] || [],
-      capabilities: connector.kind === "skywalking" ? ["logs", "trace", "metrics"] : connector.kind === "wecom-business" ? ["documents", "calendar", "sheets"] : [c.service || "wecom"], connector });
+      source: connector.kind, environment, status: connector.enabled === false || c.enabled === false ? "disabled" : complete ? "configured" : "incomplete", usage: snapshot.usages[`connector:${connector.id}`] || [], capabilities, connector });
   }
   for (const mcp of snapshot.mcpServers) rows.push({ key: `mcp:${mcp.id}`, id: mcp.id, kind: "mcp", name: mcp.name, description: mcp.command,
     source: "stdio", status: mcp.enabled ? "unverified" : "disabled", usage: snapshot.usages[`mcp:${mcp.id}`] || [], capabilities: [], mcp });
   for (const row of rows) {
     const resource = row.skill || row.connector || row.mcp;
-    const check = snapshot.checks.find(check => check.kind === row.kind && check.id === row.id && check.fingerprint === resourceFingerprint(resource));
+    const fingerprint = row.packageSkill?.version || resourceFingerprint(resource);
+    const check = snapshot.checks.find(check => check.kind === row.kind && check.id === row.id && check.fingerprint === fingerprint);
     if (check) {
       row.check = check;
-      if (row.status !== "disabled") {
+      if (row.status !== "disabled" && row.status !== "missing") {
         if (!check.ok) row.status = "failed";
         else if (row.kind === "mcp") row.status = "verified";
       }

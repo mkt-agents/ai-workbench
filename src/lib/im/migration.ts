@@ -2,6 +2,10 @@ import type { AIModelConfig, AppSettings, McpServer, WecomBotProfile } from "../
 import { profileFromFlatSettings } from "../wecomBots";
 import type { ImAccount, ImAnswerConfig, ImConnector, ImProfile, ImSkill, ImWorkspace } from "./types";
 
+type ProfileWorkspace = ImWorkspace & {
+  skillPackages?: { id: string; name: string }[];
+};
+
 const ACCOUNT_FIELDS = new Set([
   "id", "botId", "botSecret", "botDisplayName", "remark", "enabled", "corpId", "corpSecret",
   "dmPolicy", "groupPolicy", "requireMention", "allowUsers", "allowGroups", "pairedUsers", "createdAt",
@@ -28,21 +32,24 @@ export function mergeSkillCatalog(previous: ImSkill[], discovered: ImSkill[]): I
   return [...byName.values()];
 }
 
-export function effectiveProfileConfig(workspace: ImWorkspace, profile: ImProfile): ImAnswerConfig & { corpId?: string; corpSecret?: string } {
+export function effectiveProfileConfig(workspace: ProfileWorkspace, profile: ImProfile): ImAnswerConfig & { corpId?: string; corpSecret?: string } {
   const config = { ...profile.config } as ImAnswerConfig & { corpId?: string; corpSecret?: string };
   // Absence of a bound connector must never inherit stale flat credentials.
-  for (const key of ["skywalkingAddr", "skywalkingHeader", "skywalkingProfiles", "webhookUrl", "webhookFeishu", "webhookDingtalk", "corpId", "corpSecret"] as const) delete config[key as keyof typeof config];
+  for (const key of ["skywalkingAddr", "skywalkingHeader", "skywalkingTimezoneOffsetMinutes", "skywalkingEnv", "skywalkingProfiles", "webhookUrl", "webhookFeishu", "webhookDingtalk", "corpId", "corpSecret"] as const) delete config[key];
   const sources = workspace.connectors.filter(connector => profile.connectorIds.includes(connector.id));
-  const sky = sources.find(connector => connector.kind === "skywalking");
-  if (sky) {
+  const enabled = (connector: ImConnector) => connector.enabled !== false && connector.config.enabled !== false;
+  const logSources = sources.filter(connector => connector.kind === "skywalking");
+  const sky = logSources.length === 1 ? logSources[0] : undefined;
+  const managedLogs = workspace.skillPackages?.some(skill => skill.name === "pmys-skywalking-logs"
+    && profile.skillPackageBindings?.some(binding => binding.skillId === skill.id));
+  if (sky && enabled(sky) && !managedLogs) {
     config.skywalkingAddr = sky.config.addr;
     config.skywalkingHeader = sky.config.header;
     config.skywalkingTimezoneOffsetMinutes = sky.config.timezoneOffsetMinutes;
-    config.skywalkingEnv = sky.config.env;
   }
-  const business = sources.find(connector => connector.kind === "wecom-business");
+  const business = sources.find(connector => connector.kind === "wecom-business" && enabled(connector));
   if (business) { config.corpId = business.config.corpId; config.corpSecret = business.config.corpSecret; }
-  for (const source of sources.filter(connector => connector.kind === "notification")) {
+  for (const source of sources.filter(connector => connector.kind === "notification" && enabled(connector))) {
     const key = source.config.service === "feishu" ? "webhookFeishu" : source.config.service === "dingtalk" ? "webhookDingtalk" : "webhookUrl";
     config[key] = source.config.url;
   }

@@ -29,6 +29,7 @@ mod agent_verify;
 mod agent_web;
 mod ai_commands;
 mod capability_commands;
+mod skill_packages;
 pub mod cursor;
 mod db_commands;
 mod dsh_workspace_sync;
@@ -39,10 +40,14 @@ pub mod im_business_mcp;
 mod im_codex;
 mod im_codex_files;
 mod im_config;
+mod im_connector_route;
 pub mod im_mcp;
 mod im_profile_commands;
 mod im_runtime;
 mod im_services;
+mod im_b1;
+pub mod im_skill_runtime;
+mod skill_sandbox;
 pub mod im_skywalking_mcp;
 mod im_workspace;
 mod mcp;
@@ -793,6 +798,10 @@ pub fn run() {
             capability_commands::capability_save,
             capability_commands::capability_delete,
             capability_commands::capability_check,
+            capability_commands::capability_skill_package_preview,
+            capability_commands::capability_skill_package_install,
+            capability_commands::capability_skill_package_update,
+            capability_commands::capability_skill_package_read,
             im_workspace::im_workspace_save,
             im_profile_commands::im_profile_save,
             im_profile_commands::im_profile_delete,

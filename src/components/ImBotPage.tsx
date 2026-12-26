@@ -7,7 +7,7 @@ import ImAccounts from "./imBot/ImAccounts";
 import ImProfiles from "./imBot/ImProfiles";
 import ImRuns from "./imBot/ImRuns";
 import { openCapabilityCenter } from "../lib/capabilities/navigation";
-import { allowProfileNavigation, setProfileLocation } from "../lib/im/profileEditor";
+import { allowProfileManage, allowProfileNavigation, setProfileLocation } from "../lib/im/profileEditor";
 import useTauriEvent from "../hooks/useTauriEvent";
 
 const TABS = [
@@ -29,7 +29,6 @@ export default function ImBotPage() {
   const [tab, setTab] = useState<Tab>(() => { const query = new URLSearchParams(window.location.hash.split("?")[1]); return query.has("profile") || query.get("view") === "profiles" ? "profiles" : "accounts"; });
   const [editingProfile, setEditingProfile] = useState(false);
   const editingChanged = useCallback((value: boolean) => setEditingProfile(value), []);
-  const [profileToOpen, setProfileToOpen] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const acceptedHash = useRef(window.location.hash);
@@ -53,7 +52,7 @@ export default function ImBotPage() {
       void (async () => {
         if (!await allowProfileNavigation()) { if (request === generation) window.history.replaceState(null, "", acceptedHash.current); return; }
         if (request !== generation) return;
-        acceptedHash.current = hash; setTab(requested); setProfileToOpen(id);
+        acceptedHash.current = hash; setTab(requested);
       })();
     };
     const rememberLocation = () => { acceptedHash.current = window.location.hash; };
@@ -79,19 +78,22 @@ export default function ImBotPage() {
     <header className="im-page-head">
       <div className="im-page-mark" aria-hidden="true"><Bot size={23} /></div><div className="im-page-heading"><div className="im-page-title"><h1>{t("polish.title")}</h1></div><p>{t("polish.subtitle")}</p></div>
       <div className="im-head-actions">
-        <button className="btn btn-secondary btn-small" onClick={() => { void (async () => { if (await allowProfileNavigation()) openCapabilityCenter({ returnTo: "im-bots" }); })(); }}><Blocks size={13} />{t("capabilityCenter")}</button>
+        <button className="btn btn-secondary btn-small" onClick={() => { void (async () => {
+          const location = await allowProfileManage();
+          if (location) openCapabilityCenter(location);
+        })(); }}><Blocks size={13} />{t("capabilityCenter")}</button>
         <button className="btn btn-secondary btn-small im-refresh" onClick={() => void refresh()} disabled={refreshing || loading} title={t("refresh")} aria-label={t("refresh")}><RefreshCw size={13} className={refreshing ? "spin" : ""} /></button>
       </div>
     </header>
     <nav className="im-tabs" aria-label={t("navigation")}>
-      <div className="im-tab-switch">{TABS.map(({ id, icon: Icon }) => <button type="button" key={id} className={tab === id ? "is-active" : ""} aria-current={tab === id ? "page" : undefined} onClick={() => { if (id === tab) return; void (async () => { if (!await allowProfileNavigation()) return; setTab(id); setProfileToOpen(null); if (id === "profiles") setProfileLocation(); else window.history.replaceState(null, "", `#im-bots?view=${id}`); })(); }}><Icon size={14} /><span>{t(`tabs.${id}`)}</span>{id === "accounts" && workspace?.accounts.length ? <span className="im-tab-count">{workspace.accounts.length}</span> : id === "profiles" && workspace?.profiles.length ? <span className="im-tab-count">{workspace.profiles.length}</span> : null}</button>)}</div>
+      <div className="im-tab-switch">{TABS.map(({ id, icon: Icon }) => <button type="button" key={id} className={tab === id ? "is-active" : ""} aria-current={tab === id ? "page" : undefined} onClick={() => { if (id === tab) return; void (async () => { if (!await allowProfileNavigation()) return; setTab(id); if (id === "profiles") setProfileLocation(); else window.history.replaceState(null, "", `#im-bots?view=${id}`); })(); }}><Icon size={14} /><span>{t(`tabs.${id}`)}</span>{id === "accounts" && workspace?.accounts.length ? <span className="im-tab-count">{workspace.accounts.length}</span> : id === "profiles" && workspace?.profiles.length ? <span className="im-tab-count">{workspace.profiles.length}</span> : null}</button>)}</div>
       <div className="im-page-status"><span className="im-online-count"><i className={online ? "is-online" : ""} />{t("onlineCount", { online, total: enabled })}</span><span className="im-local"><ShieldCheck size={12} />{t("local")}</span></div>
     </nav>
     {actionError || error ? <div className="im-alert" role="alert">{actionError || error}</div> : null}
     <main className={`im-content${tab === "profiles" && editingProfile ? " is-profile-editing" : ""}`}>
       {loading && !workspace ? <div className="im-empty"><RefreshCw className="spin" size={24} /><h2>{t("loading")}</h2></div> : !workspace ? <div className="im-empty"><h2>{t("loadFailed")}</h2><button className="btn btn-primary" onClick={() => void initialize().catch(cause => setActionError(String(cause)))}>{t("retry")}</button></div> : <>
-        {tab === "accounts" ? <ImAccounts workspace={workspace} status={status} save={save} disabled={busy} refresh={refreshStatus} onOpenProfile={id => { setProfileToOpen(id); setProfileLocation(id); setTab("profiles"); }} /> : null}
-        {tab === "profiles" ? <ImProfiles workspace={workspace} disabled={busy} selectedProfileId={profileToOpen} onEditingChange={editingChanged} /> : null}
+        {tab === "accounts" ? <ImAccounts workspace={workspace} status={status} save={save} disabled={busy} refresh={refreshStatus} onOpenProfile={(id, kind) => { setProfileLocation(id, "resources", kind); setTab("profiles"); }} /> : null}
+        {tab === "profiles" ? <ImProfiles workspace={workspace} disabled={busy} onEditingChange={editingChanged} /> : null}
         {tab === "runs" ? <ImRuns workspace={workspace} status={status} /> : null}
       </>}
     </main>

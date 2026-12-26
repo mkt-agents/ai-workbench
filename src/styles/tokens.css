@@ -6,8 +6,7 @@
 }
 
 /* ─── 窗口 chrome 尺寸（与主题无关，只在这里定义一份）───
-   标题栏是 .right-area 顶部的一条，侧栏 logo 行与它同一行高；.app-layout::after
-   的整宽顶线、.sidebar::after 的竖线起点都由这两个值推出来。
+   标题栏是 .right-area 顶部的一条，侧栏 logo 行与它同一行高。
    调标题栏高度 / 侧栏宽度只改这里，别在 layout.css 里各写一份 px。 */
 :root {
   --titlebar-h: 36px;
@@ -89,6 +88,7 @@
      所有页面级容器（.page-scrollable / .snippets-page / .runtime-page /
      工具页 .devtools-tool）都引用它，不要再各写一个 px 值。 */
   --page-max-width: 1440px;
+  --page-gutter: clamp(8px, 1vw, 12px);
 
   /* 弹框宽度三档（.modal 默认 sm；表单/列表用 md/lg）。
      域样式只加语义类，不要再写独立 px 宽度。 */

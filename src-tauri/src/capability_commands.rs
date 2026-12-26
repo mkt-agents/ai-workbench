@@ -1,4 +1,5 @@
 //! One versioned mutation boundary for the existing shared capability stores.
+use crate::skill_packages;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,6 +31,10 @@ fn contains(value: &Value, key: &str, id: &str) -> bool {
 }
 fn route_id(id: &str) -> String {
     url::form_urlencoded::byte_serialize(id.as_bytes()).collect()
+}
+
+fn im_resource_route(profile_id: &str, kind: &str) -> String {
+    format!("im-bots?view=profiles&profile={}&pane=resources&kind={kind}", route_id(profile_id))
 }
 fn schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS capability_checks(kind TEXT NOT NULL,id TEXT NOT NULL,document TEXT NOT NULL,PRIMARY KEY(kind,id));").map_err(|e| e.to_string())
@@ -83,6 +88,12 @@ fn settings(conn: &Connection) -> Result<Value, String> {
     Ok(Value::Object(result))
 }
 fn fingerprint(resource: &Value) -> String {
+    if let Some(version) = resource["version"]
+        .as_str()
+        .filter(|_| text(resource, "id").starts_with("package-"))
+    {
+        return version.to_owned();
+    }
     fn canonical(value: &Value) -> Value {
         match value {
             Value::Object(map) => Value::Object(
@@ -98,6 +109,16 @@ fn fingerprint(resource: &Value) -> String {
     canonical(resource).to_string()
 }
 fn resource<'a>(snapshot: &'a Value, kind: &str, id: &str) -> Option<&'a Value> {
+    if kind == "skill" {
+        if let Some(package) = snapshot["skillPackages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|package| package["id"] == id)
+        {
+            return Some(package);
+        }
+    }
     let (values, key) = match kind {
         "skill" => (&snapshot["skills"], "name"),
         "connector" => (&snapshot["workspace"]["connectors"], "id"),
@@ -141,6 +162,34 @@ fn usages(
     let grants = json_rows(conn, "im_mcp_grants", "document")?;
     for profile in profiles {
         let profile_id = text(profile, "id");
+        for id in profile["skillPackageBindings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|binding| binding["skillId"].as_str())
+        {
+            let key = format!("skill:{id}");
+            let route = im_resource_route(profile_id, "skill");
+            add_usage(
+                &mut result,
+                key.clone(),
+                json!({
+                    "kind":"profile","id":profile_id,"name":profile["name"],"route":route,"detail":"能力方案引用"
+                }),
+            );
+            for account in accounts
+                .iter()
+                .filter(|account| account["profileId"] == profile_id)
+            {
+                add_usage(
+                    &mut result,
+                    key.clone(),
+                    json!({
+                        "kind":"bot","id":account["id"],"name":account["name"],"route":route,"detail":profile["name"]
+                    }),
+                );
+            }
+        }
         for (kind, field) in [
             ("skill", "skillNames"),
             ("connector", "connectorIds"),
@@ -153,10 +202,11 @@ fn usages(
                 .filter_map(Value::as_str)
             {
                 let key = format!("{kind}:{id}");
+                let route = im_resource_route(profile_id, kind);
                 add_usage(
                     &mut result,
                     key.clone(),
-                    json!({"kind":"profile","id":profile_id,"name":profile["name"],"route":format!("im-bots?profile={}",route_id(profile_id)),"detail":"能力方案引用"}),
+                    json!({"kind":"profile","id":profile_id,"name":profile["name"],"route":route,"detail":"能力方案引用"}),
                 );
                 for account in accounts
                     .iter()
@@ -165,7 +215,7 @@ fn usages(
                     add_usage(
                         &mut result,
                         key.clone(),
-                        json!({"kind":"bot","id":account["id"],"name":account["name"],"route":format!("im-bots?profile={}",route_id(profile_id)),"detail":profile["name"]}),
+                        json!({"kind":"bot","id":account["id"],"name":account["name"],"route":route,"detail":profile["name"]}),
                     );
                 }
                 if kind == "skill" {
@@ -313,9 +363,11 @@ fn snapshot(conn: &Connection, workspace_path: Option<&str>) -> Result<Value, St
         .filter_map(|s| s["path"].as_str())
         .filter(|path| !Path::new(path).is_file())
         .collect();
+    let skill_packages = skill_packages::summarize(&workspace)?;
     let mut result = json!({
         "workspace":workspace,"skills":skills,"mcpServers":servers,"usages":usages,
         "checks":[],"missingSkillPaths":missing_skill_paths,
+        "skillPackages":skill_packages,
         "reverseDocBuiltinTools":crate::reverse_doc::research::builtin_catalog(),
     });
     let checks = json_rows(conn, "capability_checks", "document")?
@@ -323,6 +375,7 @@ fn snapshot(conn: &Connection, workspace_path: Option<&str>) -> Result<Value, St
         .filter(|check| {
             resource(&result, text(check, "kind"), text(check, "id")).is_some_and(|r| {
                 fingerprint(r) == text(check, "fingerprint")
+                    && !(check["ok"] == true && r["missing"] == true)
                     && !(check["ok"] == true
                         && matches!(text(r, "source"), "project" | "global")
                         && !r["path"]
@@ -357,6 +410,13 @@ fn mutate(
         return Err("IM_WORKSPACE_CONFLICT: 配置已更新，请重新加载后保存".into());
     }
     let current = resource(&before, &req.kind, &req.id).cloned();
+    if req.kind == "skill"
+        && current
+            .as_ref()
+            .is_some_and(|skill| skill["version"].is_string())
+    {
+        return Err("请通过目录技能管理入口更新或删除目录技能".into());
+    }
     if deleting && current.is_none() {
         return Err("能力资源不存在，请重新加载".into());
     }
@@ -513,7 +573,7 @@ fn mutate(
                     return Err("连接器类型不可更改，请新建资源".into());
                 }
                 // Omitted secret = keep, empty string = clear, replacement = seal.
-                for key in ["header", "corpSecret", "url"] {
+                for key in ["header", "reportHeader", "uploadHeader", "corpSecret", "url"] {
                     if value["config"].get(key).is_none() {
                         if let Some(secret) = old["config"].get(key) {
                             value["config"][key] = secret.clone();
@@ -521,9 +581,22 @@ fn mutate(
                     }
                 }
             }
-            for key in ["header", "corpSecret", "url"] {
+            for key in ["header", "reportHeader", "uploadHeader", "corpSecret", "url"] {
                 if value["config"].get(key).is_some_and(|v| !v.is_string()) {
                     return Err("密钥操作必须是保留原值、新文本或空字符串".into());
+                }
+            }
+            if value["kind"] == "b1-production" {
+                let enabled = crate::im_connector_route::enabled(&value);
+                let requested = enabled && value["config"]["sendEnabled"] == true;
+                let config = value["config"].as_object_mut().ok_or("生产连接器配置无效")?;
+                config.remove("sendHost");
+                if !enabled {
+                    config.insert("sendEnabled".into(), false.into());
+                }
+                if requested {
+                    let host = crate::im_workspace::installation_host().ok_or("无法识别本机，生产发送保持关闭")?;
+                    config.insert("sendHost".into(), host.into());
                 }
             }
             let values = workspace["connectors"]
@@ -662,6 +735,14 @@ async fn mutation_command(
         let mut conn = state.conn.lock().map_err(|e| e.to_string())?;
         mutate(&mut conn, &req, deleting)?
     };
+    publish_mutation(app, snapshot, affected).await
+}
+
+async fn publish_mutation(
+    app: tauri::AppHandle,
+    snapshot: Value,
+    affected: Vec<String>,
+) -> Result<Value, String> {
     // Other webviews keep their own stores; publish only after the authoritative
     // resource transaction has committed so they reload the same revision.
     let _ = app.emit(
@@ -691,6 +772,98 @@ pub async fn capability_delete(
     mutation_command(app, req, true).await
 }
 
+#[tauri::command]
+pub async fn capability_skill_package_preview(
+    app: tauri::AppHandle,
+    source_path: String,
+) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || {
+        let import = skill_packages::scan(&source_path)?;
+        let state = app.state::<crate::DbState>();
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        let workspace =
+            crate::im_workspace::load(&conn)?.ok_or("IM_WORKSPACE_MISSING: 请先初始化原配置")?;
+        import.preview(&workspace)
+    })
+    .await
+    .map_err(|_| "目录技能预览未完成")?
+}
+
+#[tauri::command]
+pub async fn capability_skill_package_install(
+    app: tauri::AppHandle,
+    req: skill_packages::InstallRequest,
+) -> Result<Value, String> {
+    let handle = app.clone();
+    let (snapshot, affected) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let import = skill_packages::scan(&req.source_path)?;
+        let state = handle.state::<crate::DbState>();
+        let mut conn = state.conn.lock().map_err(|e| e.to_string())?;
+        if let Some(path) = req
+            .workspace_path
+            .as_deref()
+            .filter(|path| !path.trim().is_empty())
+        {
+            if !Path::new(path).is_absolute() || !Path::new(path).is_dir() {
+                return Err("技能工作区必须是已存在的绝对目录".into());
+            }
+        }
+        let affected = skill_packages::install(&mut conn, &req, import)?;
+        Ok((snapshot(&conn, req.workspace_path.as_deref())?, affected))
+    })
+    .await
+    .map_err(|_| "目录技能导入未完成")??;
+    publish_mutation(app, snapshot, affected).await
+}
+
+#[tauri::command]
+pub async fn capability_skill_package_update(
+    app: tauri::AppHandle,
+    req: skill_packages::UpdateRequest,
+) -> Result<Value, String> {
+    let handle = app.clone();
+    let (snapshot, affected) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let state = handle.state::<crate::DbState>();
+        let mut conn = state.conn.lock().map_err(|e| e.to_string())?;
+        if let Some(path) = req
+            .workspace_path
+            .as_deref()
+            .filter(|path| !path.trim().is_empty())
+        {
+            if !Path::new(path).is_absolute() || !Path::new(path).is_dir() {
+                return Err("技能工作区必须是已存在的绝对目录".into());
+            }
+        }
+        let affected = skill_packages::update(&mut conn, &req)?;
+        Ok((snapshot(&conn, req.workspace_path.as_deref())?, affected))
+    })
+    .await
+    .map_err(|_| "目录技能更新未完成")??;
+    publish_mutation(app, snapshot, affected).await
+}
+
+#[tauri::command]
+pub async fn capability_skill_package_read(
+    app: tauri::AppHandle,
+    id: String,
+    version: String,
+    path: String,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<crate::DbState>();
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        let workspace =
+            crate::im_workspace::load(&conn)?.ok_or("IM_WORKSPACE_MISSING: 请先初始化原配置")?;
+        let skill = skill_packages::packages(&workspace)?
+            .into_iter()
+            .find(|skill| skill.id == id && skill.version == version)
+            .ok_or("目录技能缺失或版本已变更，请刷新")?;
+        skill_packages::read_for_center(&skill, &path)
+    })
+    .await
+    .map_err(|_| "目录技能文件读取未完成")?
+}
+
 fn local_connector_check(connector: &Value) -> Result<&'static str, &'static str> {
     let config = &connector["config"];
     let required = |key| -> Result<String, &'static str> {
@@ -705,6 +878,12 @@ fn local_connector_check(connector: &Value) -> Result<&'static str, &'static str
     };
     match text(connector, "kind") {
         "skywalking" => {
+            if config
+                .get("env")
+                .is_some_and(|env| !matches!(env.as_str(), Some("test" | "prod")))
+            {
+                return Err("日志连接器环境必须选择测试或生产");
+            }
             let address = required("addr")?;
             let parsed = url::Url::parse(&address).map_err(|_| "日志地址不是有效 URL")?;
             if !matches!(parsed.scheme(), "http" | "https")
@@ -752,21 +931,40 @@ pub async fn capability_check(
     id: String,
     workspace_path: Option<String>,
 ) -> Result<Value, String> {
-    let current = {
+    let (current, package_context) = {
         let state = app.state::<crate::DbState>();
         let conn = state.conn.lock().map_err(|e| e.to_string())?;
         let snapshot = snapshot(&conn, workspace_path.as_deref())?;
-        resource(&snapshot, &kind, &id)
+        let current = resource(&snapshot, &kind, &id)
             .cloned()
-            .ok_or("能力资源不存在，请刷新")?
+            .ok_or("能力资源不存在，请刷新")?;
+        let package_context = if kind == "skill" && current["version"].is_string() {
+            skill_packages::packages(&snapshot["workspace"])?
+                .into_iter()
+                .find(|package| package.id == id)
+                .map(|package| (package, snapshot["workspace"].clone()))
+        } else {
+            None
+        };
+        (current, package_context)
     };
     let fp = fingerprint(&current);
     let mut tools = vec![];
     let mut reverse_doc_tools = None;
     let result = match kind.as_str() {
+        "connector" if matches!(text(&current, "kind"), "b1-test" | "b1-production") => {
+            crate::im_b1::check_connector(&current)
+                .map(|_| "本机配置与密钥可用；未连接业务服务".to_owned())
+        }
         "connector" => local_connector_check(&current)
             .map(str::to_string)
             .map_err(str::to_string),
+        "skill" if package_context.is_some() => {
+            let (package, workspace) = package_context.expect("package context checked");
+            tokio::task::spawn_blocking(move || skill_packages::check(&package, &workspace))
+                .await
+                .map_err(|_| "目录技能检查未完成")?
+        }
         "skill" => {
             if matches!(text(&current, "source"), "project" | "global") {
                 if current["path"]
@@ -865,12 +1063,30 @@ mod tests {
         for kind in ["profile", "bot", "grant"] {
             assert!(refs.iter().any(|u| u["kind"] == kind), "missing {kind}");
         }
+        assert!(refs.iter().filter(|u| u["kind"] != "grant").all(|u| {
+            u["route"] == "im-bots?view=profiles&profile=p&pane=resources&kind=connector"
+        }));
         assert!(!refs.iter().any(|u| u["kind"] == "tianji"));
         assert!(!value["usages"]["mcp:m"]
             .as_array()
             .unwrap()
             .iter()
             .any(|u| u["kind"] == "grant"));
+    }
+
+    #[test]
+    fn disabled_production_connector_cannot_retain_sending_permission() {
+        let mut db = fixture();
+        let mut update = request("connector", "production");
+        update.resource = Some(json!({"id":"production", "kind":"b1-production", "enabled":false,
+            "config":{"sendEnabled":true,"sendHost":"fixture"}}));
+        mutate(&mut db, &update, false).unwrap();
+        let saved = crate::im_workspace::load(&db).unwrap().unwrap();
+        let connector = saved["connectors"].as_array().unwrap().iter()
+            .find(|connector| connector["id"] == "production").unwrap();
+        assert_eq!(connector["enabled"], false);
+        assert_eq!(connector["config"]["sendEnabled"], false);
+        assert!(connector["config"].get("sendHost").is_none());
     }
 
     #[test]

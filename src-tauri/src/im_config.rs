@@ -227,6 +227,32 @@ fn profile_request(
         }
         request["docgenAgent"] = doc_agent;
     }
+    // An explicitly bound managed log package reserves the route even while
+    // disabled or pending version review. Only the bridge grants actual use.
+    // Legacy profiles may use a single source, including one tagged by migration.
+    let log_sources = crate::im_connector_route::bound(workspace, profile, "skywalking");
+    if let [connector] = log_sources.as_slice() {
+        let managed_logs = crate::skill_packages::packages(workspace)?.iter().any(|skill| {
+            skill.name == crate::im_skill_runtime::LOG_SKILL
+                && profile["skillPackageBindings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|binding| binding["skillId"] == skill.id)
+        });
+        if crate::im_connector_route::enabled(connector)
+            && (connector["config"]["env"].is_null()
+                || matches!(connector["config"]["env"].as_str(), Some("" | "test" | "prod")))
+            && !managed_logs
+        {
+            let source = &connector["config"];
+            request["skywalkingAddr"] = json!(text(source, "addr"));
+            request["skywalkingHeader"] = json!(crate::secret_protect::unprotect_secret(
+                text(source, "header")
+            )?);
+            request["skywalkingTimezoneOffsetMinutes"] = source["timezoneOffsetMinutes"].clone();
+        }
+    }
     let bound = profile["connectorIds"]
         .as_array()
         .cloned()
@@ -235,18 +261,10 @@ fn profile_request(
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|c| bound.iter().any(|id| id == &c["id"]))
+        .filter(|c| crate::im_connector_route::enabled(c) && bound.iter().any(|id| id == &c["id"]))
     {
         let source = &connector["config"];
         match text(connector, "kind") {
-            "skywalking" => {
-                request["skywalkingAddr"] = source["addr"].clone();
-                request["skywalkingHeader"] = json!(crate::secret_protect::unprotect_secret(
-                    text(source, "header")
-                )?);
-                request["skywalkingTimezoneOffsetMinutes"] =
-                    source["timezoneOffsetMinutes"].clone();
-            }
             "wecom-business" => {
                 request["corpId"] = source["corpId"].clone();
                 request["corpSecret"] = source["corpSecret"].clone();
@@ -278,6 +296,52 @@ mod tests {
         assert!(req.corp_id.is_empty());
         assert_eq!(req.permission, "read");
         assert_eq!(req.engine, "dsh");
+    }
+
+    #[test]
+    fn legacy_skywalking_stays_single_and_cannot_bypass_managed_log_routing() {
+        let mut data = workspace();
+        data["connectors"] = json!([
+            {"id":"legacy","kind":"skywalking","config":{"addr":"http://127.0.0.1:1","header":"Authorization: fixture"}},
+            {"id":"test-a","kind":"skywalking","config":{"env":"test","addr":"http://127.0.0.1:2"}},
+            {"id":"test-b","kind":"skywalking","config":{"env":"test","addr":"http://127.0.0.1:3"}}
+        ]);
+        let load = |data: &Value| profile_request(data, "p", &[], &[], &json!({})).unwrap();
+        data["profiles"][0]["connectorIds"] = json!(["legacy"]);
+        assert_eq!(load(&data).skywalking_addr, "http://127.0.0.1:1");
+        data["connectors"][0]["enabled"] = json!(false);
+        assert!(load(&data).skywalking_addr.is_empty());
+        data["connectors"][0]["enabled"] = json!(true);
+        data["profiles"][0]["connectorIds"] = json!(["test-a"]);
+        assert_eq!(load(&data).skywalking_addr, "http://127.0.0.1:2");
+        data["profiles"][0]["connectorIds"] = json!(["legacy", "test-a"]);
+        assert!(load(&data).skywalking_addr.is_empty());
+        data["profiles"][0]["connectorIds"] = json!(["test-a", "test-b"]);
+        data["connectors"][2]["enabled"] = json!(false);
+        assert!(load(&data).skywalking_addr.is_empty());
+
+        let id = format!("package-{}", "a".repeat(32));
+        let version = "b".repeat(32);
+        data["skillPackages"] = json!([{
+            "id": id, "name": crate::im_skill_runtime::LOG_SKILL, "description": "Fixture",
+            "version": version, "enabled": true, "files": {"SKILL.md": "c".repeat(64)},
+            "dependencies": [], "entries": [], "bundle": "d".repeat(32)
+        }]);
+        data["profiles"][0]["skillPackageBindings"] = json!([{
+            "skillId": id, "version": version, "entryIds": []
+        }]);
+        data["profiles"][0]["connectorIds"] = json!(["legacy"]);
+        let req = load(&data);
+        assert!(req.skywalking_addr.is_empty() && req.skywalking_header.is_empty());
+        data["profiles"][0]["connectorIds"] = json!(["test-a"]);
+        assert!(load(&data).skywalking_addr.is_empty());
+        data["skillPackages"][0]["enabled"] = json!(false);
+        assert!(load(&data).skywalking_addr.is_empty());
+        data["skillPackages"][0]["enabled"] = json!(true);
+        data["skillPackages"][0]["version"] = json!("e".repeat(32));
+        assert!(load(&data).skywalking_addr.is_empty());
+        data["profiles"][0]["skillPackageBindings"] = json!([]);
+        assert_eq!(load(&data).skywalking_addr, "http://127.0.0.1:2");
     }
     #[test]
     fn codex_profile_preserves_permission_and_resources() {

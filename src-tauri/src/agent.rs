@@ -1249,93 +1249,8 @@ fn command_payload(args: &[&str]) -> Option<String> {
     None
 }
 
-/// `git branch` 里真正只读的用法：只允许查询 flag；
-/// 任何写 flag（-d/-D/-m/-M/-c/-C/--delete/…）或未知的 `-` 参数都判非只读。
-/// 位置参数只在 `--list`/`-l`（此时是匹配模式）或紧跟取值 flag 时允许——
-/// 裸的 `git branch <name>` 会新建分支。
-fn branch_is_readonly(rest: &[&str]) -> bool {
-    const QUERY_FLAGS: &[&str] = &[
-        "-a",
-        "-v",
-        "-vv",
-        "-r",
-        "-av",
-        "-avv",
-        "-q",
-        "-l",
-        "--all",
-        "--list",
-        "--verbose",
-        "--show-current",
-        "--no-color",
-        "--quiet",
-    ];
-    const VALUE_FLAGS: &[&str] = &[
-        "--contains",
-        "--no-contains",
-        "--merged",
-        "--no-merged",
-        "--points-at",
-        "--sort",
-        "--format",
-    ];
-    let listing = rest.iter().any(|t| *t == "--list" || *t == "-l");
-    let mut expect_value = false;
-    rest.iter().all(|t| {
-        if t.starts_with('-') {
-            expect_value = VALUE_FLAGS.contains(t);
-            QUERY_FLAGS.contains(t)
-                || expect_value
-                || VALUE_FLAGS.iter().any(|f| t.starts_with(&format!("{f}=")))
-        } else if expect_value {
-            expect_value = false;
-            true
-        } else {
-            listing
-        }
-    })
-}
-
 pub(crate) fn command_is_readonly(command: &str) -> bool {
-    let lower = command.trim().to_lowercase();
-    // cmd.exe chains with a single `&`, `>` / `<` redirect into files, `$(…)` runs a
-    // PowerShell subexpression: any of them turns a query into something else.
-    if lower.contains('&')
-        || lower.contains(';')
-        || lower.contains('|')
-        || lower.contains('`')
-        || lower.contains('>')
-        || lower.contains('<')
-        || lower.contains("$(")
-    {
-        return false;
-    }
-    let tokens: Vec<&str> = lower.split_whitespace().collect();
-    if tokens.is_empty() {
-        return false;
-    }
-    // git 子命令逐个判定：branch/remote 有写形态，必须看参数
-    if tokens[0] == "git" {
-        match tokens.get(1).copied() {
-            Some("status") | Some("diff") | Some("log") | Some("show") | Some("rev-parse")
-            | Some("ls-files") | Some("ls-remote") => {
-                // --output=<file> 会把结果写进文件
-                return !tokens[2..].iter().any(|t| t.starts_with("--output"));
-            }
-            Some("config") => {
-                return tokens.len() >= 3
-                    && (tokens[2] == "--get" || tokens[2] == "--get-all" || tokens[2] == "--list")
-            }
-            Some("branch") => return tokens.len() >= 2 && branch_is_readonly(&tokens[2..]),
-            Some("remote") => {
-                // 裸 git remote / git remote -v 是查询；add/remove/rename/set-url/prune 都是写
-                return tokens.len() == 2
-                    || (tokens.len() == 3 && (tokens[2] == "-v" || tokens[2] == "--verbose"));
-            }
-            _ => return false,
-        }
-    }
-    false
+    crate::agent_git::readonly_git_args(command).is_some()
 }
 
 fn open_page(app: &AppHandle, args: &Value) -> Result<String, String> {
@@ -1486,9 +1401,22 @@ enum Decision {
         always: bool,
         answer: Option<String>,
     },
-    Deny,
+    /// `answer`: plan revision feedback. Ordinary approvals and skipped questions leave it empty.
+    Deny { answer: Option<String> },
     /// Nobody answered within `APPROVAL_WAIT` (window hidden, user away).
     TimedOut,
+}
+
+fn decision_from_message(msg: DecisionMsg) -> Decision {
+    if msg.allow {
+        Decision::Allow {
+            for_turn: msg.for_turn,
+            always: msg.always,
+            answer: msg.answer,
+        }
+    } else {
+        Decision::Deny { answer: msg.answer }
+    }
 }
 
 /// 一个待决审批的接收端。注册与等待拆成两步：**先注册，再 emit 审批卡**。
@@ -1529,14 +1457,9 @@ async fn await_waiter(mut waiter: Waiter, request_id: &str) -> Result<Decision, 
     let deadline = tokio::time::Instant::now() + APPROVAL_WAIT;
     let outcome = tokio::select! {
         result = &mut waiter.rx => match result {
-            Ok(msg) if msg.allow => Ok(Decision::Allow {
-                for_turn: msg.for_turn,
-                always: msg.always,
-                answer: msg.answer,
-            }),
-            Ok(_) => Ok(Decision::Deny),
+            Ok(msg) => Ok(decision_from_message(msg)),
             // sender 被 drop（收尾清理）等同于拒绝，不能当成放行
-            Err(_) => Ok(Decision::Deny),
+            Err(_) => Ok(Decision::Deny { answer: None }),
         },
         _ = tokio::time::sleep_until(deadline) => Ok(Decision::TimedOut),
         _ = wait_cancelled(request_id) => Err(format!(
@@ -2076,9 +1999,12 @@ async fn attach_mcp_tools(
             .map(|task| task.begin("mcp_connect", &spec.name, &[], false))
             .transpose()?;
         let probe = spec.clone();
+        let request = request_id.to_owned();
         let listed = tokio::task::spawn_blocking(move || {
             if docgen {
                 crate::mcp::docgen_tools(&probe)
+            } else if crate::im_skill_runtime::is_bridge(&probe) {
+                crate::mcp::im_tools(&probe, &request)
             } else {
                 crate::mcp::list_tools(&probe)
             }
@@ -2472,7 +2398,7 @@ async fn subagent_write_call(
                         Some(&arg_text),
                     );
                 }
-                Decision::Deny => {
+                Decision::Deny { .. } => {
                     let msg = "用户拒绝了子代理的这次写操作".to_string();
                     emit_step_full(
                         ctx.app,
@@ -3016,9 +2942,12 @@ async fn execute_tool(
             let args = args.clone();
             // MCP 调用是阻塞的整段会话：放到阻塞线程里，停止键照样能收住
             let docgen = ctx.docgen_mcp;
+            let request = ctx.request_id.to_owned();
             let fut = tokio::task::spawn_blocking(move || {
                 if docgen {
                     crate::mcp::call_docgen_tool(&server, &tool, &args)
+                } else if crate::im_skill_runtime::is_bridge(&server) {
+                    crate::mcp::call_im_tool(&server, &tool, &args, permission == Permission::Read, &request)
                 } else {
                     crate::mcp::call_tool(&server, &tool, &args)
                 }
@@ -5708,7 +5637,12 @@ async fn agent_run_inner(
             } else {
                 String::new()
             };
-            let mut gate = tool_gate(permission, &call.name, &p.arg);
+            let mut gate = if resolve_mcp(&ctx.mcp, &call.name).is_some_and(|(server, _)| crate::im_skill_runtime::is_bridge(&server)) {
+                // This host-owned bridge handles its own per-call authorization and IM approval.
+                Gate::Allow
+            } else {
+                tool_gate(permission, &call.name, &p.arg)
+            };
             // 文档 MCP 已按本轮只读表逐个匹配，实际派发时还会在同一连接重查声明。
             if document_dir.is_some() && is_mcp && gate == Gate::Ask {
                 gate = Gate::Allow;
@@ -5863,7 +5797,7 @@ async fn agent_run_inner(
                     p.can_remember = false;
                     p.question = QuestionUi {
                         kind: "plan",
-                        options: vec!["批准执行".into(), "继续改方案".into()],
+                        options: Vec::new(),
                         allow_free_text: true,
                         multi: false,
                     };
@@ -5939,62 +5873,51 @@ async fn agent_run_inner(
                         );
                     } else {
                         // exit_plan_mode：升档并重建工具表
-                        let approved = answer
-                            .as_deref()
-                            .map(|a| !a.contains("继续改") && !a.contains("改方案"))
-                            .unwrap_or(true);
-                        if approved {
-                            if review_locked {
-                                if let Some(task) = checkpoint {
-                                    task.approve_review()?;
-                                }
-                                review_locked = false;
-                                ctx.scope = &scope;
+                        if review_locked {
+                            if let Some(task) = checkpoint {
+                                task.approve_review()?;
                             }
-                            plan_locked = false;
-                            tool_names = full_tool_names.clone();
-                            tools = provider_tools(&tool_names, anthropic);
-                            // 把本轮已列好的 MCP 工具补进可见表（进程池仍热着）。
-                            if mcp_deferred {
-                                ctx.mcp = attach_mcp_tools(
-                                    &app,
-                                    &request_id,
-                                    &req.mcp,
-                                    &mut tools,
-                                    anthropic,
-                                    true,
-                                    document_dir.is_some(),
-                                    checkpoint,
-                                )
-                                .await?;
-                                mcp_deferred = false;
-                            } else {
-                                for (spec, list) in &ctx.mcp {
-                                    for tool in list {
-                                        tools.push(crate::mcp::provider_spec(
-                                            &spec.name, tool, anthropic,
-                                        ));
-                                    }
-                                }
-                            }
-                            let note = answer.unwrap_or_else(|| "批准执行".into());
-                            prepared[i].forced_result = Some(format!(
-                                "用户已批准计划（{note}）。写文件、命令与 MCP 工具现已可用，开始执行。"
-                            ));
-                            emit_step(
+                            review_locked = false;
+                            ctx.scope = &scope;
+                        }
+                        plan_locked = false;
+                        tool_names = full_tool_names.clone();
+                        tools = provider_tools(&tool_names, anthropic);
+                        // 把本轮已列好的 MCP 工具补进可见表（进程池仍热着）。
+                        if mcp_deferred {
+                            ctx.mcp = attach_mcp_tools(
                                 &app,
                                 &request_id,
-                                "notice",
-                                "info",
-                                "计划已批准，工具已升档",
-                                "",
-                            );
+                                &req.mcp,
+                                &mut tools,
+                                anthropic,
+                                true,
+                                document_dir.is_some(),
+                                checkpoint,
+                            )
+                            .await?;
+                            mcp_deferred = false;
                         } else {
-                            let note = answer.unwrap_or_else(|| "继续改方案".into());
-                            prepared[i].forced_result = Some(format!(
-                                "用户要求继续完善计划（{note}）。请 update_plan 后再次 exit_plan_mode。"
-                            ));
+                            for (spec, list) in &ctx.mcp {
+                                for tool in list {
+                                    tools.push(crate::mcp::provider_spec(
+                                        &spec.name, tool, anthropic,
+                                    ));
+                                }
+                            }
                         }
+                        let note = answer.unwrap_or_else(|| "批准执行".into());
+                        prepared[i].forced_result = Some(format!(
+                            "用户已批准计划（{note}）。写文件、命令与 MCP 工具现已可用，开始执行。"
+                        ));
+                        emit_step(
+                            &app,
+                            &request_id,
+                            "notice",
+                            "info",
+                            "计划已批准，工具已升档",
+                            "",
+                        );
                         emit_step_full(
                             &app,
                             &request_id,
@@ -6006,11 +5929,40 @@ async fn agent_run_inner(
                         );
                     }
                 }
-                Decision::Deny | Decision::TimedOut => {
-                    let reason = if matches!(decision, Decision::TimedOut) {
-                        "等待用户回答超时，没有得到答复。"
+                Decision::Deny { answer } if name == "exit_plan_mode" => {
+                    let feedback = answer.unwrap_or_else(|| "继续改方案".into());
+                    let reason = format!(
+                        "用户要求修订计划：{feedback}。请 update_plan 后再次 exit_plan_mode。"
+                    );
+                    prepared[i].forced_result = Some(reason.clone());
+                    emit_step_full(
+                        &app,
+                        &request_id,
+                        &name,
+                        "done",
+                        &summary,
+                        &reason,
+                        Some(&prepared[i].arg_text),
+                    );
+                }
+                Decision::Deny { .. } => {
+                    let reason = "用户跳过了这个问题。";
+                    prepared[i].forced_result = Some(reason.into());
+                    emit_step_full(
+                        &app,
+                        &request_id,
+                        &name,
+                        "denied",
+                        &summary,
+                        reason,
+                        Some(&prepared[i].arg_text),
+                    );
+                }
+                Decision::TimedOut => {
+                    let reason = if name == "exit_plan_mode" {
+                        "等待用户确认计划超时，计划尚未批准。"
                     } else {
-                        "用户跳过了这个问题。"
+                        "等待用户回答超时，没有得到答复。"
                     };
                     prepared[i].forced_result = Some(reason.into());
                     emit_step_full(
@@ -6114,7 +6066,7 @@ async fn agent_run_inner(
                             always_allowed.insert(p.kind.clone());
                         }
                     }
-                    Decision::Deny => {
+                    Decision::Deny { .. } => {
                         emit_step_full(
                             &app,
                             &request_id,
@@ -6368,12 +6320,13 @@ mod tests {
     use super::{
         arg_hint, await_cancellable, cache_worth_marking, call_summary, candidates_error,
         clip_tool_result, command_blocked, command_is_readonly, command_output_failed,
-        conflict_block, count_images, decode_model_body, friendly_model_error, friendly_send_error,
-        gate_arg, is_readonly_tool, is_reasoning_only, limit_message, match_app_name, parse_args,
-        plan_batches, plan_steps, prune_images, repeated_command_result, retry_wait,
-        round_is_action, step_arg, subagent_tools, tool_result_messages, unique_hit,
-        unknown_tool_reason, with_grep_ignore, with_prompt_cache, workspace_services, BatchStep,
-        ToolOutput, MAX_PARALLEL, MAX_PLAN_STEPS, SHOT_PLACEHOLDER, TASK_TOOLS, TOOL_RESULT_CAP,
+        conflict_block, count_images, decision_from_message, decode_model_body,
+        friendly_model_error, friendly_send_error, gate_arg, is_readonly_tool, is_reasoning_only,
+        limit_message, match_app_name, parse_args, plan_batches, plan_steps, prune_images,
+        repeated_command_result, retry_wait, round_is_action, step_arg, subagent_tools,
+        tool_result_messages, unique_hit, unknown_tool_reason, with_grep_ignore, with_prompt_cache,
+        workspace_services, BatchStep, Decision, DecisionMsg, ToolOutput, MAX_PARALLEL,
+        MAX_PLAN_STEPS, SHOT_PLACEHOLDER, TASK_TOOLS, TOOL_RESULT_CAP,
     };
     use crate::agent_proc::run_command;
     use serde_json::json;
@@ -7349,6 +7302,30 @@ mod tests {
         // config 只允许读形态
         assert!(command_is_readonly("git config --get user.name"));
         assert!(!command_is_readonly("git config user.name x"));
+    }
+
+    #[test]
+    fn denied_plan_decisions_keep_feedback_without_using_keyword_heuristics() {
+        let message = |allow, answer: &str| DecisionMsg {
+            allow,
+            for_turn: false,
+            always: false,
+            answer: Some(answer.into()),
+        };
+        assert_eq!(
+            decision_from_message(message(false, "先补回归测试，再继续改方案")),
+            Decision::Deny {
+                answer: Some("先补回归测试，再继续改方案".into())
+            }
+        );
+        assert_eq!(
+            decision_from_message(message(true, "不用改方案，按这个计划继续改代码")),
+            Decision::Allow {
+                for_turn: false,
+                always: false,
+                answer: Some("不用改方案，按这个计划继续改代码".into())
+            }
+        );
     }
 
     #[test]

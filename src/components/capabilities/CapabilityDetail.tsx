@@ -4,6 +4,7 @@ import { BookOpen, Cable, Check, CheckCircle2, Copy, Download, ExternalLink, Plu
 import { useGlobalStore } from "../../core/store";
 import type { McpServer } from "../../core/types";
 import type { CapabilityKind, CapabilityResourceSummary, CapabilitySnapshot } from "../../lib/capabilities/types";
+import type { NewWorkflowConnectorKind } from "../../lib/capabilities/navigation";
 import type { ImConnector, ImSkill } from "../../lib/im/types";
 import { useConfirm } from "../ConfirmModal";
 import Select from "../Select";
@@ -18,6 +19,7 @@ export interface CapabilityDetailProps {
   resource: CapabilityResourceSummary | null;
   snapshot: CapabilitySnapshot;
   draftKind?: CapabilityKind | null;
+  initialConnectorKind?: NewWorkflowConnectorKind;
   initialImport?: "skill" | "mcp" | null;
   busy?: boolean;
   onSave: (resource: ResourceEntity) => Promise<boolean>;
@@ -29,9 +31,41 @@ export interface CapabilityDetailProps {
 }
 
 const entityOf = (resource: CapabilityResourceSummary | null): ResourceEntity | undefined => resource?.skill || resource?.connector || resource?.mcp;
-function newEntity(kind: CapabilityKind): ResourceEntity {
+function parseB1Url(input: string | undefined, allowRemoteHttp = false) {
+  try {
+    const url = new URL(input?.trim() || "");
+    const loopback = /^127(?:\.\d{1,3}){3}$|^\[::ffff:7f[\da-f]{2}:[\da-f]{1,4}\]$/i.test(url.hostname)
+      || ["[::1]", "localhost", "localhost."].includes(url.hostname);
+    if (!url.hostname || url.username || url.password || url.hash || url.search) return null;
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && (loopback || allowRemoteHttp))) return null;
+    return { url, loopback };
+  } catch { return null; }
+}
+
+function parseAssistantOrigin(input: string | undefined) {
+  const raw = input?.trim() || "";
+  const address = raw.includes("://") ? raw : `https://${raw}`;
+  if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(address)) return null;
+  const assistant = parseB1Url(address, true);
+  return assistant?.url.pathname === "/" ? assistant : null;
+}
+
+function validateB1Upload(config: ImConnector["config"]) {
+  const address = config.uploadAddr?.trim() || "";
+  const credential = config.uploadHeader?.trim() || "";
+  const tenant = config.uploadTenant?.trim() || "";
+  if (!address) return credential || tenant ? "b1.upload.clearFields" : "";
+  const endpoint = parseB1Url(address);
+  if (!endpoint || !/^https?:\/\/[^/?#\\\s]+\/?$/i.test(address)) return "b1.upload.invalidAddress";
+  if (!endpoint.loopback && !credential) return "b1.upload.requiredHeader";
+  if (endpoint.url.protocol === "http:" && credential) return "b1.upload.insecureHeader";
+  if (credential && !credential.startsWith("enc:v1:") && !/^(?:Bearer )?[\x21-\x7e]+$/.test(credential)) return "b1.upload.invalidHeader";
+  if (tenant && !/^[A-Za-z0-9_-]{1,64}$/.test(tenant)) return "b1.upload.invalidTenant";
+  return "";
+}
+function newEntity(kind: CapabilityKind, connectorKind: NewWorkflowConnectorKind = "skywalking"): ResourceEntity {
   if (kind === "skill") return { name: "", description: "", body: "", source: "custom", enabled: true } satisfies ImSkill;
-  if (kind === "connector") return { id: crypto.randomUUID(), name: "", kind: "skywalking", config: { env: "test" } } satisfies ImConnector;
+  if (kind === "connector") return { id: crypto.randomUUID(), name: "", kind: connectorKind, config: connectorKind === "skywalking" ? { env: "test" } : {} } satisfies ImConnector;
   const now = new Date().toISOString();
   return { id: crypto.randomUUID(), name: "", command: "", args: "", enabled: false, createdAt: now, updatedAt: now } satisfies McpServer;
 }
@@ -44,10 +78,10 @@ export default function CapabilityDetail(props: CapabilityDetailProps) {
   return <DetailSession key={props.resource?.key || `new:${props.draftKind}:${props.initialImport || ""}`} {...props} kind={kind} />;
 }
 
-function DetailSession({ resource, snapshot, kind, initialImport, busy = false, onSave, onDelete, onCheck, onRefresh, onNavigate, onDirtyChange }: CapabilityDetailProps & { kind: CapabilityKind }) {
+function DetailSession({ resource, snapshot, kind, initialConnectorKind, initialImport, busy = false, onSave, onDelete, onCheck, onRefresh, onNavigate, onDirtyChange }: CapabilityDetailProps & { kind: CapabilityKind }) {
   const { t, i18n } = useTranslation("capabilities");
   const confirm = useConfirm();
-  const [draft, setDraft] = useState<ResourceEntity>(() => structuredClone(entityOf(resource) || newEntity(kind)));
+  const [draft, setDraft] = useState<ResourceEntity>(() => structuredClone(entityOf(resource) || newEntity(kind, initialConnectorKind)));
   const [baseline, setBaseline] = useState(() => JSON.stringify(draft));
   const [creating, setCreating] = useState(!resource);
   const [tab, setTab] = useState<"config" | "capabilities" | "usages">("config");
@@ -56,9 +90,10 @@ function DetailSession({ resource, snapshot, kind, initialImport, busy = false, 
   const [importedServers, setImportedServers] = useState<ImportedMcpServer[]>([]);
   const [importedName, setImportedName] = useState("");
   const [pendingSecret, setPendingSecret] = useState(false);
+  const [pendingSecondarySecret, setPendingSecondarySecret] = useState(false);
   const [editorRevision, setEditorRevision] = useState(0);
   const serializedDraft = JSON.stringify(draft);
-  const dirty = baseline !== serializedDraft || pendingSecret;
+  const dirty = baseline !== serializedDraft || pendingSecret || pendingSecondarySecret;
   const disabled = busy || localBusy;
   const initialImportDone = useRef(false);
   const onDirtyRef = useRef(onDirtyChange);
@@ -105,14 +140,35 @@ function DetailSession({ resource, snapshot, kind, initialImport, busy = false, 
   const connector = kind === "connector" ? draft as ImConnector : null;
   const mcp = kind === "mcp" ? draft as McpServer : null;
   let validation = "";
-  if (pendingSecret) validation = t("detail.secret.pending");
+  if (pendingSecret || pendingSecondarySecret) validation = t("detail.secret.pending");
   else if (!draft.name.trim()) validation = t("detail.validation.name");
   else if (skill) {
     if (!/^[\w.-]{1,80}$/.test(skill.name.trim()) || [".", ".."].includes(skill.name.trim())) validation = t("detail.validation.skillName");
     else if (!skill.body.trim()) validation = t("detail.validation.body");
     else if (creating && [...snapshot.skills, ...snapshot.workspace.skills].some(item => item.name === skill.name.trim())) validation = t("detail.validation.duplicateSkill");
   } else if (connector) {
-    if (connector.kind === "skywalking" && !connector.config.addr?.trim()) validation = t("detail.validation.address");
+    const config = connector.config;
+    if (connector.kind === "b1-production") {
+      const report = parseB1Url(config.addr);
+      const evidence = parseB1Url(config.evidenceUrl);
+      const reportPaths = ["/nlp/B1/steel/callback", "/pmys.saas.report.service/nlp/B1/steel/callback"];
+      if (!report || report.loopback || !reportPaths.includes(report.url.pathname)) validation = t("b1.invalidReport");
+      else if (!evidence || evidence.loopback) validation = t("b1.invalidEvidence");
+      else if (!config.operators?.some(operator => operator.trim())) validation = t("b1.invalidOperators");
+    } else if (connector.kind === "b1-test") {
+      const assistant = parseAssistantOrigin(config.addr);
+      const evidence = parseB1Url(config.evidenceUrl);
+      const host = config.resourceHost?.trim() || "";
+      if (!assistant) validation = t("b1.invalidTest");
+      else if (!assistant.loopback && (!evidence || evidence.loopback || evidence.url.protocol !== "https:")) validation = t("b1.invalidRemoteEvidence");
+      else if (!evidence || (evidence.url.protocol === "http:" && config.header)) validation = t("b1.invalidEvidence");
+      else if (host.length > 253 || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(host) || !/[a-z]/i.test(host) || /^localhost$/i.test(host)) validation = t("b1.invalidResourceHost");
+      else if (!config.operators?.some(operator => operator.trim())) validation = t("b1.invalidOperators");
+      else {
+        const uploadError = validateB1Upload(config);
+        if (uploadError) validation = t(uploadError);
+      }
+    } else if (connector.kind === "skywalking" && !connector.config.addr?.trim()) validation = t("detail.validation.address");
     else if (connector.kind === "wecom-business" && !connector.config.corpId?.trim()) validation = t("detail.validation.corpId");
     // Explicitly clearing a credential is valid, leaving the resource incomplete until a replacement is saved.
     else if (connector.config.timezoneOffsetMinutes !== undefined && (!Number.isInteger(connector.config.timezoneOffsetMinutes) || connector.config.timezoneOffsetMinutes < -720 || connector.config.timezoneOffsetMinutes > 840)) validation = t("detail.validation.timezone");
@@ -128,6 +184,19 @@ function DetailSession({ resource, snapshot, kind, initialImport, busy = false, 
   }
   const submit = () => run(async () => {
     const next = { ...draft, name: draft.name.trim(), ...(mcp ? { command: mcp.command.trim() } : {}) };
+    if (connector?.kind === "b1-test" || connector?.kind === "b1-production") {
+      const config = connector.config;
+      Object.assign(next, {
+        config: {
+          ...config,
+          addr: config.addr?.trim(),
+          evidenceUrl: config.evidenceUrl?.trim() || undefined,
+          resourceHost: config.resourceHost?.trim(),
+          operators: [...new Set(config.operators?.map(value => value.trim()).filter(Boolean))],
+          ...(connector.kind === "b1-test" ? { uploadAddr: config.uploadAddr?.trim() || undefined, uploadTenant: config.uploadTenant?.trim() || undefined } : {}),
+        },
+      });
+    }
     if (await onSave(next)) { setDraft(next); setBaseline(JSON.stringify(next)); setCreating(false); setImportedServers([]); }
   });
   const copySkill = () => void run(() => replaceDraft(async () => {
@@ -150,8 +219,8 @@ function DetailSession({ resource, snapshot, kind, initialImport, busy = false, 
   const Icon = kind === "skill" ? BookOpen : kind === "connector" ? Cable : Plug;
   const status = resource?.status;
   const resetDraft = () => void run(() => replaceDraft(async () => {
-    const next = structuredClone(creating ? newEntity(kind) : savedEntity || newEntity(kind));
-    setDraft(next); setBaseline(JSON.stringify(next)); setPendingSecret(false); setError("");
+    const next = structuredClone(creating ? newEntity(kind, initialConnectorKind) : savedEntity || newEntity(kind));
+    setDraft(next); setBaseline(JSON.stringify(next)); setPendingSecret(false); setPendingSecondarySecret(false); setError("");
     setImportedServers([]); setEditorRevision(value => value + 1);
   }));
   return <section className="cap-detail" aria-label={t("detail.title")}>
@@ -173,10 +242,12 @@ function DetailSession({ resource, snapshot, kind, initialImport, busy = false, 
       <div id="cap-panel-config" role="tabpanel" aria-labelledby="cap-tab-config" hidden={tab !== "config"}>
         {creating && (skill || mcp) ? <div className="cap-detail-actions"><button type="button" className="btn btn-secondary btn-small" disabled={disabled} onClick={() => void importFile(skill ? "skill" : "mcp")}><Upload size={13} />{t(skill ? "detail.skill.import" : "detail.mcp.import")}</button></div> : null}
         {mcp && importedServers.length > 1 ? <div className="cap-detail-section"><label>{t("detail.mcp.chooseImport")}</label><Select aria-label={t("detail.mcp.chooseImport")} value={importedName} disabled={disabled} onValueChange={name => { void run(() => replaceDraft(async () => { const imported = importedServers.find(server => server.name === name); if (imported) { setImportedName(name); setDraft({ ...newEntity("mcp"), ...imported } as McpServer); } })); }}>{importedServers.map(server => <option value={server.name} key={server.name}>{server.name}</option>)}</Select><p className="cap-detail-hint">{t("detail.mcp.importOneHint")}</p></div> : null}
-        {skill ? <CapabilitySkillEditor key={editorRevision} draft={skill} existing={!creating} disabled={disabled} onChange={setDraft} /> : connector ? <CapabilityConnectorEditor key={`${connector.kind}:${editorRevision}`} draft={connector} existing={!creating} disabled={disabled} onChange={setDraft} onPendingChange={setPendingSecret} /> : mcp ? <CapabilityMcpEditor key={editorRevision} draft={mcp} disabled={disabled} onChange={setDraft} /> : null}
+        {skill ? <CapabilitySkillEditor key={editorRevision} draft={skill} existing={!creating} disabled={disabled} onChange={setDraft} /> : connector ? <CapabilityConnectorEditor key={`${connector.kind}:${editorRevision}`} draft={connector} existing={!creating} disabled={disabled} onChange={setDraft} pendingSecret={pendingSecret} pendingSecondarySecret={pendingSecondarySecret} onPendingChange={setPendingSecret} onPendingSecondarySecretChange={setPendingSecondarySecret} /> : mcp ? <CapabilityMcpEditor key={editorRevision} draft={mcp} disabled={disabled} onChange={setDraft} /> : null}
       </div>
       <div id="cap-panel-capabilities" role="tabpanel" aria-labelledby="cap-tab-capabilities" hidden={tab !== "capabilities"}>
-        {mcp ? <CapabilityMcpTools check={check} /> : <><p className="cap-detail-hint">{t(skill ? "detail.skill.capabilitiesHint" : connector?.kind === "notification" ? "detail.tools.notification" : "detail.tools.connectorHint")}</p>
+        {mcp ? <CapabilityMcpTools check={check} /> : connector?.kind === "b1-test" || connector?.kind === "b1-production" ?
+          <p className="cap-detail-hint">{t(connector.kind === "b1-test" ? "b1.testCapabilities" : "b1.prodCapabilities")}</p>
+          : <><p className="cap-detail-hint">{t(skill ? "detail.skill.capabilitiesHint" : connector?.kind === "notification" ? "detail.tools.notification" : "detail.tools.connectorHint")}</p>
         {tools.length ? <ul className="cap-detail-tools">{tools.map(tool => <li className="cap-detail-tool" key={tool.name}><code>{tool.name}</code>{tool.description ? <p>{tool.description}</p> : null}</li>)}</ul> : <p className="cap-detail-empty">{t("detail.noTools")}</p>}</>}
       </div>
       <div id="cap-panel-usages" role="tabpanel" aria-labelledby="cap-tab-usages" hidden={tab !== "usages"}>

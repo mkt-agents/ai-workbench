@@ -91,31 +91,42 @@ pub(crate) fn powershell_encoded(command: &str) -> String {
 }
 
 fn build(shell: Shell, command: &str, cwd: &Path, hide_window: bool) -> Command {
+    let readonly_git = crate::agent_git::readonly_git_args(command);
+    let direct_readonly = readonly_git.is_some();
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let mut c = match shell {
-            Shell::Cmd => {
-                let mut c = Command::new("cmd");
-                // 必须 raw_arg：std 按 MSVC 规则把 `"` 转义成 `\"`，cmd.exe 不认，带引号的参数
-                // （commit -m "a b"）会被拆碎。/S 让 cmd 只剥最外层这对引号，其余原样执行。
-                c.raw_arg(format!("/S /C \"{command}\""));
-                c
-            }
-            Shell::PowerShell => {
-                let mut c = Command::new("powershell");
-                c.args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-EncodedCommand",
-                ]);
-                c.arg(powershell_encoded(command));
-                c
+        let mut c = if let Some(args) = readonly_git {
+            let mut c = Command::new("git");
+            c.args(args);
+            c
+        } else {
+            match shell {
+                Shell::Cmd => {
+                    let mut c = Command::new("cmd");
+                    // 必须 raw_arg：std 按 MSVC 规则把 `"` 转义成 `\"`，cmd.exe 不认，带引号的参数
+                    // （commit -m "a b"）会被拆碎。/S 让 cmd 只剥最外层这对引号，其余原样执行。
+                    c.raw_arg(format!("/S /C \"{command}\""));
+                    c
+                }
+                Shell::PowerShell => {
+                    let mut c = Command::new("powershell");
+                    c.args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-EncodedCommand",
+                    ]);
+                    c.arg(powershell_encoded(command));
+                    c
+                }
             }
         };
+        if direct_readonly {
+            remove_readonly_git_env(&mut c);
+        }
         c.current_dir(cwd);
         if hide_window {
             c.creation_flags(CREATE_NO_WINDOW);
@@ -125,10 +136,40 @@ fn build(shell: Shell, command: &str, cwd: &Path, hide_window: bool) -> Command 
     #[cfg(not(windows))]
     {
         let _ = (shell, hide_window);
-        let mut c = Command::new("sh");
-        c.args(["-c", command]).current_dir(cwd);
+        let mut c = if let Some(args) = readonly_git {
+            let mut c = Command::new("git");
+            c.args(args);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args(["-c", command]);
+            c
+        };
+        if direct_readonly {
+            remove_readonly_git_env(&mut c);
+        }
+        c.current_dir(cwd);
         c
     }
+}
+
+fn remove_readonly_git_env(command: &mut Command) {
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_EXTERNAL_DIFF",
+    ] {
+        command.env_remove(key);
+    }
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_PAGER", "cat")
+        .env("PAGER", "cat");
 }
 
 fn kill_tree(child: &mut Child) {

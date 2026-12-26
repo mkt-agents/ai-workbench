@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
-import { Check, ChevronRight, GitMerge, ListChecks, Loader2, ShieldAlert, Timer, Undo2 } from "lucide-react";
+import { ArrowDown, Check, ChevronRight, GitMerge, ListChecks, Loader2, ShieldAlert, Timer, Undo2 } from "lucide-react";
 import type { AgentUndoFile, AiHubRetryInfo } from "../../core/types";
 import RetryStepSummary from "./RetryStepSummary";
 import { useGlobalStore } from "../../core/store";
@@ -327,18 +327,27 @@ function splitSummary(summary: string): { body: string; note: string } {
 export function AgentApprovalBar({
   approval,
   onDecide,
+  onLocate,
 }: {
   approval: AgentApproval;
   onDecide: (decision: AgentDecision, answer?: string) => void;
+  onLocate: () => void;
 }) {
   const { t } = useTranslation("aihub");
   const left = useDeadlineLeft(approval.deadlineAt);
   const { body, note } = splitSummary(approval.summary);
+  const waitsOnCard = approval.kind === "question" || approval.kind === "plan";
   return (
     <div className="qa-approve-dock" role="alert">
       <div className="qa-approve-dock-head">
         <ShieldAlert size={12} className="qa-approve-dock-icon" aria-hidden />
-        <span className="qa-approve-dock-title">{note || t("agent.confirm")}</span>
+        <span className="qa-approve-dock-title">
+          {approval.kind === "plan"
+            ? t("agent.planApproveTitle")
+            : approval.kind === "question"
+              ? t("agent.askTitle")
+              : note || t("agent.confirm")}
+        </span>
         {left && (
           <span className="qa-approve-dock-count" title={t("agent.autoDenyTip")}>
             <Timer size={11} aria-hidden />
@@ -350,25 +359,33 @@ export function AgentApprovalBar({
         {body}
       </div>
       <div className="qa-approve-dock-acts">
-        <button type="button" className="qa-agent-allow" onClick={() => onDecide("once")}>
-          {t("agent.allow")}
-        </button>
-        <button type="button" className="qa-agent-allow-turn" onClick={() => onDecide("turn")} title={t("agent.allowTurnTip")}>
-          {t("agent.allowTurn")}
-        </button>
-        {approval.canRemember && (
-          <button
-            type="button"
-            className="qa-agent-allow-always"
-            onClick={() => onDecide("always")}
-            title={t("agent.allowAlwaysTip")}
-          >
-            {t("agent.allowAlways")}
+        {waitsOnCard ? (
+          <button type="button" className="qa-agent-allow" onClick={onLocate}>
+            <ArrowDown size={11} aria-hidden /> {t("jumpLatest")}
           </button>
+        ) : (
+          <>
+            <button type="button" className="qa-agent-allow" onClick={() => onDecide("once")}>
+              {t("agent.allow")}
+            </button>
+            <button type="button" className="qa-agent-allow-turn" onClick={() => onDecide("turn")} title={t("agent.allowTurnTip")}>
+              {t("agent.allowTurn")}
+            </button>
+            {approval.canRemember && (
+              <button
+                type="button"
+                className="qa-agent-allow-always"
+                onClick={() => onDecide("always")}
+                title={t("agent.allowAlwaysTip")}
+              >
+                {t("agent.allowAlways")}
+              </button>
+            )}
+            <button type="button" className="qa-agent-deny" onClick={() => onDecide("deny")}>
+              {t("agent.deny")}
+            </button>
+          </>
         )}
-        <button type="button" className="qa-agent-deny" onClick={() => onDecide("deny")}>
-          {t("agent.deny")}
-        </button>
       </div>
     </div>
   );
@@ -393,7 +410,8 @@ export function AgentApprovalCard({
     // Turning it on should pay off for the call being answered right now.
     if (on) void invoke("show_ai_hub").catch(() => {});
   };
-  const isQuestion = approval.kind === "question" || approval.kind === "plan";
+  const isPlan = approval.kind === "plan";
+  const isQuestion = approval.kind === "question";
   const options = approval.options || [];
   const patches: AgentApprovalPatch[] | null =
     approval.patches && approval.patches.length > 1 ? approval.patches : null;
@@ -417,13 +435,55 @@ export function AgentApprovalCard({
     onDecide("once", answer || undefined);
   };
 
+  const submitPlan = (decision: AgentDecision) => {
+    onDecide(decision, freeText.trim() || undefined);
+  };
+
+  if (isPlan) {
+    return (
+      <div className="qa-agent-approve is-question" role="group" aria-label={t("agent.planApproveTitle")}>
+        <div className="qa-agent-approve-title">
+          <ShieldAlert size={12} className="qa-agent-approve-icon" aria-hidden />
+          <span className="qa-agent-approve-title-text">{t("agent.planApproveTitle")}</span>
+        </div>
+        <div className="qa-agent-approve-question">{titleBody || approval.preview}</div>
+        {approval.preview && approval.preview !== titleBody && (
+          <DetailBlock text={approval.preview} />
+        )}
+        <input
+          className="qa-agent-ask-input"
+          value={freeText}
+          onChange={(e) => setFreeText(e.target.value)}
+          placeholder={t("agent.planFeedbackPlaceholder")}
+        />
+        <div className="qa-agent-approve-actions">
+          <button type="button" className="qa-agent-allow" onClick={() => submitPlan("once")}>
+            {t("agent.planApprove")}
+          </button>
+          <button type="button" className="qa-agent-deny" onClick={() => submitPlan("deny")}>
+            {t("agent.planRevise")}
+          </button>
+        </div>
+        <div className="qa-agent-approve-foot">
+          <span className="qa-agent-approve-count" title={t("agent.autoDenyTip")}>
+            {left ? t("agent.autoDenyIn", { time: left }) : t("agent.autoDeny")}
+          </span>
+          <label className="qa-agent-approve-raise">
+            <input type="checkbox" checked={raise} onChange={(e) => toggleRaise(e.target.checked)} />
+            {t("agent.raiseWindow")}
+          </label>
+        </div>
+      </div>
+    );
+  }
+
   if (isQuestion) {
     return (
       <div className="qa-agent-approve is-question" role="group" aria-label={t("agent.askTitle")}>
         <div className="qa-agent-approve-title">
           <ShieldAlert size={12} className="qa-agent-approve-icon" aria-hidden />
           <span className="qa-agent-approve-title-text">
-            {approval.kind === "plan" ? t("agent.planApproveTitle") : t("agent.askTitle")}
+            {t("agent.askTitle")}
           </span>
         </div>
         <div className="qa-agent-approve-question">{titleBody || approval.preview}</div>
@@ -464,12 +524,12 @@ export function AgentApprovalCard({
             type="button"
             className="qa-agent-allow"
             onClick={() => submitQuestion("once")}
-            disabled={picked.length === 0 && !freeText.trim() && options.length > 0 && !approval.allowFreeText}
+            disabled={picked.length === 0 && !freeText.trim()}
           >
-            {approval.kind === "plan" ? t("agent.planApprove") : t("agent.askSubmit")}
+            {t("agent.askSubmit")}
           </button>
           <button type="button" className="qa-agent-deny" onClick={() => submitQuestion("deny")}>
-            {approval.kind === "plan" ? t("agent.planRevise") : t("agent.askSkip")}
+            {t("agent.askSkip")}
           </button>
         </div>
         <div className="qa-agent-approve-foot">

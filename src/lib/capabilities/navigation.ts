@@ -1,5 +1,6 @@
 import type { CapabilityKind } from "./types";
-export interface CapabilityLocation { kind?: CapabilityKind; id?: string; guide?: "reverse-doc"; tool?: string; workspacePath?: string; view?: "resources" | "grants"; action?: "skill" | "import-skill" | "connector" | "mcp"; returnTo?: string }
+export type NewWorkflowConnectorKind = "skywalking" | "b1-test" | "b1-production";
+export interface CapabilityLocation { kind?: CapabilityKind; id?: string; guide?: "reverse-doc"; tool?: string; workspacePath?: string; view?: "resources" | "grants"; action?: "skill" | "import-skill" | "import-package" | "connector" | "mcp"; connectorKind?: NewWorkflowConnectorKind; returnTo?: string }
 let leaveGuard: (() => Promise<boolean>) | null = null;
 export function registerCapabilityLeaveGuard(guard: () => Promise<boolean>) { leaveGuard = guard; return () => { if (leaveGuard === guard) leaveGuard = null; }; }
 export async function allowCapabilityNavigation() { return !leaveGuard || await leaveGuard(); }
@@ -31,5 +32,8 @@ export function openCapabilityCenter(location: CapabilityLocation = {}) {
 }
 export function readCapabilityLocation(): CapabilityLocation {
   const query = new URLSearchParams(canonicalCapabilityRoute(window.location.hash).split("?")[1] || "");
-  return Object.fromEntries([...query].filter(([key]) => ["kind", "id", "guide", "tool", "workspacePath", "view", "action", "returnTo"].includes(key))) as CapabilityLocation;
+  const location = Object.fromEntries([...query].filter(([key]) => ["kind", "id", "guide", "tool", "workspacePath", "view", "action", "returnTo"].includes(key))) as CapabilityLocation;
+  const connectorKind = query.get("connectorKind");
+  if (location.action === "connector" && (connectorKind === "skywalking" || connectorKind === "b1-test" || connectorKind === "b1-production")) location.connectorKind = connectorKind;
+  return location;
 }

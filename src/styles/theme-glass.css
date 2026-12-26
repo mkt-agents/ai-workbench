@@ -4,34 +4,24 @@
   background-attachment: fixed;
 }
 
-:root .app-layout::after {
-  background: var(--chrome-line);
-}
-
-:root
-  :is(.sidebar, .titlebar, .plugin-command-bar) {
+:root .plugin-command-bar {
   backdrop-filter: var(--glass-frost);
   -webkit-backdrop-filter: var(--glass-frost);
 }
 
 :root :is(.sidebar, .titlebar) {
-  background: var(--surface-sheen) var(--chrome-bg);
-  box-shadow: var(--surface-highlight);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root :is(.sidebar, .titlebar) {
+  background: transparent;
+  box-shadow: none;
 }
 
 :root .sidebar {
   border-right: none;
-}
-
-:root .sidebar::after {
-  top: var(--titlebar-h);
-  background: linear-gradient(
-    180deg,
-    transparent 0%,
-    var(--chrome-line) 12%,
-    var(--chrome-line) 88%,
-    transparent 100%
-  );
+  border-left: none;
 }
 
 :root .sidebar-logo {
@@ -47,6 +37,10 @@
 }
 
 :root .right-area {
+  background: transparent;
+}
+
+:root :is(.main-content, .main-body, .page-in, .dsh-container) {
   background: transparent;
 }
 

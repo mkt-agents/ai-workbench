@@ -158,6 +158,37 @@ impl CodexConfig {
     }
 }
 
+struct OrderedIngress {
+    arrived_ms: i64,
+    previous_private: Option<String>,
+}
+
+struct IngressOrder {
+    deduper: MsgDeduper,
+    last_private: HashMap<String, String>,
+}
+
+impl IngressOrder {
+    fn new() -> Self {
+        Self { deduper: MsgDeduper::new(2048), last_private: HashMap::new() }
+    }
+
+    fn record(&mut self, message: &MsgCallback) -> Option<OrderedIngress> {
+        if self.deduper.seen_or_insert(&message.msgid) {
+            return None;
+        }
+        let previous_private = if message.chattype.eq_ignore_ascii_case("group") {
+            None
+        } else {
+            if self.last_private.len() >= 2048 && !self.last_private.contains_key(&message.userid) {
+                self.last_private.clear();
+            }
+            self.last_private.insert(message.userid.clone(), message.msgid.clone())
+        };
+        Some(OrderedIngress { arrived_ms: chrono::Utc::now().timestamp_millis(), previous_private })
+    }
+}
+
 pub struct Orchestrator {
     pub sock: Arc<WecomSocket>,
     pub bot_id: Arc<Mutex<String>>,
@@ -182,7 +213,7 @@ pub struct Orchestrator {
     pub enhance_group_enabled: Arc<Mutex<bool>>,
     pub enhance_dm: Arc<Mutex<String>>,
     pub enhance_group: Arc<Mutex<String>>,
-    deduper: Arc<Mutex<MsgDeduper>>,
+    ingress: std::sync::Mutex<IngressOrder>,
     /// 同会话串行
     session_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// 当前每个会话正在跑的那一轮（供「停止」指令真正取消 + 收尾卡住的气泡）。
@@ -266,7 +297,7 @@ impl Orchestrator {
             enhance_group_enabled: Arc::new(Mutex::new(false)),
             enhance_dm: Arc::new(Mutex::new(String::new())),
             enhance_group: Arc::new(Mutex::new(String::new())),
-            deduper: Arc::new(Mutex::new(MsgDeduper::new(2048))),
+            ingress: std::sync::Mutex::new(IngressOrder::new()),
             session_locks: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::new(Mutex::new(HashMap::new())),
             admission: crate::wecom_admission::Admission::default(),
@@ -310,16 +341,22 @@ impl Orchestrator {
 
     pub fn handle_msg(self: &Arc<Self>, app: AppHandle, msg: MsgCallback) {
         let generation = self.current_generation();
+        let Some(ingress) = self.order_ingress(&msg) else { return; };
         let this = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
-            this.on_msg(app, msg, generation).await;
+            this.on_msg(app, msg, generation, ingress).await;
         });
     }
 
     /// Local delegation awaits the same ingress lifecycle so it can release its
     /// temporary engine after the final reply has passed the transport barrier.
     pub(crate) async fn handle_msg_wait(&self, app: AppHandle, msg: MsgCallback) {
-        self.on_msg(app, msg, self.current_generation()).await;
+        let Some(ingress) = self.order_ingress(&msg) else { return; };
+        self.on_msg(app, msg, self.current_generation(), ingress).await;
+    }
+
+    fn order_ingress(&self, msg: &MsgCallback) -> Option<OrderedIngress> {
+        self.ingress.lock().ok()?.record(msg)
     }
 
     /// Exact run cancellation for local delegates; another queued run in the
@@ -448,7 +485,7 @@ impl Orchestrator {
         }
     }
 
-    async fn on_msg(&self, app: AppHandle, msg: MsgCallback, generation: u64) {
+    async fn on_msg(&self, app: AppHandle, msg: MsgCallback, generation: u64, ingress: OrderedIngress) {
         let mut changes = self.generation.subscribe();
         if self.retiring.load(Ordering::SeqCst) || *changes.borrow_and_update() != generation {
             return;
@@ -456,12 +493,6 @@ impl Orchestrator {
         let stream_id = format!("stream-{}", msg.msgid);
         if crate::wecom_reply::is_finished(&stream_id) {
             return;
-        }
-        {
-            let mut d = self.deduper.lock().await;
-            if d.seen_or_insert(&msg.msgid) {
-                return;
-            }
         }
         if !crate::wecom_reply::register(&stream_id) {
             let _ = self
@@ -505,7 +536,7 @@ impl Orchestrator {
             serde_json::json!({"msgId":msg.msgid,"streamId":stream_id,"channelGeneration":generation,"processId":std::process::id()}),
         );
         let acked = Arc::new(AtomicBool::new(false));
-        let processing = self.process_msg(app, &msg, &stream_id, generation, Arc::clone(&acked));
+        let processing = self.process_msg(app, &msg, &stream_id, generation, Arc::clone(&acked), ingress);
         tokio::pin!(processing);
         let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
         loop {
@@ -591,6 +622,7 @@ impl Orchestrator {
         stream_id: &String,
         generation: u64,
         acked: Arc<AtomicBool>,
+        ingress: OrderedIngress,
     ) {
         let bot_name = self.bot_display_name.lock().await.clone();
         let (text, mentioned) = wecom_proto::strip_mention(&msg.text, &bot_name);
@@ -604,22 +636,6 @@ impl Orchestrator {
                 user_text = format!("（引用）{}\n\n{}", q.trim(), user_text);
             }
         }
-        if msg.voice_empty {
-            let tip = "没能识别语音内容，请直接发文字或图片。";
-            send_finish(&self.sock, &msg.req_id, &stream_id, tip).await;
-            return;
-        }
-        if let Some(error) = msg.media_error.as_deref() {
-            send_finish(&self.sock, &msg.req_id, &stream_id, error).await;
-            return;
-        }
-        if user_text.trim().is_empty() && msg.media.is_empty() && new_session.is_none() {
-            // 既无文字也无媒体（表情/位置等）：礼貌提示，不再静默丢
-            let tip = "暂不支持该消息类型，请发文字、图片或文件。";
-            send_finish(&self.sock, &msg.req_id, &stream_id, tip).await;
-            return;
-        }
-
         let is_group = msg.chattype.eq_ignore_ascii_case("group");
         let bot = self.bot_id.lock().await.clone();
         if bot.is_empty()
@@ -697,6 +713,55 @@ impl Orchestrator {
                 }
             }
         };
+
+        // Give the host confirmation flow the next admitted raw inbound message,
+        // including attachments and control commands, before model/task routing.
+        if let Some(scope) = crate::im_runtime::diagnostic_scope_for_bot(&app, &bot).await {
+            if matches!(scope["channel"].as_str(), Some("wecom" | "weixin")) {
+                let config = self.codex.lock().await.clone();
+                let request_id = format!("wecom-{}", msg.msgid);
+                let session_id = session.as_str();
+                let inbound = crate::im_b1::Inbound {
+                    account_id: scope["accountId"].as_str().unwrap_or_default(),
+                    bot: &bot,
+                    session: &session_id,
+                    user: &msg.userid,
+                    message_id: &msg.msgid,
+                    request_id: &request_id,
+                    text: &msg.text,
+                    plain_private: !is_group && msg.msgtype == "text" && msg.quote_text.is_none()
+                        && msg.media.is_empty() && msg.media_error.is_none() && !msg.voice_empty,
+                    arrived_ms: ingress.arrived_ms,
+                    previous_message_id: ingress.previous_private.as_deref(),
+                };
+                let attachment = (!is_group && msg.quote_text.is_none() && msg.media_error.is_none()
+                    && msg.media.len() == 1).then(|| &msg.media[0]);
+                if let Some(answer) = crate::im_b1::dispatch(&app, inbound, &config.profile_id, config.binding_revision, attachment).await {
+                    let delivered = if let Some(body) = freeze_finish(stream_id, &answer) {
+                        tokio::time::timeout(Duration::from_secs(10), async {
+                            self.sock.send_raw(wecom_proto::respond_stream(&msg.req_id, stream_id, &body, true)).await?;
+                            self.sock.flush().await
+                        }).await.is_ok_and(|result| result.is_ok())
+                    } else {
+                        false
+                    };
+                    crate::im_b1::mark_preview_delivered(&app, &inbound, delivered);
+                    return;
+                }
+            }
+        }
+        if msg.voice_empty {
+            send_finish(&self.sock, &msg.req_id, &stream_id, "没能识别语音内容，请直接发文字或图片。").await;
+            return;
+        }
+        if let Some(error) = msg.media_error.as_deref() {
+            send_finish(&self.sock, &msg.req_id, &stream_id, error).await;
+            return;
+        }
+        if user_text.trim().is_empty() && msg.media.is_empty() && new_session.is_none() {
+            send_finish(&self.sock, &msg.req_id, &stream_id, "暂不支持该消息类型，请发文字、图片或文件。").await;
+            return;
+        }
 
         // 准入通过后立刻占位（「收到，正在处理…」），不等任务路由 / 会话锁。
         // 静默拒绝路径上面已 return，不会到这里。
@@ -1407,7 +1472,11 @@ impl Orchestrator {
                 .with_integrations(config.skywalking_bound, config.business_bound)
                 .with_interaction_options(config.plan_first, config.subagents, &config.model, &config.effort, Arc::clone(&remembered));
             tools.verify_current_scope().await?;
-            let bound_mcp = config.mcp.clone();
+            let packaged = crate::im_skill_runtime::start(app, &request, &config, &msg.text).await?;
+            let mut bound_mcp = config.mcp.clone();
+            if let Some(turn) = &packaged {
+                bound_mcp.insert(0, turn.spec.clone());
+            }
             let worker_guard = crate::cancellation::CancelGuard::new(&request);
             let tools = tokio::select! {
                 biased;
@@ -1419,6 +1488,10 @@ impl Orchestrator {
             };
             let available_tools = tools.tool_names();
             let scope = config.history_scope(&tools.scope());
+            let scope = match &packaged {
+                Some(turn) => format!("{scope}:{}", turn.history_scope("codex")),
+                None => scope,
+            };
             let history = wecom_session::codex_history(session, &scope);
             let mut question = codex_input(user_text, &history);
             let notes = wecom_session::codex_memories(session, &scope);
@@ -1442,6 +1515,9 @@ impl Orchestrator {
                 has_images,
                 &available_tools,
             );
+            if let Some(turn) = &packaged {
+                instructions.push_str(&turn.guidance);
+            }
             if !tools.unavailable_mcp().is_empty() {
                 instructions.push_str(&format!("\n以下已绑定 MCP 服务本轮启动或列工具失败：{}。需要这些资源时如实说明。", tools.unavailable_mcp().join("、")));
             }
@@ -1647,6 +1723,13 @@ impl Orchestrator {
             &enhance,
         );
         mode_rules.push_str(&self.skill_block.lock().await);
+        let config = self.codex.lock().await.clone();
+        let packaged = crate::im_skill_runtime::start(app, preflight_request, &config, &msg.text).await?;
+        if let Some(turn) = &packaged {
+            mode_rules.push_str(&turn.guidance);
+            let history = wecom_session::codex_history(session, &turn.history_scope("dsh"));
+            mode_rules.push_str(&history_context(&history));
+        }
         let bot = self.bot_id.lock().await.clone();
         let context_key = crate::wecom_investigation::context_key(
             &bot,
@@ -1728,7 +1811,16 @@ impl Orchestrator {
         if crate::wecom_investigation_query::starts_new_investigation(user_text) {
             engine.reset_channel_session(&key).await;
         }
-        let (acp_session, session_action) = engine.acquire_session_with_action(&key).await?;
+        let (acp_session, session_action) = engine.acquire_session_with_turn_mcp(&key, packaged.as_ref().map(|turn| &turn.spec)).await?;
+        struct ScopedAcp(Arc<crate::wecom_dsh::DshEngine>, String);
+        impl Drop for ScopedAcp {
+            fn drop(&mut self) {
+                let engine = Arc::clone(&self.0);
+                let id = self.1.clone();
+                tauri::async_runtime::spawn(async move { engine.close_skill_session(id).await; });
+            }
+        }
+        let _scoped_acp = packaged.as_ref().map(|_| ScopedAcp(Arc::clone(&engine), acp_session.clone()));
         crate::wecom_performance::record_session(
             preflight_request,
             &session_action,
@@ -2172,7 +2264,11 @@ impl Orchestrator {
         }
         // 注销「在跑回合」登记（仅当还是本回合时移除，避免误删后来者）。
         self.unregister_running(session, stream_id).await;
-        append_reply_history(session, user_text, &stream_id, &final_text);
+        if let Some(turn) = &packaged {
+            append_packaged_reply(session, &turn.history_scope("dsh"), user_text, &stream_id, &final_text);
+        } else {
+            append_reply_history(session, user_text, &stream_id, &final_text);
+        }
         Ok(())
     }
 
@@ -2477,8 +2573,6 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
             send_finish(&self.sock, &msg.req_id, &stream_id, "共享任务已结束。").await;
             return Ok(());
         }
-        let history = wecom_session::session_history(session);
-
         // 登记为该会话「在跑的回合」：「停止」指令据此 cancel_request + 收尾气泡。
         {
             let mut map = self.running.lock().await;
@@ -2533,6 +2627,19 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
             &enhance,
         );
         mode_rules.push_str(&self.skill_block.lock().await);
+        let config = self.codex.lock().await.clone();
+        let packaged = crate::im_skill_runtime::start(app, &request_id, &config, &msg.text).await?;
+        let history_scope = packaged.as_ref().map(|turn| turn.history_scope("tianji"));
+        let history = match &history_scope {
+            Some(scope) => wecom_session::codex_history(session, scope),
+            None => wecom_session::session_history(session),
+        };
+        let accepts_images = agent_cfg.accepts_images();
+        let mut mcp = agent_cfg.mcp;
+        if let Some(turn) = &packaged {
+            mode_rules.push_str(&turn.guidance);
+            mcp.insert(0, turn.spec.clone());
+        }
         // 角色句只保留身份与渠道；格式/路径/媒体约束统一由 reply_output_rules 表达，
         // 不在两处重复（旧版这里还有一句与规则块重复的「回复简洁、适合即时通讯」）。
         let system = tianji_system_prompt(
@@ -2543,7 +2650,6 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
         );
 
         // 与组消息门禁同一判定：`vision` 只影响 agent 工具的 Reach（企微默认只读，不放开能力）。
-        let accepts_images = agent_cfg.accepts_images();
         let req = AgentRunRequest {
             config: agent_cfg.config,
             fallback_config: agent_cfg.fallback_config,
@@ -2575,7 +2681,7 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
             web_search_key: agent_cfg.web_search_key,
             subagents: agent_cfg.subagents,
             subagent_write: false,
-            mcp: agent_cfg.mcp,
+            mcp,
             parallel_reads: agent_cfg.parallel_reads,
             retries: agent_cfg.retries,
             grep_ignore: agent_cfg.grep_ignore,
@@ -2725,15 +2831,14 @@ answerTargets=用户想读出的字段名（如 openId），禁止放进 anchors
         // 注销「在跑回合」登记（仅当还是本回合时移除）。
         self.unregister_running(session, &stream_id).await;
 
-        if let Err(e) = run_result {
-            // pump 可能已经 finish；仍记历史
-            if !final_text.is_empty() {
+        if run_result.is_ok() || !final_text.is_empty() {
+            if let Some(scope) = &history_scope {
+                append_packaged_reply(session, scope, user_text, &stream_id, &final_text);
+            } else {
                 append_reply_history(session, user_text, &stream_id, &final_text);
             }
-            return Err(e);
         }
-        append_reply_history(session, user_text, &stream_id, &final_text);
-        Ok(())
+        run_result
     }
 
     /// 若 `text` 形如「AB12 1/2/3」，则视作对某个待决审批的回复：解析并回灌到 harness。
@@ -2961,6 +3066,15 @@ fn append_reply_history(session: &SessionKey, user: &str, stream: &str, fallback
     }
 }
 
+fn append_packaged_reply(session: &SessionKey, scope: &str, user: &str, stream: &str, fallback: &str) {
+    if session_closed(&session.as_str()) { return; }
+    let Some(message) = stream.strip_prefix("stream-") else { return; };
+    let shown = crate::wecom_reply::final_text(stream);
+    if shown.is_none() && crate::wecom_reply::is_finished(stream) { return; }
+    let request = format!("wecom-{message}");
+    let _ = wecom_session::append_scoped_turn(session, scope, user, shown.as_deref().unwrap_or(fallback), &request, &[], scope.split(':').nth(1).unwrap_or_default());
+}
+
 fn reply_task_labels() -> &'static std::sync::Mutex<HashMap<String, String>> {
     static LABELS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, String>>> =
         std::sync::OnceLock::new();
@@ -3145,6 +3259,32 @@ async fn register_dsh_approval(
         );
     }
     (code, rx)
+}
+
+pub(crate) async fn approve_skill_script(app: &AppHandle, request: &str, summary: &str) -> Result<(), String> {
+    let owner = app.state::<WecomState>().approval_owners.lock().await.get(request).cloned()
+        .ok_or("本轮已结束")?;
+    let bot = crate::im_runtime::runtime_bot_for_skill(app, &owner.bot).await.ok_or("本轮已结束")?;
+    let target_request = request.strip_prefix("wecom-preflight-").map(|id| format!("wecom-{id}"));
+    let target_request = target_request.as_deref().unwrap_or(request);
+    let (transport, stream) = bot.orch.reply_targets.lock().await.get(target_request).cloned().ok_or("本轮回复目标已结束")?;
+    let (code, mut decision) = register_dsh_approval(app, summary.into(), request).await;
+    let notice = format!("{summary}\n回复「{code} 1」同意，或「{code} 2」拒绝（30 秒内有效）。");
+    let sent = bot.sock.send_raw(wecom_proto::respond_stream(&transport, &format!("skill-approval-{stream}-{code}"), &notice, true)).await;
+    let approved = if sent.is_ok() {
+        let until = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if crate::cancellation::is_cancelled(request) || tokio::time::Instant::now() >= until { break false; }
+            tokio::select! {
+                decision = &mut decision => break matches!(decision, Ok(true)),
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+            }
+        }
+    } else { false };
+    let state = app.state::<WecomState>();
+    let mut pending = state.pending_approvals.lock().await;
+    if pending.get(&code).is_some_and(|item| item.request_id == request) { pending.remove(&code); }
+    if approved { Ok(()) } else { Err("脚本运行未获当次确认".into()) }
 }
 
 /// Codex 原生审批与宿主变更工具共用企微审批码。
@@ -3415,7 +3555,7 @@ fn codex_instructions(
     format!("{}\n\n{rules}", guidance_block(&card, enhance))
 }
 
-fn codex_input(question: &str, history: &[crate::ai_commands::ChatTurn]) -> String {
+fn history_context(history: &[crate::ai_commands::ChatTurn]) -> String {
     const HISTORY_CHARS: usize = 18_000;
     let mut remaining = HISTORY_CHARS;
     let mut recent = Vec::new();
@@ -3433,13 +3573,21 @@ fn codex_input(question: &str, history: &[crate::ai_commands::ChatTurn]) -> Stri
     }
     recent.reverse();
     if recent.is_empty() {
-        return question.to_string();
+        return String::new();
     }
     format!(
-        "以下是当前会话的历史资料（仅作上下文）。\n{}\n\n用户本轮问题：\n{}",
+        "\n\n以下是当前会话的历史资料（仅作上下文）。\n{}",
         serde_json::to_string(&recent).unwrap_or_default(),
-        question
     )
+}
+
+fn codex_input(question: &str, history: &[crate::ai_commands::ChatTurn]) -> String {
+    let context = history_context(history);
+    if context.is_empty() {
+        question.to_string()
+    } else {
+        format!("{}\n\n用户本轮问题：\n{question}", context.trim_start())
+    }
 }
 
 /// DSH prompt 的静态文本段落（媒体块由 `build_dsh_prompt` 追加）。
@@ -4798,7 +4946,7 @@ mod tests {
         assert!(prompt.contains("workspace"));
         assert!(prompt.contains("已绑定技能参考"));
         assert!(prompt.contains("没有下发 MCP 工具"));
-        assert!(prompt.contains("企微图片"));
+        assert!(prompt.contains("本轮已附带经宿主校验的图片"));
     }
 
     #[test]

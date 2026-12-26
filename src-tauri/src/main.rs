@@ -4,6 +4,12 @@
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     if let [_, flag, key] = args.as_slice() {
+        if flag == "--im-skill-turn" {
+            if ai_workbench::im_skill_runtime::run_stdio_bridge(&key.to_string_lossy()).is_err() {
+                std::process::exit(1);
+            }
+            return;
+        }
         if flag == "--docgen-readonly-mcp" {
             if ai_workbench::run_docgen_stdio_bridge(&key.to_string_lossy()).is_err() {
                 std::process::exit(1);

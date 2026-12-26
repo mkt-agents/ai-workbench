@@ -1131,6 +1131,10 @@ impl DshEngine {
 
     /// The action belongs to this acquisition, not a racy global "last action".
     pub async fn acquire_session_with_action(&self, key: &str) -> Result<(String, String), String> {
+        self.acquire_session_with_turn_mcp(key, None).await
+    }
+
+    pub(crate) async fn acquire_session_with_turn_mcp(&self, key: &str, turn_mcp: Option<&crate::mcp::McpServerSpec>) -> Result<(String, String), String> {
         let _guard = self.start_lock.lock().await;
         let (workspace, existing, validated, mcp_servers) = {
             let g = self.inner.lock().await;
@@ -1146,7 +1150,9 @@ impl DshEngine {
                 if g.docgen_evidence.is_some() {
                     json!([])
                 } else {
-                    acp_mcp_servers(&scoped_skywalking_specs(&g.mcp, &self.tag, key)?)
+                    let mut specs = scoped_skywalking_specs(&g.mcp, &self.tag, key)?;
+                    specs.extend(turn_mcp.cloned());
+                    acp_mcp_servers(&specs)
                 },
             )
         };
@@ -1159,11 +1165,16 @@ impl DshEngine {
             &writer,
             &workspace,
             mcp_servers,
-            existing.as_deref(),
-            validated,
+            existing.as_deref().filter(|_| turn_mcp.is_none()),
+            validated && turn_mcp.is_none(),
             Some((&self.new_gate, fingerprint.as_str())),
         )
         .await?;
+        // ACP receives this endpoint only on session/new. A scoped session is
+        // transient so its endpoint never becomes part of the reuse mapping.
+        if turn_mcp.is_some() {
+            return Ok((id, action.into()));
+        }
         let entry = {
             let mut g = self.inner.lock().await;
             if !shared.rpc.alive.load(Ordering::SeqCst) {
@@ -1207,6 +1218,12 @@ impl DshEngine {
             .to_string(),
         );
         Ok((id, action.into()))
+    }
+
+    pub(crate) async fn close_skill_session(&self, session: String) {
+        if let Ok((shared, writer)) = self.parts().await {
+            let _ = rpc_call(&shared, &writer, "session/close", json!({"sessionId":session}), Duration::from_secs(5)).await;
+        }
     }
 
     /// A marker belongs to this engine and conversation, never another bot's

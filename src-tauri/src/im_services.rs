@@ -417,7 +417,7 @@ fn constrain_task_request(config: &mut crate::wecom_channel::WecomApplyRequest, 
 }
 
 pub(crate) fn is_self_bridge(command: &str, args: &str) -> bool {
-    args.contains("--im-mcp") || command.contains("--im-mcp")
+    ["--im-mcp", crate::im_skill_runtime::FLAG].iter().any(|flag| args.contains(flag) || command.contains(flag))
 }
 
 #[tauri::command]

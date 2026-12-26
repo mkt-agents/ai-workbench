@@ -18,19 +18,6 @@
   position: relative;
 }
 
-/* Full-width top chrome line — avoids cut at sidebar/titlebar join */
-.app-layout::after {
-  content: '';
-  position: absolute;
-  top: var(--titlebar-h);
-  left: 0;
-  right: 0;
-  height: 1px;
-  background: var(--border-subtle);
-  z-index: 60;
-  pointer-events: none;
-}
-
 .right-area {
   display: flex;
   flex-direction: column;
@@ -47,7 +34,7 @@
   justify-content: flex-end;
   height: var(--titlebar-h);
   flex-shrink: 0;
-  background: var(--bg-1);
+  background: var(--bg-0);
   border-bottom: none;
   position: relative;
   z-index: 50;
@@ -141,24 +128,12 @@
   min-width: var(--sidebar-w-collapsed);
   flex-shrink: 0;
   height: 100%;
-  background: var(--bg-1);
+  background: var(--bg-0);
   overflow: hidden;
   transition: width 0.26s cubic-bezier(0.4, 0, 0.2, 1);
   user-select: none;
   position: relative;
   z-index: 40;
-}
-
-/* Divider only below the title/logo row - avoid a cut through the titlebar */
-.sidebar::after {
-  content: '';
-  position: absolute;
-  top: var(--titlebar-h);
-  right: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--border-subtle);
-  pointer-events: none;
 }
 
 .sidebar.collapsed { width: var(--sidebar-w-collapsed); }
@@ -212,7 +187,6 @@
   gap: var(--space-1);
   flex-shrink: 0;
   padding: 6px;
-  border-top: 1px solid var(--border-subtle);
   margin-top: auto;
 }
 
@@ -530,7 +504,7 @@
 
 .main-body {
   flex: 1;
-  padding: 14px 24px;
+  padding: 14px var(--page-gutter);
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -539,11 +513,11 @@
 
 /* Harness / 协同办公: light inset (tighter than page-wide 24px). */
 .main-body.is-flush {
-  padding: 6px 8px 8px;
+  padding: 6px var(--page-gutter) 8px;
 }
 
 .main-body.is-work-todo {
-  padding: 8px 16px 8px;
+  padding: 8px var(--page-gutter);
 }
 
 .page-in {

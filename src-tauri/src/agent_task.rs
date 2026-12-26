@@ -402,6 +402,34 @@ fn stale_if_changed(verification: &mut Verification, current: &WorkspaceState) {
     }
 }
 
+/// Capture the pre-action stamp of every path an action may touch.
+///
+/// New tasks start with a roots-only snapshot, so paths first named by an action must
+/// enter the task baseline *before* the effect runs. Otherwise a failed or no-op write
+/// would differ from the baseline only because the declared path set grew.
+fn remember_action_paths(conn: &Connection, task_id: &str, paths: &[String]) -> DbResult<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let (_, mut state) = read_task(conn, task_id)?.ok_or("TASK_NOT_FOUND")?;
+    let mut added = false;
+    for path in paths {
+        if !state.paths.contains_key(path) {
+            state
+                .paths
+                .insert(path.clone(), path_stamp(Path::new(path)));
+            added = true;
+        }
+    }
+    if added {
+        conn.execute(
+            "UPDATE agent_tasks SET workspace_state = ?1 WHERE task_id = ?2",
+            params![serde_json::to_string(&state)?, task_id],
+        )?;
+    }
+    Ok(())
+}
+
 fn begin_action(
     conn: &Connection,
     task_id: &str,
@@ -425,6 +453,7 @@ fn begin_action(
         params![task_id, request_id, name, summary, serde_json::to_string(paths)?, verification],
     )?;
     let id = tx.last_insert_rowid();
+    remember_action_paths(&tx, task_id, paths)?;
     if verification {
         let (view, _) = read_task(&tx, task_id)?.ok_or("TASK_NOT_FOUND")?;
         let before = WorkspaceState::capture(&view.workspace, &view.services, action_paths(&tx, task_id)?);
@@ -525,7 +554,7 @@ pub(crate) struct TaskRun {
     stop_reason: std::sync::Mutex<Option<&'static str>>,
 }
 
-/// 验证闸门需要的只读投影：工作区是否被改过、当前证据状态，以及最近一次失败验证。
+/// 验证闸门需要的只读投影：工作区是否有净变化、当前证据状态，以及最近一次失败验证。
 pub(crate) struct VerificationState {
     pub mutated: bool,
     pub status: String,
@@ -548,15 +577,7 @@ fn assess_verification(
 ) -> DbResult<(Verification, VerificationState)> {
     let mut evidence = view.verification.clone();
     stale_if_changed(&mut evidence, current);
-    let mutated: bool = conn.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM agent_task_actions WHERE task_id = ?1 AND verification = 0
-            AND (name IN ('write_file','edit_file','delete_path','move_path','run_command','start_process','stop_process')
-                OR (name = 'hook' AND ?2))
-        )",
-        params![view.task_id, baseline.roots != current.roots],
-        |row| row.get(0),
-    )?;
+    let mutated = !baseline.matches(current);
     let detail = if evidence.status == "failed" {
         conn.query_row(
             "SELECT detail FROM agent_task_actions

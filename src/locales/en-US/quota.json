@@ -88,6 +88,8 @@
   "longcatLoginDone": "Done",
   "longcatLoginNotReady": "Not signed in yet: complete LongCat login in the opened window",
   "longcatTokenQuota": "Token quota",
+  "longcatFreeModelQuota": "Free quota",
+  "longcatFreeModelUsage": "{{used}} / {{total}} used · {{remaining}} left",
   "longcatFuelPack": "Fuel pack",
   "longcatUsage": "Used {{used}} / {{limit}} · {{remaining}} left",
   "longcatFuelUsage": "{{remaining}} / {{total}} left",

@@ -211,10 +211,14 @@ impl Session {
         if spec.command.trim().is_empty() {
             return Err("没有填启动命令".into());
         }
-        let mut cmd = Command::new("cmd");
-        cmd.arg("/c")
-            .arg(spec.command.trim())
-            .args(split_args(&spec.args))
+        let mut cmd = if crate::im_skill_runtime::is_bridge(spec) {
+            Command::new(spec.command.trim())
+        } else {
+            let mut cmd = Command::new("cmd");
+            cmd.arg("/c").arg(spec.command.trim());
+            cmd
+        };
+        cmd.args(split_args(&spec.args))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

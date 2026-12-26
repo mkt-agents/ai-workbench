@@ -228,15 +228,170 @@ fn changed_task(conn: &Connection, workspace: &str) {
         &[],
     )
     .unwrap();
+    std::fs::write(
+        std::path::Path::new(workspace).join("task-change.txt"),
+        "changed by task",
+    )
+    .unwrap();
     let edit = begin_action(conn, "t", "r1", "edit_file", "edit fixture", &[], false).unwrap();
     finish_action(conn, "t", "r1", edit, Some(true), None, None).unwrap();
 }
 
 #[test]
+fn attempted_actions_without_a_workspace_change_do_not_require_verification() {
+    use crate::agent_verify::GateDecision;
+    let dir = temp_workspace("attempt-only");
+    let root = dir.0.to_string_lossy();
+    let conn = Connection::open_in_memory().unwrap();
+    init(&conn).unwrap();
+    start(
+        &conn,
+        &TaskRequest::new("s", "t"),
+        "r1",
+        "investigate without changing files",
+        &root,
+        &[],
+    )
+    .unwrap();
+    let write = begin_action(&conn, "t", "r1", "write_file", "failed write", &[], false).unwrap();
+    finish_action(
+        &conn,
+        "t",
+        "r1",
+        write,
+        Some(false),
+        None,
+        Some("write failed"),
+    )
+    .unwrap();
+    record_check(&conn, "r1", 7);
+
+    let (completion, view) = complete_candidate(&conn, "t", "r1", 0, true, "completed").unwrap();
+    assert_eq!(completion.decision, GateDecision::Pass);
+    assert!(!completion.evidence.mutated);
+    assert_eq!(view.status, "ended");
+}
+
+#[test]
+fn a_failed_write_to_a_recorded_path_without_a_change_does_not_require_verification() {
+    use crate::agent_verify::GateDecision;
+    let dir = temp_workspace("failed-path");
+    let root = dir.0.to_string_lossy();
+    let file = dir.0.join("untouched.txt");
+    std::fs::write(&file, b"before").unwrap();
+    let paths = vec![file.to_string_lossy().into_owned()];
+    let conn = Connection::open_in_memory().unwrap();
+    init(&conn).unwrap();
+    start(
+        &conn,
+        &TaskRequest::new("s", "t"),
+        "r1",
+        "investigate without changing files",
+        &root,
+        &[],
+    )
+    .unwrap();
+    let write = begin_action(
+        &conn,
+        "t",
+        "r1",
+        "write_file",
+        "failed write",
+        &paths,
+        false,
+    )
+    .unwrap();
+    finish_action(
+        &conn,
+        "t",
+        "r1",
+        write,
+        Some(false),
+        None,
+        Some("write failed"),
+    )
+    .unwrap();
+    record_check(&conn, "r1", 7);
+
+    let (completion, view) = complete_candidate(&conn, "t", "r1", 0, true, "completed").unwrap();
+    assert_eq!(completion.decision, GateDecision::Pass);
+    assert!(!completion.evidence.mutated);
+    assert_eq!(view.status, "ended");
+}
+
+#[test]
+fn a_changed_git_ignored_path_requires_verification() {
+    use crate::agent_verify::GateDecision;
+    let dir = temp_workspace("ignored-change");
+    let root = dir.0.to_string_lossy();
+    crate::git_commands::git_stdout(&root, &["init"]).unwrap();
+    std::fs::write(dir.0.join(".gitignore"), "ignored.txt\n").unwrap();
+    let file = dir.0.join("ignored.txt");
+    std::fs::write(&file, b"old").unwrap();
+    let paths = vec![file.to_string_lossy().into_owned()];
+    let conn = Connection::open_in_memory().unwrap();
+    init(&conn).unwrap();
+    start(
+        &conn,
+        &TaskRequest::new("s", "t"),
+        "r1",
+        "change an ignored file",
+        &root,
+        &[],
+    )
+    .unwrap();
+    let write = begin_action(
+        &conn,
+        "t",
+        "r1",
+        "write_file",
+        "ignored write",
+        &paths,
+        false,
+    )
+    .unwrap();
+    std::fs::write(&file, b"new").unwrap();
+    finish_action(&conn, "t", "r1", write, Some(true), None, None).unwrap();
+
+    let (completion, view) = complete_candidate(&conn, "t", "r1", 0, true, "completed").unwrap();
+    assert_eq!(completion.decision, GateDecision::Nudge { repair: false });
+    assert!(completion.evidence.mutated);
+    assert_eq!(view.status, "running");
+}
+
+#[test]
+fn an_actual_workspace_change_requires_current_verification() {
+    use crate::agent_verify::GateDecision;
+    let dir = temp_workspace("actual-change");
+    let root = dir.0.to_string_lossy();
+    let conn = Connection::open_in_memory().unwrap();
+    init(&conn).unwrap();
+    start(
+        &conn,
+        &TaskRequest::new("s", "t"),
+        "r1",
+        "change a file",
+        &root,
+        &[],
+    )
+    .unwrap();
+    let edit = begin_action(&conn, "t", "r1", "edit_file", "edit fixture", &[], false).unwrap();
+    std::fs::write(dir.0.join("changed.txt"), "new contents").unwrap();
+    finish_action(&conn, "t", "r1", edit, Some(true), None, None).unwrap();
+
+    let (completion, view) = complete_candidate(&conn, "t", "r1", 0, true, "completed").unwrap();
+    assert_eq!(completion.decision, GateDecision::Nudge { repair: false });
+    assert!(completion.evidence.mutated);
+    assert_eq!(view.status, "running");
+}
+
+#[test]
 fn failed_candidate_keeps_the_task_active_until_a_passing_check() {
     use crate::agent_verify::GateDecision;
+    let dir = temp_workspace("failed-check");
+    let root = dir.0.to_string_lossy();
     let conn = Connection::open_in_memory().unwrap();
-    changed_task(&conn, "");
+    changed_task(&conn, &root);
     record_check(&conn, "r1", 7);
 
     let (completion, view) = complete_candidate(&conn, "t", "r1", 0, true, "completed").unwrap();
@@ -268,8 +423,10 @@ fn failed_candidate_keeps_the_task_active_until_a_passing_check() {
 #[test]
 fn repeated_failures_leave_a_resumable_task_with_the_original_plan_and_evidence() {
     use crate::agent_verify::{GateDecision, MAX_VERIFICATION_NUDGES};
+    let dir = temp_workspace("repeated-failures");
+    let root = dir.0.to_string_lossy();
     let conn = Connection::open_in_memory().unwrap();
-    changed_task(&conn, "");
+    changed_task(&conn, &root);
     conn.execute(
         "UPDATE agent_tasks SET plan = '[{\"title\":\"repair fixture\"}]' WHERE task_id = 't'",
         [],
@@ -297,7 +454,7 @@ fn repeated_failures_leave_a_resumable_task_with_the_original_plan_and_evidence(
     )
     .unwrap();
     assert_eq!(resumed.goal, "goal");
-    assert_eq!(resumed.workspace, "");
+    assert_eq!(resumed.workspace, root);
     assert_eq!(resumed.plan[0]["title"], "repair fixture");
     assert_eq!(resumed.verification.exit_code, Some(7));
     assert_eq!(resumed.actions.len(), 4);
@@ -382,8 +539,10 @@ fn an_older_interrupted_task_can_resume_only_in_its_session() {
 
 #[test]
 fn rejected_terminal_write_has_no_completion_result() {
+    let dir = temp_workspace("terminal-write");
+    let root = dir.0.to_string_lossy();
     let conn = Connection::open_in_memory().unwrap();
-    changed_task(&conn, "");
+    changed_task(&conn, &root);
     record_check(&conn, "r1", 0);
     conn.execute_batch(
         "CREATE TRIGGER fail_end BEFORE UPDATE OF status ON agent_tasks WHEN NEW.status = 'ended'

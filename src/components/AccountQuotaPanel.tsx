@@ -501,15 +501,22 @@ function remainPctFor(key: string, r: QuotaResultBase, peaks: Record<string, num
 }
 
 function longcatRemainPct(q: LongcatQuotaDto): number | null {
-  if (!q.ok || q.totalToken == null || q.totalToken <= 0) return null;
-  const available =
-    q.availableToken != null
-      ? q.availableToken
-      : q.usedToken != null
-        ? Math.max(0, q.totalToken - q.usedToken)
-        : null;
-  if (available == null) return null;
-  return clampPct((available / q.totalToken) * 100);
+  if (!q.ok) return null;
+  const values: number[] = [];
+  if (q.totalToken != null && q.totalToken > 0) {
+    const available =
+      q.availableToken != null
+        ? q.availableToken
+        : q.usedToken != null
+          ? Math.max(0, q.totalToken - q.usedToken)
+          : null;
+    if (available != null) values.push(clampPct((available / q.totalToken) * 100));
+  }
+  for (const model of q.freeModels ?? []) {
+    if (model.totalToken == null || model.totalToken <= 0) continue;
+    values.push(clampPct((Math.max(0, model.remainingToken) / model.totalToken) * 100));
+  }
+  return values.length > 0 ? Math.min(...values) : null;
 }
 
 function cardStatus(key: string, r: QuotaResultBase | undefined, peaks: Record<string, number>): CardStatus {
@@ -3031,18 +3038,6 @@ function CursorCard({
     usablePools && quota ? clampPct(100 - cursorUsedPct(quota.autoPercentUsed!)) : null;
   const apiRemain =
     usablePools && quota ? clampPct(100 - cursorUsedPct(quota.apiPercentUsed!)) : null;
-  // 总剩余 0% 但 Cursor 模型仍 100% 看起来矛盾：只在某池 / 双池耗尽时点明是哪一池，健康时不占一行。
-  const poolNote =
-    autoRemain == null || apiRemain == null
-      ? null
-      : autoRemain <= 0 && apiRemain <= 0
-        ? t("cursorPoolBothExhausted")
-        : apiRemain <= 0
-          ? t("cursorPoolApiExhausted")
-          : autoRemain <= 0
-            ? t("cursorPoolAutoExhausted")
-            : null;
-
   return (
     <QuotaCardShell
       brand="cursor"
@@ -3085,10 +3080,9 @@ function CursorCard({
             value={`${apiRemain}%`}
             percent={apiRemain}
           />
-          {(dollarHint || poolNote || (totalRemain == null && cycleCountdown)) && (
+          {(dollarHint || (totalRemain == null && cycleCountdown)) && (
             <div className="aq-pool-meta">
               {dollarHint && <span className="aq-pool-meta-spend">{dollarHint}</span>}
-              {poolNote && <span className="aq-pool-meta-note is-warn">{poolNote}</span>}
               {totalRemain == null && cycleCountdown && (
                 <span className={`aq-countdown aq-chip-${cycleCountdown.tone} aq-pool-meta-cycle`}>
                   <Clock size={10} />
@@ -5131,6 +5125,19 @@ function LongcatCard({
     fuelTotal != null && fuelTotal > 0 && fuelAvailable != null
       ? clampPct((fuelAvailable / fuelTotal) * 100)
       : null;
+  const freeRows = (ok ? quota.freeModels ?? [] : []).flatMap((model) => {
+    if (model.totalToken == null || model.totalToken <= 0) return [];
+    const freeTotal = model.totalToken;
+    const freeAvailable = Math.max(0, model.remainingToken);
+    return [{
+      modelId: model.modelId,
+      total: freeTotal,
+      available: freeAvailable,
+      used: Math.max(0, freeTotal - freeAvailable),
+      remainPct: clampPct((freeAvailable / freeTotal) * 100),
+    }];
+  });
+  const hasQuota = remainPct != null || fuelRemainPct != null || freeRows.length > 0;
   const needReauth = quota?.needsReauth === true || cookieOpen || login.pending;
 
   const submitCookie = async (cookie: string) => {
@@ -5189,11 +5196,25 @@ function LongcatCard({
           {friendlyQuotaMessage(login.error, t("networkFailed")) ?? login.error}
         </div>
       )}
-      {ok && remainPct == null && fuelRemainPct == null && (
+      {ok && !hasQuota && (
         <div className="aq-card-idle">{quota.message || t("longcatNoData")}</div>
       )}
-      {ok && (remainPct != null || fuelRemainPct != null) && (
+      {ok && hasQuota && (
         <div className="aq-card-body">
+          {freeRows.map((row) => (
+            <MeterRow
+              key={`free:${row.modelId}`}
+              label={row.modelId}
+              title={t("longcatFreeModelQuota")}
+              value={`${row.remainPct}%`}
+              percent={row.remainPct}
+              hint={t("longcatFreeModelUsage", {
+                used: formatCredits(row.used),
+                total: formatCredits(row.total),
+                remaining: formatCredits(row.available),
+              })}
+            />
+          ))}
           {remainPct != null && total != null && (
             <MeterRow
               label={t("longcatTokenQuota")}

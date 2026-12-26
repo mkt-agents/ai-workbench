@@ -177,6 +177,9 @@
     }
   },
   "accounts": {
+    "openProfileResources": "打开此方案的技能与工具",
+    "noBoundResources": "此方案未绑定技能或连接器。",
+    "bindingStatusUnavailable": "无法读取已绑定资源的状态。",
     "description": "每台机器人独立连接、独立准入，共享你选择的能力方案。",
     "add": "添加机器人",
     "search": "搜索机器人、Bot ID 或方案…",
@@ -311,6 +314,8 @@
     "promptCount": "{{count}} / {{max}} 字符"
   },
   "connectorKinds": {
+    "b1-test": "B1 隔离联调",
+    "b1-production": "B1 生产补偿",
     "skywalking": "SkyWalking 日志与链路",
     "wecom-business": "企微业务接口",
     "notification": "群通知"
@@ -520,6 +525,44 @@
     "reverseDocHint": "生成文档预览需要写授权；所选方案须有编辑权限，并绑定绝对工作区路径。后台会检查仓库与 Git 状态，在独立工作树中生成，不推送、不通知。"
   },
   "workbench": {
+    "manageDraftMessage": "打开能力中心后，本窗口会保留方案草稿。",
+    "manageDraftContinue": "保留草稿并继续",
+    "packages": {
+      "openPackage": "在能力中心查看",
+      "chooseConnectors": "选择方案要绑定的连接器",
+      "configureConnector": "配置 {{name}}",
+      "entriesReadOnly": "脚本入口要求方案至少具有编辑权限。",
+      "workflows": {
+        "logs": {
+          "usage": "在消息中指定测试或生产环境。若该环境绑定多个日志源，在原消息末尾追加所选连接器的标识。",
+          "missing": "请绑定已明确标记为测试或生产的 SkyWalking 连接器。"
+        },
+        "test": {
+          "usage": "在私聊发送 B1联调 <工业材|建材> <图片|文件> <HTTPS素材URL>。若绑定多个联调源，在原消息末尾追加所选连接器的标识。用 B1联调状态 <请求号> 查询结果。",
+          "missing": "请配置并绑定 B1 隔离联调连接器。",
+          "uploadUsage": "如需上传附件，在同一条私聊消息中发送 B1联调 <工业材|建材> 上传附件，并附上一张图片或一份文件。",
+          "readOnly": "提交隔离联调任务要求方案至少具有编辑权限。"
+        },
+        "production": {
+          "usage": "在私聊发送 补偿预览 <原消息号> 或 补偿核查 <原消息号>。",
+          "missing": "请配置并绑定 B1 生产补偿连接器。",
+          "previewOnly": "当前配置可进行只读查证和预览。"
+        }
+      },
+      "stale": "版本待复核",
+      "review": "技能包已更新。请在能力中心查看新版本，然后重新绑定。原入口授权会清除。",
+      "reviewButton": "绑定当前版本",
+      "depsMissing": "依赖的技能包缺失或停用：{{names}}。",
+      "depsUnbound": "请绑定所依赖技能包的当前版本：{{names}}。",
+      "entries": "获准调用的入口",
+      "connectorMissing": "请绑定或配置所需连接器：{{names}}。",
+      "missing": "目录技能包缺失。"
+    },
+    "skywalkingEnvironments": {
+      "test": "测试",
+      "prod": "生产",
+      "legacy": "旧配置（未指定环境）"
+    },
     "back": "返回方案",
     "usedBy": "{{count}} 台机器人使用",
     "configNavigation": "方案配置导航",
@@ -580,7 +623,9 @@
     "resourceSearch": "搜索资源名称、说明或工具…",
     "selectedOnly": "只看已选",
     "unbind": "解除引用",
-    "connectorSlots": "同一用途只选一个：日志源、企微业务，以及每个通知平台分别单选。",
+    "connectorSlots": "每个测试或生产 SkyWalking 组及 B1 隔离联调组可勾选多项。若同组绑定多个连接器，请将选定项的标识追加到原消息末尾。其他组各选一项。",
+    "copyConnectorSelector": "复制 {{name}} 的连接器标识",
+    "removeUnavailableFirst": "请先解除同组不可用连接器的绑定。",
     "outsideWorkspace": "不属于当前工作区，运行时不会使用；可解除引用。",
     "searchProfiles": "搜索名称、工作区、模型或机器人…",
     "allEngines": "全部引擎",

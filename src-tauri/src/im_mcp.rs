@@ -629,6 +629,9 @@ async fn invoke_tool(
             .as_array()
             .and_then(|v| v.iter().find(|c| c["id"] == id))
             .ok_or("连接器已删除")?;
+        if !crate::im_connector_route::enabled(connector) {
+            return Err("连接器已停用".into());
+        }
         if connector["kind"] != "wecom-business" {
             return Err("请选择企业微信业务连接器".into());
         }
@@ -672,6 +675,9 @@ async fn invoke_tool(
             .as_array()
             .and_then(|v| v.iter().find(|c| c["id"] == id))
             .ok_or("连接器已删除")?;
+        if !crate::im_connector_route::enabled(connector) {
+            return Err("连接器已停用".into());
+        }
         if connector["kind"] != "skywalking" {
             return Err("仅支持 SkyWalking 日志连接器".into());
         }
@@ -1197,7 +1203,7 @@ async fn dispatch(
     }
 }
 
-async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option<Vec<u8>>, String> {
+pub(crate) async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option<Vec<u8>>, String> {
     let mut frame = Vec::new();
     loop {
         let bytes = reader.fill_buf().await.map_err(|e| e.to_string())?;
@@ -1222,7 +1228,7 @@ async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option<Ve
 }
 
 #[cfg(windows)]
-mod pipe {
+pub(crate) mod pipe {
     use super::*;
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
@@ -1273,7 +1279,7 @@ mod pipe {
     pub fn create(first: bool) -> Result<tokio::net::windows::named_pipe::NamedPipeServer, String> {
         create_named(&name()?, first)
     }
-    pub(super) fn create_named(
+    pub(crate) fn create_named(
         pipe_name: &str,
         first: bool,
     ) -> Result<tokio::net::windows::named_pipe::NamedPipeServer, String> {
